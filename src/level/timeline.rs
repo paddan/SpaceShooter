@@ -41,7 +41,8 @@ pub struct PlannedSpawn {
     pub t: f32,
     /// Enemy definition key in [`LevelData::enemies`].
     pub enemy: String,
-    /// Spawn position in level coordinates.
+    /// Spawn position in screen/playfield coordinates (level x is
+    /// `distance + screen_x`).
     pub at: Vec2,
 }
 
