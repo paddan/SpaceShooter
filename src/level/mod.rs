@@ -10,6 +10,7 @@
 //! `AssetServer` and avoids an async round trip for a single document.
 
 pub mod data;
+pub mod terrain;
 pub mod timeline;
 
 use bevy::prelude::*;
@@ -19,6 +20,7 @@ use crate::enemies::spawn_enemy;
 use crate::state::AppState;
 
 use data::{EventKind, LevelData, load_level};
+use terrain::TerrainProfile;
 use timeline::{
     CurrentSection, LevelClock, PendingSpawns, PlannedSpawn, SectionChanged, advance_clock,
     due_events, restart_from_section, track_section,
@@ -41,6 +43,7 @@ fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppSta
             );
             commands.insert_resource(LevelClock::default());
             commands.insert_resource(CurrentSection(0));
+            commands.insert_resource(TerrainProfile::from_def(&data.terrain));
             commands.insert_resource(data);
         }
         Err(err) => error!("Failed to load level {LEVEL_PATH}: {err}"),
@@ -136,6 +139,7 @@ fn reload_level_on_f5(world: &mut World) {
                 "Reloaded level '{}', restarting from section {index}",
                 data.name
             );
+            world.insert_resource(TerrainProfile::from_def(&data.terrain));
             world.insert_resource(data);
             restart_from_section(world, index);
         }

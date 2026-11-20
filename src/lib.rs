@@ -47,6 +47,7 @@ impl Plugin for GamePlugin {
             player::PlayerPlugin,
             combat::CombatPlugin,
             enemies::EnemyPlugin,
+            level::terrain::TerrainPlugin,
         ));
 
         app.init_state::<AppState>()

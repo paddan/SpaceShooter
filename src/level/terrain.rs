@@ -1,0 +1,335 @@
+//! The sampled terrain profile: spline heights, collision and safe spawns.
+//!
+//! [`TerrainProfile`] is built from [`TerrainDef`] whenever a level is loaded
+//! (or reloaded with F5). Both `ground_y` and `ceiling_y` evaluate a
+//! centripetal Catmull-Rom spline (alpha 0.5) through the sampled points, so
+//! the same curve drives collision now and the terrain mesh in Task 12.
+//!
+//! Terrain systems only run while a [`TerrainProfile`] resource exists, which
+//! keeps the gameplay unit tests (built from [`crate::GamePlugin`] alone)
+//! terrain-free.
+
+use bevy::prelude::*;
+
+use super::data::{CeilingSpan, TerrainDef};
+use super::timeline::LevelClock;
+use crate::combat::PlayerHit;
+use crate::core::{Collider, GameSet, PLAY_HALF_H, PlanePos};
+use crate::player::Player;
+
+/// How far inside the playfield a safe spawn or a clamped height stays.
+pub const SPAWN_MARGIN: f32 = 0.5;
+
+/// Minimum knot distance, so duplicate samples cannot divide by zero.
+const MIN_KNOT: f32 = 1e-4;
+
+/// A level's terrain, sampled and ready for collision and spawn queries.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct TerrainProfile {
+    /// Ground samples `(x, y)`, ordered by x. May be empty.
+    ground: Vec<(f32, f32)>,
+    /// Overhead spans, each ordered by x. May be empty.
+    ceilings: Vec<Vec<(f32, f32)>>,
+}
+
+impl TerrainProfile {
+    /// Builds a profile from the level's terrain definition.
+    pub fn from_def(def: &TerrainDef) -> Self {
+        Self {
+            ground: def.ground.clone(),
+            ceilings: def
+                .ceiling
+                .iter()
+                .map(|CeilingSpan { points }| points.clone())
+                .collect(),
+        }
+    }
+
+    /// Ground height at level x.
+    ///
+    /// Outside the sampled range the nearest end sample is used. A profile
+    /// without ground reports the bottom of the playfield, i.e. no ground.
+    pub fn ground_y(&self, x: f32) -> f32 {
+        spline_y(&self.ground, x).unwrap_or(-PLAY_HALF_H)
+    }
+
+    /// Ceiling height at level x, or `None` outside every overhead span.
+    ///
+    /// With overlapping spans the lowest ceiling wins, which is the one that
+    /// actually limits the free space.
+    pub fn ceiling_y(&self, x: f32) -> Option<f32> {
+        self.ceilings
+            .iter()
+            .filter_map(|points| {
+                let (first, last) = (points.first()?, points.last()?);
+                if x < first.0 || x > last.0 {
+                    return None;
+                }
+                spline_y(points, x)
+            })
+            .reduce(f32::min)
+    }
+
+    /// Whether a circle at `(x, y)` with radius `r` touches ground or ceiling.
+    pub fn collides(&self, x: f32, y: f32, r: f32) -> bool {
+        if y - r <= self.ground_y(x) {
+            return true;
+        }
+        self.ceiling_y(x).is_some_and(|ceiling| y + r >= ceiling)
+    }
+
+    /// A safe y for spawning at level x: the middle of the free gap, clamped
+    /// inside the playfield.
+    pub fn safe_spawn_y(&self, x: f32) -> f32 {
+        let ground = self.ground_y(x);
+        let ceiling = self.ceiling_y(x).unwrap_or(PLAY_HALF_H);
+        let mid = 0.5 * (ground + ceiling);
+        let limit = PLAY_HALF_H - SPAWN_MARGIN;
+        mid.clamp(-limit, limit)
+    }
+}
+
+/// Centripetal Catmull-Rom (alpha 0.5) through `points`, evaluated at x.
+///
+/// Returns `None` for an empty sample list. Outside the sampled x range the
+/// nearest end sample is returned.
+fn spline_y(points: &[(f32, f32)], x: f32) -> Option<f32> {
+    let (first, last) = (points.first()?, points.last()?);
+    if x <= first.0 {
+        return Some(first.1);
+    }
+    if x >= last.0 {
+        return Some(last.1);
+    }
+
+    // Segment i -> i+1 with points[i].x <= x < points[i+1].x.
+    let mut i = 0;
+    while i + 1 < points.len() - 1 && points[i + 1].0 <= x {
+        i += 1;
+    }
+
+    let p0 = Vec2::from(points[i.saturating_sub(1)]);
+    let p1 = Vec2::from(points[i]);
+    let p2 = Vec2::from(points[i + 1]);
+    let p3 = Vec2::from(points[(i + 2).min(points.len() - 1)]);
+
+    // Barry-Goldman evaluation with centripetal knots.
+    let t0 = 0.0;
+    let t1 = t0 + knot_gap(p0, p1);
+    let t2 = t1 + knot_gap(p1, p2);
+    let t3 = t2 + knot_gap(p2, p3);
+
+    let u = (x - p1.x) / (p2.x - p1.x);
+    let t = t1 + u * (t2 - t1);
+
+    let a1 = (p0 * (t1 - t) + p1 * (t - t0)) / (t1 - t0);
+    let a2 = (p1 * (t2 - t) + p2 * (t - t1)) / (t2 - t1);
+    let a3 = (p2 * (t3 - t) + p3 * (t - t2)) / (t3 - t2);
+    let b1 = (a1 * (t2 - t) + a2 * (t - t0)) / (t2 - t0);
+    let b2 = (a2 * (t3 - t) + a3 * (t - t1)) / (t3 - t1);
+    let c = (b1 * (t2 - t) + b2 * (t - t1)) / (t2 - t1);
+
+    Some(c.y)
+}
+
+/// Centripetal knot spacing: distance^0.5, clamped away from zero.
+fn knot_gap(a: Vec2, b: Vec2) -> f32 {
+    a.distance(b).sqrt().max(MIN_KNOT)
+}
+
+/// Kills the player on terrain contact, even while invulnerable.
+///
+/// The player's level x is `distance + screen_x`; at most one [`PlayerHit`] is
+/// sent per player per tick.
+fn terrain_crash(
+    terrain: Res<TerrainProfile>,
+    clock: Res<LevelClock>,
+    players: Query<(&PlanePos, &Collider), With<Player>>,
+    mut hit: MessageWriter<PlayerHit>,
+) {
+    for (pos, collider) in &players {
+        let level_x = clock.distance + pos.curr.x;
+        if terrain.collides(level_x, pos.curr.y, collider.radius) {
+            hit.write(PlayerHit { pos: pos.curr });
+        }
+    }
+}
+
+/// Terrain collision against the loaded profile.
+///
+/// Systems only run when a [`TerrainProfile`] exists, so tests without a level
+/// are unaffected.
+pub struct TerrainPlugin;
+
+impl Plugin for TerrainPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            FixedUpdate,
+            terrain_crash
+                .in_set(GameSet::Collision)
+                .run_if(resource_exists::<TerrainProfile>),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::Invulnerable;
+    use crate::level::data::parse_level;
+    use crate::state::AppState;
+    use bevy::state::app::StatesPlugin;
+    use bevy::time::Fixed;
+    use std::time::Duration;
+
+    const DESERT: &str = include_str!("../../assets/levels/desert.ron");
+    const STEP: f32 = 1.0 / 120.0;
+
+    fn def(ground: &[(f32, f32)], ceiling: &[&[(f32, f32)]]) -> TerrainDef {
+        TerrainDef {
+            ground: ground.to_vec(),
+            ceiling: ceiling
+                .iter()
+                .map(|points| CeilingSpan {
+                    points: points.to_vec(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn spline_passes_through_points() {
+        let profile = TerrainProfile::from_def(&def(&[(0., -7.), (10., -5.), (20., -7.)], &[]));
+        assert!(
+            (profile.ground_y(10.0) + 5.0).abs() < 1e-4,
+            "{}",
+            profile.ground_y(10.0)
+        );
+    }
+
+    #[test]
+    fn below_ground_collides() {
+        let profile = TerrainProfile::from_def(&def(&[(0., -7.), (10., -5.), (20., -7.)], &[]));
+        let g = profile.ground_y(5.0);
+        assert!(
+            profile.collides(5.0, g + 0.1, 0.15),
+            "a circle overlapping the ground collides"
+        );
+        assert!(
+            !profile.collides(5.0, g + 0.2, 0.15),
+            "a circle clear of the ground does not collide"
+        );
+    }
+
+    #[test]
+    fn ceiling_only_in_span() {
+        let span: &[(f32, f32)] = &[(50., 5.), (65., 4.), (80., 5.)];
+        let profile = TerrainProfile::from_def(&def(&[(0., -6.), (100., -6.)], &[span]));
+        assert_eq!(profile.ceiling_y(40.0), None);
+        assert!(profile.ceiling_y(60.0).is_some());
+        assert_eq!(profile.ceiling_y(90.0), None);
+    }
+
+    #[test]
+    fn safe_spawn_no_ceiling() {
+        let profile = TerrainProfile::from_def(&def(&[(0., -6.), (100., -6.)], &[]));
+        let y = profile.safe_spawn_y(50.0);
+        assert!(
+            y.abs() <= PLAY_HALF_H,
+            "safe y {y} must stay inside the playfield"
+        );
+        assert!(
+            !profile.collides(50.0, y, 1.0),
+            "a radius-1 circle at the safe y must be free"
+        );
+    }
+
+    #[test]
+    fn safe_spawn_inside_ravine() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        let profile = TerrainProfile::from_def(&data.terrain);
+
+        let mut x = 55.0 * 4.0;
+        while x <= 115.0 * 4.0 {
+            let y = profile.safe_spawn_y(x);
+            assert!(
+                !profile.collides(x, y, 1.0),
+                "safe spawn at x={x} (y={y}) collides"
+            );
+            x += 1.0;
+        }
+    }
+
+    #[test]
+    fn desert_slopes_fair() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        let profile = TerrainProfile::from_def(&data.terrain);
+
+        let ground_end = data
+            .terrain
+            .ground
+            .last()
+            .map(|point| point.0)
+            .unwrap_or(0.0);
+        let mut x = data.terrain.ground.first().map_or(0.0, |point| point.0);
+        while x < ground_end {
+            let slope = (profile.ground_y(x + 0.5) - profile.ground_y(x)).abs() / 0.5;
+            assert!(slope <= 1.0, "ground slope {slope} at x={x} is too steep");
+            x += 0.5;
+        }
+
+        for span in &data.terrain.ceiling {
+            let (Some(first), Some(last)) = (span.points.first(), span.points.last()) else {
+                continue;
+            };
+            let mut x = first.0;
+            while x <= last.0 {
+                let ceiling = profile
+                    .ceiling_y(x)
+                    .unwrap_or_else(|| panic!("ceiling missing at x={x}"));
+                let gap = ceiling - profile.ground_y(x);
+                assert!(gap >= 6.0 - 1e-4, "free gap {gap} at x={x} is too low");
+                x += 0.5;
+            }
+        }
+    }
+
+    #[test]
+    fn crash_kills_even_when_invulnerable() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        // A flat ground through the playfield centre: the player spawns at
+        // y = 0, so its hitbox sits inside the ground.
+        app.insert_resource(TerrainProfile::from_def(&def(
+            &[(-40., 0.), (40., 0.)],
+            &[],
+        )));
+        app.insert_resource(LevelClock::default());
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.update();
+
+        let player = {
+            let mut players = app.world_mut().query_filtered::<Entity, With<Player>>();
+            players
+                .single(app.world())
+                .expect("the player spawns on entering Playing")
+        };
+        app.world_mut()
+            .entity_mut(player)
+            .insert(Invulnerable { secs: 10.0 });
+
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs_f32(STEP));
+        app.world_mut().run_schedule(FixedUpdate);
+
+        assert_eq!(
+            app.world().resource::<Messages<PlayerHit>>().len(),
+            1,
+            "terrain contact must kill even an invulnerable player"
+        );
+    }
+}

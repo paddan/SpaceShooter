@@ -13,6 +13,8 @@ use serde::Deserialize;
 use crate::combat::patterns::{self, Pattern};
 use crate::combat::{BulletAssets, Health, Hostile, ScoreValue, spawn_bullet};
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
+use crate::level::terrain::TerrainProfile;
+use crate::level::timeline::LevelClock;
 use crate::mechanics::powerups::PowerupKind;
 use crate::mechanics::wingmen::WingmanKind;
 use crate::player::Player;
@@ -62,10 +64,7 @@ pub fn path_pos(path: &PathDef, spawn: Vec2, t: f32) -> (Vec2, f32) {
                 (spawn, *start_z * (1.0 - ease))
             }
         }
-        PathDef::Ground { speed } => {
-            // TODO(Task 6): follow the terrain height from `TerrainProfile`.
-            (spawn + Vec2::new(-*speed, 0.0) * t, 0.0)
-        }
+        PathDef::Ground { speed } => (spawn + Vec2::new(-*speed, 0.0) * t, 0.0),
     }
 }
 
@@ -198,19 +197,32 @@ fn attach_enemy_visuals(
 fn advance_enemies(
     time: Res<Time<Fixed>>,
     mut commands: Commands,
+    terrain: Option<Res<TerrainProfile>>,
+    clock: Option<Res<LevelClock>>,
     mut enemies: Query<(
         Entity,
         &mut Enemy,
         &EnemyBehaviour,
         &mut PlanePos,
         &mut Depth,
+        &Collider,
         Option<&InPlane>,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut enemy, behaviour, mut pos, mut depth, in_plane) in &mut enemies {
+    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane) in &mut enemies {
         enemy.age += dt;
-        let (next, z) = path_pos(&behaviour.path, enemy.spawn, enemy.age);
+        let (mut next, z) = path_pos(&behaviour.path, enemy.spawn, enemy.age);
+
+        // Ground enemies ride the terrain height (level x is
+        // `distance + screen_x`). Without a level clock and profile, e.g. in
+        // gameplay unit tests, they keep the raw path position.
+        if let PathDef::Ground { .. } = behaviour.path {
+            if let (Some(terrain), Some(clock)) = (terrain.as_ref(), clock.as_ref()) {
+                next.y = terrain.ground_y(clock.distance + next.x) + collider.radius;
+            }
+        }
+
         pos.set(next);
         depth.0 = z;
 
@@ -383,6 +395,35 @@ mod tests {
             "the enemy is in the plane after arriving"
         );
         assert!(entity.get::<Depth>().unwrap().0.abs() < IN_PLANE_DEPTH);
+    }
+
+    #[test]
+    fn ground_enemy_follows_terrain() {
+        use crate::level::data::TerrainDef;
+
+        let mut app = test_app();
+        // Flat ground at y = 0; the enemy centre should ride at its radius.
+        app.insert_resource(TerrainProfile::from_def(&TerrainDef {
+            ground: vec![(0.0, 0.0), (100.0, 0.0)],
+            ceiling: vec![],
+        }));
+        app.insert_resource(LevelClock::default());
+
+        let enemy = spawn_test_enemy(
+            &mut app,
+            simple_def(PathDef::Ground { speed: 2.0 }, None),
+            Vec2::new(10.0, 0.0),
+        );
+
+        for _ in 0..60 {
+            tick(&mut app);
+        }
+
+        let y = app.world().entity(enemy).get::<PlanePos>().unwrap().curr.y;
+        assert!(
+            (y - 0.5).abs() < 1e-4,
+            "ground enemy should ride the terrain at y=0.5, got {y}"
+        );
     }
 
     #[test]
