@@ -1,0 +1,38 @@
+use bevy::prelude::*;
+use bevy::window::{MonitorSelection, VideoModeSelection, WindowMode, WindowResolution};
+
+use space_shooter::GamePlugin;
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "SpaceShooter".to_string(),
+                resolution: WindowResolution::new(1920, 1080),
+                ..default()
+            }),
+            ..default()
+        }))
+        .add_plugins(GamePlugin)
+        .add_systems(Update, toggle_fullscreen)
+        .run();
+}
+
+/// Cmd+F toggles between windowed and borderless fullscreen.
+fn toggle_fullscreen(keys: Res<ButtonInput<KeyCode>>, mut windows: Query<&mut Window>) {
+    let command_down = keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight);
+    if !(command_down && keys.just_pressed(KeyCode::KeyF)) {
+        return;
+    }
+
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+
+    window.mode = match window.mode {
+        WindowMode::Windowed => {
+            WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current)
+        }
+        _ => WindowMode::Windowed,
+    };
+}
