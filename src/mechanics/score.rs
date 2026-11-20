@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 
+use crate::combat::EnemyKilled;
+use crate::core::GameSet;
+
 /// Current run score and the multiplier applied to every award.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct Score {
@@ -79,6 +82,13 @@ pub fn save_high_score(path: &Path, value: u64) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// Adds the score carried by every enemy kill, scaled by the multiplier.
+fn award_kill_score(mut killed: MessageReader<EnemyKilled>, mut score: ResMut<Score>) {
+    for event in killed.read() {
+        add_score(&mut score, event.score);
+    }
+}
+
 /// Loads [`HighScore`] from [`HighScorePath`] at startup.
 fn load_high_score_at_startup(path: Res<HighScorePath>, mut high: ResMut<HighScore>) {
     high.0 = load_high_score(&path.0);
@@ -92,7 +102,11 @@ impl Plugin for ScorePlugin {
         app.init_resource::<Score>()
             .init_resource::<HighScore>()
             .init_resource::<HighScorePath>()
-            .add_systems(Startup, load_high_score_at_startup);
+            .add_systems(Startup, load_high_score_at_startup)
+            .add_systems(
+                FixedUpdate,
+                award_kill_score.in_set(GameSet::Resolve),
+            );
     }
 }
 
@@ -108,6 +122,39 @@ mod tests {
         };
         add_score(&mut score, 100);
         assert_eq!(score.points, 250);
+    }
+
+    #[test]
+    fn kills_award_multiplied_score() {
+        use crate::state::AppState;
+        use bevy::state::app::StatesPlugin;
+        use bevy::time::Fixed;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.update();
+
+        app.world_mut().resource_mut::<Score>().multiplier = 2.0;
+        app.world_mut()
+            .resource_mut::<Messages<EnemyKilled>>()
+            .write(EnemyKilled {
+                entity: Entity::PLACEHOLDER,
+                pos: Vec2::ZERO,
+                score: 100,
+                drop: None,
+            });
+
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs_f32(1.0 / 120.0));
+        app.world_mut().run_schedule(FixedUpdate);
+
+        assert_eq!(app.world().resource::<Score>().points, 200);
     }
 
     #[test]
