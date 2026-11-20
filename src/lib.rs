@@ -48,6 +48,7 @@ impl Plugin for GamePlugin {
             combat::CombatPlugin,
             enemies::EnemyPlugin,
             level::terrain::TerrainPlugin,
+            mechanics::MechanicsPlugin,
         ));
 
         app.init_state::<AppState>()
