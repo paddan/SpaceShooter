@@ -203,6 +203,17 @@ mod tests {
     #[test]
     fn spawn_event_registers_one_swarm_with_its_reward() {
         let level = data::parse_level(DESERT).expect("desert.ron should parse");
+        let (expected_count, expected_reward) = level
+            .events
+            .iter()
+            .find_map(|event| match &event.kind {
+                data::EventKind::Spawn { enemy, count, .. } if event.t == 1.0 => Some((
+                    *count,
+                    level.enemies.get(enemy).and_then(|def| def.drop),
+                )),
+                _ => None,
+            })
+            .expect("the intro spawn event exists at t=1.0");
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .insert_resource(level)
@@ -226,15 +237,17 @@ mod tests {
             .iter()
             .next()
             .expect("the drone swarm is registered");
-        assert_eq!(state.remaining, 8, "the first drone wave has eight members");
         assert_eq!(
-            state.reward,
-            Some(crate::mechanics::powerups::PowerupKind::Weapon),
+            state.remaining, expected_count,
+            "the intro wave registers every member"
+        );
+        assert_eq!(
+            state.reward, expected_reward,
             "the wave reward is the enemy definition's drop"
         );
 
         let pending = app.world().resource::<PendingSpawns>();
-        assert_eq!(pending.0.len(), 8, "every member is queued");
+        assert_eq!(pending.0.len(), expected_count as usize, "every member is queued");
         assert!(
             pending.0.iter().all(|plan| plan.swarm == Some(id)),
             "every queued member carries the swarm id"
