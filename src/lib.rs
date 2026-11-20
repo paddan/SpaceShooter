@@ -51,6 +51,7 @@ impl Plugin for GamePlugin {
             enemies::EnemyPlugin,
             level::terrain::TerrainPlugin,
             mechanics::MechanicsPlugin,
+            render::models::ModelsPlugin,
             render::ScenePlugin,
             ui::TempUiPlugin, // TEMPORARY: replaced in Task 16.
         ));

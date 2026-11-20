@@ -6,9 +6,11 @@
 //! missing, which is the case in the `MinimalPlugins` test apps.
 
 pub mod materials;
+pub mod models;
 pub mod scene;
 pub mod terrain_mesh;
 
 pub use materials::GameplayMaterials;
+pub use models::{ModelLibrary, ModelsPlugin, NoFogScene, PlaceholderModel};
 pub use scene::{CameraRig, CameraTilt, SceneLighting, ScenePlugin};
 pub use terrain_mesh::CHUNK_WIDTH;

@@ -8,11 +8,17 @@ use leafwing_input_manager::prelude::ActionState;
 
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::input::{Action, default_input_map};
+use crate::render::materials::{GameplayMaterials, HITBOX_DOT_RADIUS};
+use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
 use crate::state::AppState;
 
 /// Marker component for the player ship.
 #[derive(Component)]
 pub struct Player;
+
+/// Marker for the white focus-mode hitbox dot child.
+#[derive(Component)]
+pub struct PlayerHitbox;
 
 /// Tunable player movement values.
 #[derive(Resource, Debug, Clone, Copy)]
@@ -162,31 +168,87 @@ fn update_focus(
 
 /// Spawns the player at the start position when gameplay begins, unless one
 /// already exists (pausing and resuming must not reset the ship).
-fn ensure_player(
-    mut commands: Commands,
-    existing: Query<(), With<Player>>,
-    meshes: Option<ResMut<Assets<Mesh>>>,
-    materials: Option<ResMut<Assets<StandardMaterial>>>,
-) {
+fn ensure_player(mut commands: Commands, existing: Query<(), With<Player>>) {
     if !existing.is_empty() {
         return;
     }
 
-    let entity = spawn_player(&mut commands, Vec2::new(-10.0, 0.0));
+    spawn_player(&mut commands, Vec2::new(-10.0, 0.0));
+}
 
-    // TEMPORARY (Task 12 replaces this with the real ship model): a capsule so
-    // the player is visible during the manual controls check. Skipped in
-    // headless tests, which have no asset resources.
-    if let (Some(mut meshes), Some(mut materials)) = (meshes, materials) {
-        commands.entity(entity).insert((
-            Mesh3d(meshes.add(Capsule3d::new(0.35, 0.8))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::srgb(0.95, 0.75, 0.35),
-                metallic: 0.4,
-                perceptual_roughness: 0.35,
-                ..default()
-            })),
-        ));
+/// Attaches the ship model and the focus hitbox to a newly spawned player.
+///
+/// Runs on `Added<Player>` so both the initial spawn and the respawn path in
+/// `mechanics::lives` get the same visuals. Without a loaded model the ship
+/// falls back to a small capsule; without asset resources everything is
+/// skipped, which keeps the headless tests panic-free.
+fn attach_player_visuals(
+    mut commands: Commands,
+    players: Query<Entity, Added<Player>>,
+    models: Option<Res<ModelLibrary>>,
+    materials: Option<Res<GameplayMaterials>>,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+) {
+    for entity in &players {
+        // `tick_respawn` still inserts its temporary capsule on the root.
+        // The model child replaces it, so drop any root mesh here.
+        commands
+            .entity(entity)
+            .remove::<Mesh3d>()
+            .remove::<MeshMaterial3d<StandardMaterial>>();
+
+        let ship = if let Some(lib) = models.as_deref().filter(|lib| lib.has(PLAYER_MODEL)) {
+            let ship = spawn_model(&mut commands, lib, PLAYER_MODEL);
+            commands.entity(ship).insert(Transform::IDENTITY);
+            Some(ship)
+        } else if let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_ref()) {
+            Some(
+                commands
+                    .spawn((
+                        Mesh3d(meshes.add(Capsule3d::new(0.3, 0.9))),
+                        MeshMaterial3d(materials.player.clone()),
+                        // Capsules point along Y; the ship flies along +X.
+                        Transform::from_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
+                    ))
+                    .id(),
+            )
+        } else {
+            None
+        };
+
+        if let Some(ship) = ship {
+            commands.entity(entity).add_child(ship);
+        }
+
+        if let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_ref()) {
+            let hitbox = commands
+                .spawn((
+                    PlayerHitbox,
+                    Mesh3d(meshes.add(Sphere::new(HITBOX_DOT_RADIUS))),
+                    MeshMaterial3d(materials.hitbox.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.1),
+                    Visibility::Hidden,
+                ))
+                .id();
+            commands.entity(entity).add_child(hitbox);
+        }
+    }
+}
+
+/// Shows the white hitbox dot only while focus mode is held.
+fn update_hitbox_visibility(
+    focus: Res<FocusActive>,
+    mut hitboxes: Query<&mut Visibility, With<PlayerHitbox>>,
+) {
+    let target = if focus.0 {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut hitboxes {
+        if *visibility != target {
+            *visibility = target;
+        }
     }
 }
 
@@ -198,6 +260,10 @@ impl Plugin for PlayerPlugin {
         app.init_resource::<PlayerConfig>()
             .init_resource::<FocusActive>()
             .add_systems(OnEnter(AppState::Playing), ensure_player)
+            .add_systems(
+                Update,
+                (attach_player_visuals, update_hitbox_visibility),
+            )
             .add_systems(
                 FixedUpdate,
                 (
@@ -252,6 +318,34 @@ mod tests {
         assert_eq!(
             step_player(Vec2::new(15.4, 0.0), Vec2::X, false, 1.0, &c).x,
             15.5
+        );
+    }
+
+    #[test]
+    fn hitbox_is_hidden_unless_focus() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<FocusActive>()
+            .add_systems(Update, update_hitbox_visibility);
+
+        let hitbox = app
+            .world_mut()
+            .spawn((PlayerHitbox, Visibility::Visible))
+            .id();
+
+        app.update();
+        assert_eq!(
+            *app.world().entity(hitbox).get::<Visibility>().unwrap(),
+            Visibility::Hidden,
+            "the hitbox dot is hidden without focus mode"
+        );
+
+        app.world_mut().resource_mut::<FocusActive>().0 = true;
+        app.update();
+        assert_eq!(
+            *app.world().entity(hitbox).get::<Visibility>().unwrap(),
+            Visibility::Visible,
+            "the hitbox dot shows while focus mode is held"
         );
     }
 

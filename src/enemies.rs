@@ -22,6 +22,8 @@ use crate::level::timeline::{LevelClock, PendingSpawns};
 use crate::mechanics::powerups::PowerupKind;
 use crate::mechanics::wingmen::WingmanKind;
 use crate::player::Player;
+use crate::render::materials::GameplayMaterials;
+use crate::render::models::{ModelLibrary, spawn_model};
 
 /// An enemy counts as being in the gameplay plane when its depth is closer
 /// than this to z = 0.
@@ -122,6 +124,8 @@ pub struct Enemy {
 pub struct EnemyBehaviour {
     pub path: PathDef,
     pub fire: Option<FireDef>,
+    /// glb model name from the enemy definition, used for the visual child.
+    pub model: String,
 }
 
 /// Marks an enemy as a member of a timeline swarm wave.
@@ -196,6 +200,7 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
         EnemyBehaviour {
             path: def.path.clone(),
             fire: def.fire.clone(),
+            model: def.model.clone(),
         },
         Hostile,
         Health {
@@ -208,7 +213,7 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
         ScoreValue(def.score),
         DropKind(def.drop),
         CaptiveKind(def.captive),
-        Transform::from_xyz(at.x, at.y, z).with_scale(Vec3::splat(def.radius)),
+        Transform::from_xyz(at.x, at.y, z),
     ));
 
     if z.abs() < IN_PLANE_DEPTH {
@@ -241,17 +246,54 @@ fn setup_enemy_assets(
     });
 }
 
-/// Attaches the placeholder visuals to newly spawned enemies.
+/// Yaw that turns a glb model's +X nose towards the enemy flight direction
+/// (−X). The models are Y-up, so up stays +Y.
+pub const ENEMY_MODEL_YAW: f32 = std::f32::consts::PI;
+
+/// Local transform of an enemy's glb model child.
+///
+/// Enemies always travel towards the player (to the left), while every glb
+/// nose points along +X, so the model is turned half a circle around Y.
+pub fn enemy_model_transform() -> Transform {
+    Transform::from_rotation(Quat::from_rotation_y(ENEMY_MODEL_YAW))
+}
+
+/// Attaches the glb model (or the shared cube fallback) to newly spawned
+/// enemies.
+///
+/// The enemy root stays unscaled so glb models keep their native dimensions;
+/// the collision radius lives on [`Collider`] as before. Models are spawned as
+/// children so the root remains the single gameplay/interpolation entity.
 fn attach_enemy_visuals(
     mut commands: Commands,
     assets: Res<EnemyAssets>,
-    enemies: Query<Entity, (Added<Enemy>, Without<Mesh3d>)>,
+    models: Option<Res<ModelLibrary>>,
+    materials: Option<Res<GameplayMaterials>>,
+    enemies: Query<(Entity, &EnemyBehaviour, &Collider), Added<Enemy>>,
 ) {
-    for entity in &enemies {
-        commands.entity(entity).insert((
-            Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.material.clone()),
-        ));
+    for (entity, behaviour, collider) in &enemies {
+        if let Some(lib) = models.as_deref().filter(|lib| lib.has(&behaviour.model)) {
+            let model = spawn_model(&mut commands, lib, &behaviour.model);
+            commands.entity(model).insert(enemy_model_transform());
+            commands.entity(entity).add_child(model);
+            continue;
+        }
+
+        if assets.mesh == Handle::default() {
+            continue;
+        }
+
+        let material = materials
+            .as_ref()
+            .map_or_else(|| assets.material.clone(), |materials| materials.enemy.clone());
+        let cube = commands
+            .spawn((
+                Mesh3d(assets.mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::from_scale(Vec3::splat(collider.radius)),
+            ))
+            .id();
+        commands.entity(entity).add_child(cube);
     }
 }
 
@@ -454,6 +496,20 @@ mod tests {
             model: "enemy_drone".to_string(),
             captive: None,
         }
+    }
+
+    #[test]
+    fn enemy_model_faces_flight_direction() {
+        let rotation = enemy_model_transform().rotation;
+        let forward = rotation * Vec3::X;
+        assert!(
+            (forward - Vec3::NEG_X).length() < 1e-5,
+            "the +X nose must map to -X, got {forward:?}"
+        );
+        assert!(
+            (rotation * Vec3::Y - Vec3::Y).length() < 1e-5,
+            "up must stay +Y"
+        );
     }
 
     #[test]

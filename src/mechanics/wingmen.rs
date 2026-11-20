@@ -28,6 +28,8 @@ use crate::level::timeline::LevelClock;
 use crate::mechanics::parry::{ParryFired, nearest_hostile, reflect_bullets_in_radius};
 use crate::mechanics::score::{Score, add_score};
 use crate::player::Player;
+use crate::render::materials::GameplayMaterials;
+use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
 
 /// The ability a rescued wingman brings.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +135,7 @@ pub fn spawn_wingman(commands: &mut Commands, kind: WingmanKind, slot: u8, at: V
             InPlane,
             Depth(0.0),
             PlanePos::new(at),
-            Transform::from_xyz(at.x, at.y, 0.0).with_scale(Vec3::splat(WINGMAN_RADIUS * 1.5)),
+            Transform::from_xyz(at.x, at.y, 0.0),
         ))
         .id()
 }
@@ -172,17 +174,48 @@ fn setup_wingman_assets(
     });
 }
 
-/// Attaches the placeholder visuals to newly spawned wingmen.
+/// Scale of the wingman's player_ship child. The smaller silhouette and the
+/// formation offset distinguish them; they share the player's glb materials.
+pub const WINGMAN_MODEL_SCALE: f32 = 0.55;
+
+/// Attaches a scaled player_ship (or the shared cube fallback) to newly
+/// spawned wingmen.
 fn attach_wingman_visuals(
     mut commands: Commands,
     assets: Res<WingmanAssets>,
-    wingmen: Query<(Entity, &Wingman), (Added<Wingman>, Without<Mesh3d>)>,
+    models: Option<Res<ModelLibrary>>,
+    materials: Option<Res<GameplayMaterials>>,
+    wingmen: Query<(Entity, &Wingman), Added<Wingman>>,
 ) {
     for (entity, wingman) in &wingmen {
-        commands.entity(entity).insert((
-            Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.material(wingman.kind)),
-        ));
+        if let Some(lib) = models.as_deref().filter(|lib| lib.has(PLAYER_MODEL)) {
+            let model = spawn_model(&mut commands, lib, PLAYER_MODEL);
+            commands.entity(model).insert(Transform::from_scale(Vec3::splat(
+                WINGMAN_MODEL_SCALE,
+            )));
+            commands.entity(entity).add_child(model);
+            continue;
+        }
+
+        if assets.mesh == Handle::default() {
+            continue;
+        }
+
+        let material = materials.as_ref().map_or_else(
+            || assets.material(wingman.kind),
+            |materials| match wingman.kind {
+                WingmanKind::Spread => materials.wingman_spread.clone(),
+                WingmanKind::Missile => materials.wingman_missile.clone(),
+            },
+        );
+        let cube = commands
+            .spawn((
+                Mesh3d(assets.mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::from_scale(Vec3::splat(WINGMAN_RADIUS * 1.5)),
+            ))
+            .id();
+        commands.entity(entity).add_child(cube);
     }
 }
 
