@@ -279,7 +279,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 **Gränssnitt:**
 - Konsumerar: `PlayerHit`, `EnemyKilled`, `WeaponLevel`, `TerrainProfile::safe_spawn_y`, `restart_from_section`, `CurrentSection`.
 - Producerar:
-  - `#[derive(Resource)] pub struct Lives(pub u8)`, med 3 vid start och högst 5. Konstanterna `RESPAWN_INVULN_SECS = 2.0`, `HIT_CLEAR_RADIUS = 6.0` och `RESPAWN_DELAY_SECS = 0.8`.
+  - `#[derive(Resource)] pub struct Lives(pub u8)`, med 3 vid start och högst 5. Konstanterna `RESPAWN_INVULN_SECS = 2.0`, `HIT_CLEAR_RADIUS = 6.0` och `RESPAWN_DELAY_SECS = 0.8`. Nedskjutningsfönstret hålls som `RespawnState { remaining: Option<f32> }`, eftersom spelarentiteten despawnas medan den väntar; `Some` undertrycker också flera träffar i samma tick.
   - Vid `PlayerHit`: liv −1, `WeaponLevel` −1 (minst 1), `GrazeMeter` = 0 och multiplikatorn = 1. Den här tasken skapar `src/mechanics/graze.rs` med `#[derive(Resource, Default)] pub struct GrazeMeter { pub value: f32 }`, och Task 8 lägger till logiken. Fiendekulor inom 6.0 tas bort. Efter fördröjningen återuppstår spelaren vid `(-10.0, safe_spawn_y(..))` med `Invulnerable{2.0}`. Wingmen påverkas inte. Med 0 liv blir det `AppState::GameOver`.
   - `pub fn continue_game(world)`: Lives=3, Score=0, `restart_from_section(CurrentSection)`, och tillbaka till Playing.
   - `#[derive(Resource)] pub struct Score { pub points: u64, pub multiplier: f32 }`, och `pub fn add_score(score: &mut Score, base: u32)` (points += base·multiplier, avrundat).
