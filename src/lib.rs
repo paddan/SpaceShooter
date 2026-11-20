@@ -67,6 +67,8 @@ impl Plugin for GamePlugin {
             )
             .add_systems(PostUpdate, interpolate_transforms)
             .add_systems(OnEnter(AppState::Loading), state::loading_to_menu)
+            .add_systems(OnEnter(AppState::Menu), state::spawn_temp_menu_ui)
+            .add_systems(OnExit(AppState::Menu), state::despawn_temp_menu_ui)
             .add_systems(
                 Update,
                 state::temporary_start_on_key.run_if(in_state(AppState::Menu)), // TEMPORARY: removed in Task 16.

@@ -25,6 +25,51 @@ pub fn loading_to_menu(mut next: ResMut<NextState<AppState>>) {
     next.set(AppState::Menu);
 }
 
+/// TEMPORARY (Task 16 replaces this with the real menu): a centred prompt so
+/// the window is not empty before the game starts.
+#[derive(Component)]
+pub struct TempMenuUi;
+
+pub fn spawn_temp_menu_ui(mut commands: Commands) {
+    commands
+        .spawn((
+            TempMenuUi,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(12.0),
+                ..default()
+            },
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Text::new("SPACESHOOTER"),
+                TextFont {
+                    font_size: 48.0.into(),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.91, 0.71, 0.42)),
+            ));
+            parent.spawn((
+                Text::new("Press Enter to start"),
+                TextFont {
+                    font_size: 22.0.into(),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.85, 0.85, 0.85)),
+            ));
+        });
+}
+
+pub fn despawn_temp_menu_ui(mut commands: Commands, ui: Query<Entity, With<TempMenuUi>>) {
+    for entity in &ui {
+        commands.entity(entity).despawn();
+    }
+}
+
 /// TEMPORARY (Task 16 replaces this with the real menu): Enter starts the game
 /// so the player and camera can be checked manually.
 pub fn temporary_start_on_key(
@@ -32,6 +77,7 @@ pub fn temporary_start_on_key(
     mut next: ResMut<NextState<AppState>>,
 ) {
     if keys.just_pressed(KeyCode::Enter) {
+        info!("Starting game (temporary menu shortcut)");
         next.set(AppState::Playing);
     }
 }

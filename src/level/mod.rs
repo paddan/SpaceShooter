@@ -24,7 +24,7 @@ use data::{EventKind, LevelData, load_level};
 use terrain::TerrainProfile;
 use timeline::{
     CurrentSection, LevelClock, PendingSpawns, PlannedSpawn, SectionChanged, advance_clock,
-    due_events, restart_from_section, track_section,
+    due_events, track_section,
 };
 
 /// The level loaded at startup and reloaded with F5 in debug builds.
@@ -143,7 +143,7 @@ fn reload_level_on_f5(world: &mut World) {
             );
             world.insert_resource(TerrainProfile::from_def(&data.terrain));
             world.insert_resource(data);
-            restart_from_section(world, index);
+            timeline::restart_from_section(world, index);
         }
         Err(err) => error!("Failed to reload level {LEVEL_PATH}: {err}"),
     }
