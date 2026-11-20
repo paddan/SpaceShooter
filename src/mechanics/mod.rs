@@ -22,6 +22,7 @@ impl Plugin for MechanicsPlugin {
             score::ScorePlugin,
             graze::GrazePlugin,
             parry::ParryPlugin,
+            powerups::PowerupPlugin,
         ));
     }
 }

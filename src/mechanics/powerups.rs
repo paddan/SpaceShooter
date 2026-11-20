@@ -1,10 +1,23 @@
 //! Powerups dropped by enemies.
 //!
-//! Task 4 only defines the kind so level and enemy data can name a drop. The
-//! pickup, movement and effect systems arrive in Task 10.
+//! Powerups appear from enemy kills (through [`DropKind`](crate::combat::DropKind)
+//! and [`EnemyKilled`]) and from timeline events. They drift left with the level
+//! scroll and are collected when they pass within [`PICKUP_RADIUS`] of the
+//! player's ship centre (not the smaller hitbox). Their effect is applied
+//! through [`apply_powerup`].
 
 use bevy::prelude::*;
+use bevy::time::Fixed;
 use serde::Deserialize;
+
+use crate::combat::weapons::{MAX_WEAPON_LEVEL, WeaponLevel};
+use crate::combat::EnemyKilled;
+use crate::core::{Depth, GameSet, PLAY_HALF_W, PlanePos};
+use crate::level::data::LevelData;
+use crate::mechanics::graze::{GRAZE_METER_MAX, GrazeMeter};
+use crate::mechanics::lives::Lives;
+use crate::mechanics::score::{Score, add_score};
+use crate::player::Player;
 
 /// What a dropped powerup grants when collected.
 #[derive(Deserialize, Clone, Copy, Debug, Component, PartialEq, Eq)]
@@ -18,8 +31,441 @@ pub enum PowerupKind {
 }
 
 /// A live powerup entity on the field.
-///
-/// Defined now so section checkpoints can despawn powerups together with
-/// enemies and bullets; Task 10 adds the spawn, movement and pickup systems.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Powerup(pub PowerupKind);
+
+/// Sent when the player picks a powerup up.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct PowerupCollected(pub PowerupKind);
+
+/// Distance from the player's ship centre at which a powerup is collected.
+///
+/// Measured against the ship centre, not the smaller hitbox.
+pub const PICKUP_RADIUS: f32 = 0.8;
+/// Graze meter energy restored by a graze powerup.
+pub const GRAZE_POWERUP_GAIN: f32 = 25.0;
+/// Score awarded by a weapon powerup when the weapon is already at max level.
+pub const WEAPON_FULL_SCORE: u32 = 1000;
+/// Drift speed used when no level data is loaded (matches the desert level).
+pub const FALLBACK_SCROLL_SPEED: f32 = 4.0;
+
+/// Render scale of the placeholder pickup.
+const PICKUP_SCALE: f32 = 0.45;
+
+/// Shared placeholder visuals for powerups.
+///
+/// Mirrors [`BulletAssets`](crate::combat::BulletAssets): the default holds
+/// empty handles so headless test apps need no asset resources.
+/// [`setup_powerup_assets`] fills in real handles at startup. Task 12 replaces
+/// the placeholders with real models.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct PowerupAssets {
+    /// Unit sphere, scaled per pickup.
+    pub mesh: Handle<Mesh>,
+    /// Weapon powerup, warm gold.
+    pub weapon_material: Handle<StandardMaterial>,
+    /// Graze powerup, cyan.
+    pub graze_material: Handle<StandardMaterial>,
+    /// Extra-life powerup, green.
+    pub life_material: Handle<StandardMaterial>,
+}
+
+impl PowerupAssets {
+    /// The material for `kind`.
+    fn material(&self, kind: PowerupKind) -> Handle<StandardMaterial> {
+        match kind {
+            PowerupKind::Weapon => self.weapon_material.clone(),
+            PowerupKind::Graze => self.graze_material.clone(),
+            PowerupKind::ExtraLife => self.life_material.clone(),
+        }
+    }
+}
+
+/// Spawns a powerup of `kind` at `at` with all gameplay components and visuals.
+pub fn spawn_powerup(
+    commands: &mut Commands,
+    kind: PowerupKind,
+    at: Vec2,
+    assets: &PowerupAssets,
+) -> Entity {
+    commands
+        .spawn((
+            Powerup(kind),
+            PlanePos::new(at),
+            Depth(0.0),
+            Transform::from_xyz(at.x, at.y, 0.0).with_scale(Vec3::splat(PICKUP_SCALE)),
+            Mesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.material(kind)),
+        ))
+        .id()
+}
+
+/// Grants the effect of a collected powerup.
+///
+/// * `Weapon` raises the weapon level by one up to [`MAX_WEAPON_LEVEL`]; at the
+///   cap it awards [`WEAPON_FULL_SCORE`] instead.
+/// * `Graze` restores [`GRAZE_POWERUP_GAIN`] meter energy, capped at
+///   [`GRAZE_METER_MAX`].
+/// * `ExtraLife` grants one life, capped at [`Lives::MAX`](crate::mechanics::lives::MAX_LIVES).
+pub fn apply_powerup(
+    kind: PowerupKind,
+    weapon: &mut WeaponLevel,
+    graze: &mut GrazeMeter,
+    lives: &mut Lives,
+    score: &mut Score,
+) {
+    match kind {
+        PowerupKind::Weapon => {
+            if weapon.0 < MAX_WEAPON_LEVEL {
+                weapon.0 += 1;
+            } else {
+                add_score(score, WEAPON_FULL_SCORE);
+            }
+        }
+        PowerupKind::Graze => {
+            graze.value = (graze.value + GRAZE_POWERUP_GAIN).min(GRAZE_METER_MAX);
+        }
+        PowerupKind::ExtraLife => lives.gain(),
+    }
+}
+
+/// Creates the shared placeholder pickup mesh and materials.
+fn setup_powerup_assets(
+    mut commands: Commands,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_mut()) else {
+        return;
+    };
+
+    let mesh = meshes.add(Sphere::new(1.0));
+
+    let weapon_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.82, 0.25),
+        emissive: LinearRgba::rgb(8.0, 5.0, 0.6),
+        unlit: true,
+        ..default()
+    });
+
+    let graze_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.16, 0.9, 1.0),
+        emissive: LinearRgba::rgb(0.7, 6.5, 9.0),
+        unlit: true,
+        ..default()
+    });
+
+    let life_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.35, 1.0, 0.45),
+        emissive: LinearRgba::rgb(0.8, 7.0, 1.2),
+        unlit: true,
+        ..default()
+    });
+
+    commands.insert_resource(PowerupAssets {
+        mesh,
+        weapon_material,
+        graze_material,
+        life_material,
+    });
+}
+
+/// Drifts every powerup left with the level scroll.
+fn drift_powerups(
+    time: Res<Time<Fixed>>,
+    level: Option<Res<LevelData>>,
+    mut powerups: Query<&mut PlanePos, With<Powerup>>,
+) {
+    let speed = level.map_or(FALLBACK_SCROLL_SPEED, |level| level.scroll_speed);
+    let step = speed * time.delta_secs();
+
+    for mut pos in &mut powerups {
+        let next = pos.curr - Vec2::X * step;
+        pos.set(next);
+    }
+}
+
+/// Removes powerups that have flown well past the left edge.
+fn despawn_offscreen_powerups(
+    mut commands: Commands,
+    powerups: Query<(Entity, &PlanePos), With<Powerup>>,
+) {
+    for (entity, pos) in &powerups {
+        if pos.curr.x < -PLAY_HALF_W - 3.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+/// Spawns a powerup for every kill that carries a drop.
+///
+/// The killed entity is already despawned, so the drop kind travels in the
+/// [`EnemyKilled`] message from the [`DropKind`](crate::combat::DropKind)
+/// component stamped at spawn time.
+fn spawn_drops(
+    mut commands: Commands,
+    assets: Res<PowerupAssets>,
+    mut killed: MessageReader<EnemyKilled>,
+) {
+    for event in killed.read() {
+        if let Some(kind) = event.drop {
+            spawn_powerup(&mut commands, kind, event.pos, &assets);
+        }
+    }
+}
+
+/// Collects powerups that come within [`PICKUP_RADIUS`] of the ship centre.
+fn collect_powerups(
+    mut commands: Commands,
+    mut weapon: ResMut<WeaponLevel>,
+    mut graze: ResMut<GrazeMeter>,
+    mut lives: ResMut<Lives>,
+    mut score: ResMut<Score>,
+    mut collected: MessageWriter<PowerupCollected>,
+    players: Query<&PlanePos, With<Player>>,
+    powerups: Query<(Entity, &Powerup, &PlanePos)>,
+) {
+    let Some(ship) = players.iter().next() else {
+        return;
+    };
+
+    for (entity, powerup, pos) in &powerups {
+        if pos.curr.distance(ship.curr) > PICKUP_RADIUS {
+            continue;
+        }
+
+        apply_powerup(powerup.0, &mut weapon, &mut graze, &mut lives, &mut score);
+        collected.write(PowerupCollected(powerup.0));
+        commands.entity(entity).despawn();
+    }
+}
+
+/// Wires up powerup assets, drift, drops and collection.
+pub struct PowerupPlugin;
+
+impl Plugin for PowerupPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PowerupAssets>()
+            .add_message::<PowerupCollected>()
+            .add_systems(Startup, setup_powerup_assets)
+            .add_systems(
+                FixedUpdate,
+                (
+                    drift_powerups.in_set(GameSet::Movement),
+                    (spawn_drops, collect_powerups)
+                        .chain()
+                        .in_set(GameSet::Resolve),
+                    despawn_offscreen_powerups.in_set(GameSet::Cleanup),
+                ),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::weapons::WeaponLevel;
+    use crate::combat::{Bullet, Faction};
+    use crate::core::{Collider, Depth, InPlane, PlanePos};
+    use crate::enemies::{EnemyDef, PathDef, spawn_enemy};
+    use crate::mechanics::graze::GrazeMeter;
+    use crate::mechanics::lives::Lives;
+    use crate::mechanics::score::Score;
+    use crate::player::Player;
+    use crate::state::AppState;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::state::app::StatesPlugin;
+    use std::time::Duration;
+
+    const STEP: f32 = 1.0 / 120.0;
+
+    fn test_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.update();
+        app
+    }
+
+    /// Advances the fixed clock by one tick and runs the gameplay schedule.
+    fn tick(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs_f32(STEP));
+        app.world_mut().run_schedule(FixedUpdate);
+    }
+
+    fn player_center(app: &mut App) -> Vec2 {
+        let mut players = app
+            .world_mut()
+            .query_filtered::<&PlanePos, With<Player>>();
+        players
+            .single(app.world())
+            .expect("the player is spawned on entering Playing")
+            .curr
+    }
+
+    fn powerup_count(app: &mut App) -> usize {
+        let mut powerups = app.world_mut().query_filtered::<Entity, With<Powerup>>();
+        powerups.iter(app.world()).count()
+    }
+
+    #[test]
+    fn weapon_powerup_levels_up_and_caps_with_score() {
+        let mut weapon = WeaponLevel(2);
+        let mut graze = GrazeMeter::default();
+        let mut lives = Lives(3);
+        let mut score = Score {
+            points: 0,
+            multiplier: 2.0,
+        };
+
+        apply_powerup(
+            PowerupKind::Weapon,
+            &mut weapon,
+            &mut graze,
+            &mut lives,
+            &mut score,
+        );
+        assert_eq!(weapon.0, 3, "level 2 becomes level 3");
+        assert_eq!(score.points, 0, "no score while the weapon can still grow");
+
+        apply_powerup(
+            PowerupKind::Weapon,
+            &mut weapon,
+            &mut graze,
+            &mut lives,
+            &mut score,
+        );
+        assert_eq!(weapon.0, 3, "the weapon level stays capped at 3");
+        assert_eq!(
+            score.points, 2000,
+            "a weapon powerup at max level awards 1000 times the multiplier"
+        );
+    }
+
+    #[test]
+    fn graze_powerup_caps_at_100() {
+        let mut weapon = WeaponLevel(1);
+        let mut graze = GrazeMeter { value: 90.0 };
+        let mut lives = Lives(3);
+        let mut score = Score::default();
+
+        apply_powerup(
+            PowerupKind::Graze,
+            &mut weapon,
+            &mut graze,
+            &mut lives,
+            &mut score,
+        );
+
+        assert_eq!(graze.value, 100.0);
+    }
+
+    #[test]
+    fn extra_life_caps_at_5() {
+        let mut weapon = WeaponLevel(1);
+        let mut graze = GrazeMeter::default();
+        let mut lives = Lives(5);
+        let mut score = Score::default();
+
+        apply_powerup(
+            PowerupKind::ExtraLife,
+            &mut weapon,
+            &mut graze,
+            &mut lives,
+            &mut score,
+        );
+
+        assert_eq!(lives.0, 5);
+    }
+
+    #[test]
+    fn drop_spawns_on_kill() {
+        let mut app = test_app();
+
+        let def = EnemyDef {
+            hp: 1,
+            radius: 0.5,
+            score: 100,
+            path: PathDef::Straight { vel: Vec2::ZERO },
+            fire: None,
+            drop: Some(PowerupKind::Weapon),
+            model: "enemy_drone".to_string(),
+            captive: None,
+        };
+        let enemy = app
+            .world_mut()
+            .run_system_once(move |mut commands: Commands| {
+                spawn_enemy(&mut commands, "test", &def, Vec2::new(5.0, 0.0))
+            })
+            .expect("spawning an enemy should succeed");
+
+        let bullet_pos = Vec2::new(4.6, 0.0);
+        app.world_mut().spawn((
+            Bullet {
+                faction: Faction::Player,
+                vel: Vec2::ZERO,
+                damage: 1,
+            },
+            PlanePos::new(bullet_pos),
+            Collider { radius: 0.12 },
+            Depth(0.0),
+            InPlane,
+            Transform::from_xyz(bullet_pos.x, bullet_pos.y, 0.0),
+        ));
+
+        tick(&mut app);
+
+        assert!(
+            app.world().get_entity(enemy).is_err(),
+            "the enemy should die from the bullet"
+        );
+        assert_eq!(
+            powerup_count(&mut app),
+            1,
+            "an enemy with a drop spawns exactly one powerup"
+        );
+    }
+
+    #[test]
+    fn pickup_uses_ship_radius_not_hitbox() {
+        let mut app = test_app();
+        let center = player_center(&mut app);
+
+        // 0.7 from the ship centre: outside the 0.15 hitbox, inside the 0.8
+        // pickup radius.
+        let powerup = app
+            .world_mut()
+            .run_system_once(move |mut commands: Commands, assets: Res<PowerupAssets>| {
+                spawn_powerup(
+                    &mut commands,
+                    PowerupKind::Graze,
+                    center + Vec2::new(0.7, 0.0),
+                    &assets,
+                )
+            })
+            .expect("spawning a powerup should succeed");
+
+        tick(&mut app);
+
+        assert!(
+            app.world().get_entity(powerup).is_err(),
+            "the powerup within the ship radius is collected"
+        );
+        assert_eq!(powerup_count(&mut app), 0);
+        assert_eq!(
+            app.world().resource::<GrazeMeter>().value,
+            super::GRAZE_POWERUP_GAIN,
+            "collecting the powerup applies its effect"
+        );
+        assert_eq!(
+            app.world().resource::<Messages<PowerupCollected>>().len(),
+            1,
+            "a pickup sends PowerupCollected"
+        );
+    }
+}

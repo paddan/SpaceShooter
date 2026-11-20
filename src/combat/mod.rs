@@ -10,6 +10,7 @@ use leafwing_input_manager::prelude::ActionState;
 
 use crate::core::{Collider, Depth, GameSet, InPlane, PlanePos};
 use crate::input::Action;
+use crate::mechanics::powerups::PowerupKind;
 use crate::player::Player;
 
 /// Which side a bullet or combatant belongs to.
@@ -85,12 +86,21 @@ pub struct Hostile;
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScoreValue(pub u32);
 
+/// Powerup this entity drops when killed, copied from its definition.
+///
+/// The entity is despawned before the powerup system runs, so the kind travels
+/// on [`EnemyKilled::drop`] instead.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DropKind(pub Option<PowerupKind>);
+
 /// Sent once when a hostile entity's health reaches zero.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct EnemyKilled {
     pub entity: Entity,
     pub pos: Vec2,
     pub score: u32,
+    /// Powerup to spawn at `pos`, if the enemy's definition had one.
+    pub drop: Option<PowerupKind>,
 }
 
 /// Sent when an enemy bullet hits the player.

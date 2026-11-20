@@ -3,7 +3,8 @@
 use bevy::prelude::*;
 
 use super::{
-    Bullet, Damaged, EnemyKilled, Faction, Health, Hostile, Invulnerable, PlayerHit, ScoreValue,
+    Bullet, Damaged, DropKind, EnemyKilled, Faction, Health, Hostile, Invulnerable, PlayerHit,
+    ScoreValue,
 };
 use crate::core::{Collider, InPlane, PlanePos, geom};
 use crate::player::Player;
@@ -17,7 +18,13 @@ pub fn player_bullets_hit_hostiles(
     mut commands: Commands,
     bullets: Query<(Entity, &Bullet, &PlanePos, &Collider)>,
     mut targets: Query<
-        (Entity, &PlanePos, &Collider, &mut Health),
+        (
+            Entity,
+            &PlanePos,
+            &Collider,
+            &mut Health,
+            Option<&DropKind>,
+        ),
         (With<Hostile>, With<InPlane>),
     >,
     scores: Query<&ScoreValue>,
@@ -29,7 +36,7 @@ pub fn player_bullets_hit_hostiles(
             continue;
         }
 
-        for (target_entity, target_pos, target_collider, mut health) in &mut targets {
+        for (target_entity, target_pos, target_collider, mut health, drop) in &mut targets {
             // Already killed by an earlier bullet in this same tick.
             if health.hp <= 0 {
                 continue;
@@ -55,6 +62,7 @@ pub fn player_bullets_hit_hostiles(
                         entity: target_entity,
                         pos: target_pos.curr,
                         score,
+                        drop: drop.and_then(|drop| drop.0),
                     });
                     commands.entity(target_entity).despawn();
                 }

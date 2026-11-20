@@ -17,6 +17,7 @@ use bevy::prelude::*;
 
 use crate::core::GameSet;
 use crate::enemies::spawn_enemy;
+use crate::mechanics::powerups::{PowerupAssets, spawn_powerup};
 use crate::state::AppState;
 
 use data::{EventKind, LevelData, load_level};
@@ -51,14 +52,16 @@ fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppSta
     next.set(AppState::Menu);
 }
 
-/// Turns due timeline events into queued spawns.
+/// Turns due timeline events into queued spawns or immediate powerups.
 ///
-/// Powerups are logged only until Task 10, and the boss event is logged only
-/// until Task 14.
+/// Enemy spawns are queued so `count`/`interval` groups stagger over time;
+/// powerups spawn at once. The boss event is logged only until Task 14.
 fn enqueue_level_events(
     level: Res<LevelData>,
     clock: Res<LevelClock>,
     mut pending: ResMut<PendingSpawns>,
+    assets: Res<PowerupAssets>,
+    mut commands: Commands,
 ) {
     for event in due_events(&level.events, clock.prev_t, clock.t) {
         match &event.kind {
@@ -78,8 +81,7 @@ fn enqueue_level_events(
                 }
             }
             EventKind::Powerup { kind, at } => {
-                // TODO(Task 10): spawn the powerup entity.
-                info!("Powerup event {kind:?} at {at:?} (spawning arrives in Task 10)");
+                spawn_powerup(&mut commands, *kind, *at, &assets);
             }
             EventKind::Boss => {
                 // TODO(Task 14): spawn the sandworm boss.
