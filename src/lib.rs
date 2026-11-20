@@ -1,12 +1,15 @@
 //! SpaceShooter – a horizontal 2.5D shoot'em'up.
 
 pub mod core;
+pub mod input;
+pub mod player;
 pub mod state;
 
 use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::time::{Fixed, Virtual};
+use bevy::window::WindowFocused;
 
 use crate::core::{FIXED_HZ, GameSet, MAX_FRAME_DELTA_SECS, interpolate_transforms};
 use crate::state::AppState;
@@ -26,6 +29,17 @@ impl Plugin for GamePlugin {
             .resource_mut::<Time<Virtual>>()
             .set_max_delta(Duration::from_secs_f32(MAX_FRAME_DELTA_SECS));
 
+        // Headless tests use `MinimalPlugins`, which has no input or window
+        // plugin. Add the input plugin when it is missing so that keyboard and
+        // gamepad resources exist; in the real app `DefaultPlugins` already
+        // added it.
+        if !app.is_plugin_added::<bevy::input::InputPlugin>() {
+            app.add_plugins(bevy::input::InputPlugin);
+        }
+        app.add_message::<WindowFocused>();
+
+        app.add_plugins((input::PlayerInputPlugin, player::PlayerPlugin));
+
         app.init_state::<AppState>()
             .configure_sets(
                 FixedUpdate,
@@ -41,7 +55,19 @@ impl Plugin for GamePlugin {
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(PostUpdate, interpolate_transforms)
-            .add_systems(OnEnter(AppState::Loading), state::loading_to_menu);
+            .add_systems(OnEnter(AppState::Loading), state::loading_to_menu)
+            .add_systems(
+                Update,
+                state::temporary_start_on_key.run_if(in_state(AppState::Menu)), // TEMPORARY: removed in Task 16.
+            )
+            .add_systems(
+                Update,
+                (
+                    state::pause_on_focus_lost,
+                    state::pause_on_gamepad_disconnect,
+                    state::pause_action_toggles,
+                ),
+            );
     }
 }
 

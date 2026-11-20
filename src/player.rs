@@ -1,0 +1,248 @@
+//! The player: direct movement, focus mode and temporary visuals.
+
+use bevy::prelude::*;
+use bevy::time::Fixed;
+use bevy::window::PrimaryWindow;
+use leafwing_input_manager::prelude::ActionState;
+
+use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
+use crate::input::{Action, default_input_map};
+use crate::state::AppState;
+
+/// Marker component for the player ship.
+#[derive(Component)]
+pub struct Player;
+
+/// Tunable player movement values.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct PlayerConfig {
+    /// Movement speed in world units per second.
+    pub speed: f32,
+    /// Movement speed while focus mode is held.
+    pub focus_speed: f32,
+    /// Radius of the player's hitbox.
+    pub hitbox_radius: f32,
+    /// How far from the playfield edge the ship centre may travel.
+    pub edge_margin: f32,
+}
+
+impl Default for PlayerConfig {
+    fn default() -> Self {
+        Self {
+            speed: 14.0,
+            focus_speed: 6.0,
+            hitbox_radius: 0.15,
+            edge_margin: 0.5,
+        }
+    }
+}
+
+/// Whether focus mode is currently held. Used by the HUD and rendering.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FocusActive(pub bool);
+
+/// Moves the player by one fixed step. Pure, so it can be unit tested.
+///
+/// There is no acceleration or inertia: the full speed applies on the first
+/// tick and dropping the input stops the ship immediately.
+pub fn step_player(pos: Vec2, input: Vec2, focus: bool, dt: f32, cfg: &PlayerConfig) -> Vec2 {
+    let direction = if input.length_squared() > 1.0 {
+        input.normalize()
+    } else {
+        input
+    };
+    let speed = if focus { cfg.focus_speed } else { cfg.speed };
+    let limit = Vec2::new(
+        PLAY_HALF_W - cfg.edge_margin,
+        PLAY_HALF_H - cfg.edge_margin,
+    );
+    (pos + direction * speed * dt).clamp(-limit, limit)
+}
+
+/// Spawns the player with all gameplay components at `pos`.
+pub fn spawn_player(commands: &mut Commands, pos: Vec2) -> Entity {
+    commands
+        .spawn((
+            Player,
+            PlanePos::new(pos),
+            Collider {
+                radius: PlayerConfig::default().hitbox_radius,
+            },
+            InPlane,
+            Depth(0.0),
+            ActionState::<Action>::default(),
+            default_input_map(),
+            Transform::from_xyz(pos.x, pos.y, 0.0),
+        ))
+        .id()
+}
+
+/// Moves the player from the current action state each fixed tick.
+fn move_player(
+    time: Res<Time<Fixed>>,
+    cfg: Res<PlayerConfig>,
+    mut players: Query<(&ActionState<Action>, &mut PlanePos), With<Player>>,
+) {
+    let dt = time.delta_secs();
+    for (actions, mut pos) in &mut players {
+        let input = actions.clamped_axis_pair(&Action::Move);
+        let focus = actions.pressed(&Action::Focus);
+        let next = step_player(pos.curr, input, focus, dt, &cfg);
+        pos.set(next);
+    }
+}
+
+/// Publishes the focus-mode state for rendering and HUD use.
+fn update_focus(
+    players: Query<&ActionState<Action>, With<Player>>,
+    mut focus: ResMut<FocusActive>,
+) {
+    focus.0 = players.iter().any(|state| state.pressed(&Action::Focus));
+}
+
+/// Spawns the player at the start position when gameplay begins, unless one
+/// already exists (pausing and resuming must not reset the ship).
+fn ensure_player(
+    mut commands: Commands,
+    existing: Query<(), With<Player>>,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    if !existing.is_empty() {
+        return;
+    }
+
+    let entity = spawn_player(&mut commands, Vec2::new(-10.0, 0.0));
+
+    // TEMPORARY (Task 12 replaces this with the real ship model): a capsule so
+    // the player is visible during the manual controls check. Skipped in
+    // headless tests, which have no asset resources.
+    if let (Some(mut meshes), Some(mut materials)) = (meshes, materials) {
+        commands.entity(entity).insert((
+            Mesh3d(meshes.add(Capsule3d::new(0.35, 0.8))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgb(0.95, 0.75, 0.35),
+                metallic: 0.4,
+                perceptual_roughness: 0.35,
+                ..default()
+            })),
+        ));
+    }
+}
+
+/// TEMPORARY (Task 12 replaces this with the real scene camera and lighting):
+/// a perspective camera that always fits the playfield, plus a sun, so the
+/// player capsule can be seen during the manual check.
+fn setup_temp_camera(mut commands: Commands, windows: Query<&Window, With<PrimaryWindow>>) {
+    const FOV_DEG: f32 = 30.0;
+
+    let aspect = windows
+        .single()
+        .map(|window| window.width() / window.height())
+        .unwrap_or(16.0 / 9.0);
+    let fov = FOV_DEG.to_radians();
+    let distance = crate::core::camera_fit::camera_distance(fov, aspect);
+
+    commands.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov,
+            aspect_ratio: aspect,
+            ..default()
+        }),
+        Transform::from_xyz(0.0, 0.0, distance).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 10_000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(4.0, 8.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+/// Wires up player resources, spawn logic and the movement systems.
+pub struct PlayerPlugin;
+
+impl Plugin for PlayerPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PlayerConfig>()
+            .init_resource::<FocusActive>()
+            .add_systems(Startup, setup_temp_camera)
+            .add_systems(OnEnter(AppState::Playing), ensure_player)
+            .add_systems(
+                FixedUpdate,
+                (
+                    update_focus.in_set(GameSet::Input),
+                    move_player.in_set(GameSet::Movement),
+                ),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use leafwing_input_manager::prelude::InputMap;
+
+    #[test]
+    fn moves_instantly_full_speed() {
+        let c = PlayerConfig::default();
+        assert_eq!(
+            step_player(Vec2::ZERO, Vec2::X, false, 0.5, &c),
+            Vec2::new(7.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn stops_instantly() {
+        let c = PlayerConfig::default();
+        assert_eq!(step_player(Vec2::ONE, Vec2::ZERO, false, 0.1, &c), Vec2::ONE);
+    }
+
+    #[test]
+    fn focus_is_slower() {
+        let c = PlayerConfig::default();
+        assert_eq!(step_player(Vec2::ZERO, Vec2::X, true, 1.0, &c).x, 6.0);
+    }
+
+    #[test]
+    fn diagonal_normalized() {
+        let c = PlayerConfig::default();
+        // Half a second keeps the diagonal inside the playfield: a full second
+        // would be clamped at the top edge, hiding the normalisation.
+        let moved = step_player(Vec2::ZERO, Vec2::ONE, false, 0.5, &c);
+        assert!((moved.length() - 7.0).abs() < 1e-4, "{moved:?}");
+    }
+
+    #[test]
+    fn clamped_to_playfield() {
+        let c = PlayerConfig::default();
+        assert_eq!(
+            step_player(Vec2::new(15.4, 0.0), Vec2::X, false, 1.0, &c).x,
+            15.5
+        );
+    }
+
+    #[test]
+    fn spawns_with_core_components() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let entity = app
+            .world_mut()
+            .run_system_once(move |mut commands: Commands| {
+                spawn_player(&mut commands, Vec2::new(-10.0, 0.0))
+            })
+            .unwrap();
+        let entity_ref = app.world().entity(entity);
+        assert!(entity_ref.contains::<Player>());
+        assert!(entity_ref.contains::<PlanePos>());
+        assert!(entity_ref.contains::<Collider>());
+        assert!(entity_ref.contains::<InPlane>());
+        assert!(entity_ref.contains::<ActionState<Action>>());
+        assert!(entity_ref.contains::<InputMap<Action>>());
+    }
+}
