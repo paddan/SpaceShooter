@@ -1,5 +1,6 @@
 //! SpaceShooter – a horizontal 2.5D shoot'em'up.
 
+pub mod combat;
 pub mod core;
 pub mod input;
 pub mod player;
@@ -38,7 +39,11 @@ impl Plugin for GamePlugin {
         }
         app.add_message::<WindowFocused>();
 
-        app.add_plugins((input::PlayerInputPlugin, player::PlayerPlugin));
+        app.add_plugins((
+            input::PlayerInputPlugin,
+            player::PlayerPlugin,
+            combat::CombatPlugin,
+        ));
 
         app.init_state::<AppState>()
             .configure_sets(
