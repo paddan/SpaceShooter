@@ -165,7 +165,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
   - `pub enum Faction { Player, Enemy }`. `#[derive(Component)] pub struct Bullet { pub faction: Faction, pub vel: Vec2, pub damage: i32 }` (med `Collider` och `PlanePos`). `pub struct Grazed;` (markör, används i Task 8).
   - `pub struct BulletSpawn { pub pos: Vec2, pub vel: Vec2, pub radius: f32, pub damage: i32, pub faction: Faction }` och `spawn_bullet(commands, &BulletSpawn, &BulletAssets) -> Entity`.
   - `#[derive(Component)] pub struct Health { pub hp: i32, pub max: i32 }`. `pub struct Invulnerable { pub secs: f32 }`. `pub struct Hostile;` (markör för det som spelarkulor kan skada: fiender och bossens huvud). `#[derive(Component)] pub struct ScoreValue(pub u32)` (poängen som `EnemyKilled` rapporterar; Task 4 sätter den från `EnemyDef.score`).
-  - Meddelanden: `EnemyKilled { entity: Entity, pos: Vec2, score: u32 }`, `PlayerHit { pos: Vec2 }`, `Damaged { entity: Entity, amount: i32 }`.
+  - Meddelanden: `EnemyKilled { entity: Entity, pos: Vec2, score: u32, drop: Option<PowerupKind>, captive: Option<WingmanKind> }`, `PlayerHit { pos: Vec2 }`, `Damaged { entity: Entity, amount: i32 }`. `drop` och `captive` fylls från komponenterna `DropKind`/`CaptiveKind`, som `spawn_enemy` sätter från `EnemyDef`; annars kan Task 10/11 inte läsa dem efter att entiteten despawnats.
   - `weapons::player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn>`: nivå 1 ger ett skott, nivå 2 tre skott (0°, ±5°), nivå 3 fem skott (0°, ±5°, ±12°). Hastighet 40 u/s, damage 1, radie 0.12, eldintervall `FIRE_INTERVAL = 0.08` s. `pub struct WeaponLevel(pub u8)` (Resource, 1..=3).
   - Kollision (`GameSet::Collision`): spelarkulor mot `Health` med `Hostile`, fiendekulor mot `Player` (bara om spelaren saknar `Invulnerable`). Båda använder `swept_hit(prev, curr, ...)` och kräver `InPlane`. Kulor utanför `in_playfield(p, 2.0)` despawnas i `Cleanup`.
 
@@ -282,7 +282,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
   - `#[derive(Resource)] pub struct Lives(pub u8)`, med 3 vid start och högst 5. Konstanterna `RESPAWN_INVULN_SECS = 2.0`, `HIT_CLEAR_RADIUS = 6.0` och `RESPAWN_DELAY_SECS = 0.8`. Nedskjutningsfönstret hålls som `RespawnState { remaining: Option<f32> }`, eftersom spelarentiteten despawnas medan den väntar; `Some` undertrycker också flera träffar i samma tick.
   - Vid `PlayerHit`: liv −1, `WeaponLevel` −1 (minst 1), `GrazeMeter` = 0 och multiplikatorn = 1. Den här tasken skapar `src/mechanics/graze.rs` med `#[derive(Resource, Default)] pub struct GrazeMeter { pub value: f32 }`, och Task 8 lägger till logiken. Fiendekulor inom 6.0 tas bort. Efter fördröjningen återuppstår spelaren vid `(-10.0, safe_spawn_y(..))` med `Invulnerable{2.0}`. Wingmen påverkas inte. Med 0 liv blir det `AppState::GameOver`.
   - `pub fn continue_game(world)`: Lives=3, Score=0, `restart_from_section(CurrentSection)`, och tillbaka till Playing.
-  - `#[derive(Resource)] pub struct Score { pub points: u64, pub multiplier: f32 }`, och `pub fn add_score(score: &mut Score, base: u32)` (points += base·multiplier, avrundat).
+  - `#[derive(Resource)] pub struct Score { pub points: u64, pub multiplier: f32 }`, och `pub fn add_score(score: &mut Score, base: u32)` (points += base·multiplier, avrundat). Ett system i `GameSet::Resolve` läser `EnemyKilled` och lägger till `score` via `add_score`.
   - `pub fn high_score_path() -> PathBuf` (`~/Library/Application Support/SpaceShooter/highscore.ron`), `load_high_score(path) -> u64` (0 om filen saknas eller är trasig) och `save_high_score(path, u64) -> io::Result<()>` (skapar katalogen). Dessutom `#[derive(Resource)] pub struct HighScore(pub u64)` och `#[derive(Resource)] pub struct HighScorePath(pub PathBuf)` (default `high_score_path()`), som laddas vid start och används av Task 16; testet kan byta `HighScorePath` mot en tempdir.
 
 - [ ] **Steg 1: Tester**
@@ -360,7 +360,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 **Gränssnitt:**
 - Producerar:
   - `#[derive(Component)] pub struct Powerup(pub PowerupKind)`. `PowerupKind` kommer från Task 4.
-  - Powerups släpps vid `EnemyKilled` om `EnemyDef.drop` är satt, eller från `EventKind::Powerup`. De driver åt vänster med `scroll_speed` och har en upplockningsradie på 0.8 mot spelarens position (inte träffytan).
+  - Powerups släpps vid `EnemyKilled` om `EnemyDef.drop` är satt (via `EnemyKilled.drop`/`DropKind`), eller från `EventKind::Powerup`. De driver åt vänster med `scroll_speed` och har en upplockningsradie på 0.8 mot spelarens position (inte träffytan).
   - `pub fn apply_powerup(kind, &mut WeaponLevel, &mut GrazeMeter, &mut Lives, &mut Score)`: Weapon ger +1 (högst 3), och på nivå 3 ger den i stället `add_score(1000)`. Graze ger +25 (högst 100). ExtraLife ger +1 (högst 5). Meddelandet `PowerupCollected(PowerupKind)`.
 
 - [ ] **Steg 1: Tester** `weapon_powerup_levels_up_and_caps_with_score`, `graze_powerup_caps_at_100`, `extra_life_caps_at_5`, `drop_spawns_on_kill` (App), `pickup_uses_ship_radius_not_hitbox` (powerup 0.7 bort plockas upp).
