@@ -127,6 +127,8 @@ Skeppet flyger åt höger och världen scrollar automatiskt förbi från höger 
 
 Banan beskrivs som **data** (en tidslinje med fiendevågor, miljöhändelser och ljus- och vädervariation), inte hårdkodad, så att framtida banor mest är ny data.
 
+**Svårighetskurva:** Approach är en mjuk introduktion med få, långsamma drönare. Därefter ökar svärmstorlek, antal samtidiga vågor och fiendevarianter: Ravine inför ambushers, Convoy inför tanks och de två fångstskeppen, Sandstorm använder elitsvärmar med snabbare projektiler. Bossen är klimax.
+
 ## Boss
 
 *Mitt förslag (kan rättas):* en **mekanisk sandmask** av segment som bryter upp ur sanden. Den fungerar som ett riktmärke för grafiken, eftersom sand som sprutar, ett stort segmenterat objekt och ljus mot mässing och metall prövar hela renderingen.
