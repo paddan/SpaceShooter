@@ -7,6 +7,7 @@ use super::{
     PlayerHit, ScoreValue,
 };
 use crate::core::{Collider, InPlane, PlanePos, geom};
+use crate::enemies::SwarmMember;
 use crate::player::Player;
 
 /// Player bullets damage `Health + Hostile` targets that are in the plane.
@@ -25,6 +26,7 @@ pub fn player_bullets_hit_hostiles(
             &mut Health,
             Option<&DropKind>,
             Option<&CaptiveKind>,
+            Option<&SwarmMember>,
         ),
         (With<Hostile>, With<InPlane>),
     >,
@@ -37,7 +39,8 @@ pub fn player_bullets_hit_hostiles(
             continue;
         }
 
-        for (target_entity, target_pos, target_collider, mut health, drop, captive) in &mut targets
+        for (target_entity, target_pos, target_collider, mut health, drop, captive, swarm) in
+            &mut targets
         {
             // Already killed by an earlier bullet in this same tick.
             if health.hp <= 0 {
@@ -66,6 +69,7 @@ pub fn player_bullets_hit_hostiles(
                         score,
                         drop: drop.and_then(|drop| drop.0),
                         captive: captive.and_then(|captive| captive.0),
+                        swarm: swarm.map(|member| member.0),
                     });
                     commands.entity(target_entity).despawn();
                 }

@@ -561,6 +561,7 @@ mod tests {
                 score: 0,
                 drop: None,
                 captive: Some(kind),
+                swarm: None,
             });
     }
 

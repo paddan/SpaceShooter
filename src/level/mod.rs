@@ -16,7 +16,7 @@ pub mod timeline;
 use bevy::prelude::*;
 
 use crate::core::GameSet;
-use crate::enemies::spawn_enemy;
+use crate::enemies::{SwarmMember, SwarmRegistry, spawn_enemy};
 use crate::mechanics::powerups::{PowerupAssets, spawn_powerup};
 use crate::state::AppState;
 
@@ -60,6 +60,7 @@ fn enqueue_level_events(
     level: Res<LevelData>,
     clock: Res<LevelClock>,
     mut pending: ResMut<PendingSpawns>,
+    mut swarms: ResMut<SwarmRegistry>,
     assets: Res<PowerupAssets>,
     mut commands: Commands,
 ) {
@@ -72,11 +73,16 @@ fn enqueue_level_events(
                 spacing,
                 interval,
             } => {
+                // One event is one swarm: all members share an id, and the
+                // wave's reward is the enemy definition's drop.
+                let reward = level.enemies.get(enemy).and_then(|def| def.drop);
+                let swarm = (*count > 0).then(|| swarms.register(*count, reward));
                 for i in 0..*count {
                     pending.0.push(PlannedSpawn {
                         t: clock.t + i as f32 * *interval,
                         enemy: enemy.clone(),
                         at: *at + *spacing * i as f32,
+                        swarm,
                     });
                 }
             }
@@ -109,7 +115,10 @@ fn spawn_pending(
         let plan = pending.0.swap_remove(i);
         match level.enemies.get(&plan.enemy) {
             Some(def) => {
-                spawn_enemy(&mut commands, &plan.enemy, def, plan.at);
+                let enemy = spawn_enemy(&mut commands, &plan.enemy, def, plan.at);
+                if let Some(swarm) = plan.swarm {
+                    commands.entity(enemy).insert(SwarmMember(swarm));
+                }
             }
             None => warn!(
                 "Timeline queued unknown enemy '{}' at t={}",
@@ -180,6 +189,55 @@ impl Plugin for LevelPlugin {
         app.add_systems(
             Update,
             reload_level_on_f5.run_if(in_state(AppState::Playing)),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    const DESERT: &str = include_str!("../../assets/levels/desert.ron");
+
+    #[test]
+    fn spawn_event_registers_one_swarm_with_its_reward() {
+        let level = data::parse_level(DESERT).expect("desert.ron should parse");
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(level)
+            .insert_resource(LevelClock {
+                t: 1.0,
+                prev_t: 0.9,
+                distance: 0.0,
+            })
+            .init_resource::<PendingSpawns>()
+            .init_resource::<SwarmRegistry>()
+            .init_resource::<PowerupAssets>();
+
+        app.world_mut()
+            .run_system_once(enqueue_level_events)
+            .expect("enqueuing the t=1 event should succeed");
+
+        let swarms = app.world().resource::<SwarmRegistry>();
+        assert_eq!(swarms.waves.len(), 1, "one Spawn event is one swarm");
+        let (&id, state) = swarms
+            .waves
+            .iter()
+            .next()
+            .expect("the drone swarm is registered");
+        assert_eq!(state.remaining, 8, "the first drone wave has eight members");
+        assert_eq!(
+            state.reward,
+            Some(crate::mechanics::powerups::PowerupKind::Weapon),
+            "the wave reward is the enemy definition's drop"
+        );
+
+        let pending = app.world().resource::<PendingSpawns>();
+        assert_eq!(pending.0.len(), 8, "every member is queued");
+        assert!(
+            pending.0.iter().all(|plan| plan.swarm == Some(id)),
+            "every queued member carries the swarm id"
         );
     }
 }

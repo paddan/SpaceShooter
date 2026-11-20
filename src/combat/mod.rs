@@ -111,6 +111,13 @@ pub struct EnemyKilled {
     pub drop: Option<PowerupKind>,
     /// Wingman to rescue at `pos`, if the enemy's definition had one.
     pub captive: Option<WingmanKind>,
+    /// Swarm wave the killed enemy belonged to, copied from
+    /// [`SwarmMember`](crate::enemies::SwarmMember).
+    ///
+    /// The target entity is despawned before
+    /// [`spawn_drops`](crate::mechanics::powerups) runs, so the swarm id has
+    /// to travel on the message.
+    pub swarm: Option<u32>,
 }
 
 /// Sent when an enemy bullet hits the player.

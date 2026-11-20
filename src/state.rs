@@ -2,7 +2,7 @@
 
 use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent};
 use bevy::prelude::*;
-use bevy::window::WindowFocused;
+use bevy::window::{CursorOptions, PrimaryWindow, WindowFocused};
 use leafwing_input_manager::prelude::ActionState;
 
 use crate::input::Action;
@@ -79,6 +79,24 @@ pub fn temporary_start_on_key(
     if keys.just_pressed(KeyCode::Enter) {
         info!("Starting game (temporary menu shortcut)");
         next.set(AppState::Playing);
+    }
+}
+
+/// Hides the mouse cursor while playing.
+///
+/// The cursor is only hidden, never grabbed or confined, so the window keeps
+/// behaving normally if the player alt-tabs away. Headless test apps have no
+/// primary window, so the query is simply empty there.
+pub fn hide_cursor(mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
+    for (_, mut cursor) in &mut windows {
+        cursor.visible = false;
+    }
+}
+
+/// Shows the mouse cursor again when gameplay is left.
+pub fn show_cursor(mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
+    for (_, mut cursor) in &mut windows {
+        cursor.visible = true;
     }
 }
 

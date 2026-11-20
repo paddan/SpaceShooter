@@ -148,6 +148,7 @@ mod tests {
                 score: 100,
                 drop: None,
                 captive: None,
+                swarm: None,
             });
 
         app.world_mut()

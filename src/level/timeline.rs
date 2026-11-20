@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 
 use crate::combat::Bullet;
-use crate::enemies::Enemy;
+use crate::enemies::{Enemy, SwarmRegistry};
 use crate::mechanics::powerups::Powerup;
 
 use super::data::{LevelData, LevelEvent, SectionDef};
@@ -44,6 +44,8 @@ pub struct PlannedSpawn {
     /// Spawn position in screen/playfield coordinates (level x is
     /// `distance + screen_x`).
     pub at: Vec2,
+    /// Swarm wave this spawn belongs to, if any.
+    pub swarm: Option<u32>,
 }
 
 /// Spawns queued by the timeline, waiting for their level time.
@@ -112,6 +114,10 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
 
     if let Some(mut pending) = world.get_resource_mut::<PendingSpawns>() {
         pending.0.clear();
+    }
+
+    if let Some(mut swarms) = world.get_resource_mut::<SwarmRegistry>() {
+        swarms.clear();
     }
 
     if let Some(mut clock) = world.get_resource_mut::<LevelClock>() {
@@ -209,7 +215,12 @@ mod tests {
             .insert_resource(LevelClock::default())
             .insert_resource(CurrentSection(0))
             .init_resource::<PendingSpawns>()
+            .init_resource::<SwarmRegistry>()
             .add_message::<SectionChanged>();
+
+        app.world_mut()
+            .resource_mut::<SwarmRegistry>()
+            .register(4, None);
 
         for _ in 0..3 {
             app.world_mut().spawn(Enemy {
@@ -239,6 +250,11 @@ mod tests {
         assert!((clock.distance - 460.0).abs() < 1e-3, "{}", clock.distance);
         assert_eq!(clock.prev_t, 115.0);
         assert_eq!(app.world().resource::<CurrentSection>().0, 2);
+        assert!(
+            app.world().resource::<SwarmRegistry>().waves.is_empty(),
+            "a restart drops every swarm wave"
+        );
+        assert_eq!(app.world().resource::<SwarmRegistry>().next_id, 0);
     }
 
     #[test]

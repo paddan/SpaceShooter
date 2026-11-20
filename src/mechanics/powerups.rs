@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::combat::weapons::{MAX_WEAPON_LEVEL, WeaponLevel};
 use crate::combat::EnemyKilled;
 use crate::core::{Depth, GameSet, PLAY_HALF_W, PlanePos};
+use crate::enemies::SwarmRegistry;
 use crate::level::data::LevelData;
 use crate::mechanics::graze::{GRAZE_METER_MAX, GrazeMeter};
 use crate::mechanics::lives::Lives;
@@ -202,14 +203,51 @@ fn despawn_offscreen_powerups(
 /// The killed entity is already despawned, so the drop kind travels in the
 /// [`EnemyKilled`] message from the [`DropKind`](crate::combat::DropKind)
 /// component stamped at spawn time.
+///
+/// Swarm members (`EnemyKilled::swarm`) are skipped: their drop is awarded once
+/// by [`swarm_kill_rewards`] when the whole wave is cleared.
 fn spawn_drops(
     mut commands: Commands,
     assets: Res<PowerupAssets>,
     mut killed: MessageReader<EnemyKilled>,
 ) {
     for event in killed.read() {
+        if event.swarm.is_some() {
+            continue;
+        }
         if let Some(kind) = event.drop {
             spawn_powerup(&mut commands, kind, event.pos, &assets);
+        }
+    }
+}
+
+/// Counts kills per swarm wave and awards one powerup when it is cleared.
+///
+/// The reward is the drop of the enemy definition the wave spawned, stored in
+/// [`SwarmRegistry`] when the timeline event was enqueued. The last kill's
+/// position is used, exactly like a normal drop.
+fn swarm_kill_rewards(
+    mut commands: Commands,
+    assets: Res<PowerupAssets>,
+    mut registry: ResMut<SwarmRegistry>,
+    mut killed: MessageReader<EnemyKilled>,
+) {
+    for event in killed.read() {
+        let Some(swarm) = event.swarm else { continue };
+
+        let mut completed = None;
+        if let Some(state) = registry.waves.get_mut(&swarm) {
+            state.remaining = state.remaining.saturating_sub(1);
+            if state.remaining == 0 {
+                completed = Some(state.reward);
+            }
+        }
+
+        if let Some(reward) = completed {
+            registry.waves.remove(&swarm);
+            if let Some(kind) = reward {
+                spawn_powerup(&mut commands, kind, event.pos, &assets);
+            }
         }
     }
 }
@@ -252,7 +290,7 @@ impl Plugin for PowerupPlugin {
                 FixedUpdate,
                 (
                     drift_powerups.in_set(GameSet::Movement),
-                    (spawn_drops, collect_powerups)
+                    (spawn_drops, swarm_kill_rewards, collect_powerups)
                         .chain()
                         .in_set(GameSet::Resolve),
                     despawn_offscreen_powerups.in_set(GameSet::Cleanup),
@@ -267,7 +305,7 @@ mod tests {
     use crate::combat::weapons::WeaponLevel;
     use crate::combat::{Bullet, Faction};
     use crate::core::{Collider, Depth, InPlane, PlanePos};
-    use crate::enemies::{EnemyDef, PathDef, spawn_enemy};
+    use crate::enemies::{EnemyDef, PathDef, SwarmMember, SwarmRegistry, spawn_enemy};
     use crate::mechanics::graze::GrazeMeter;
     use crate::mechanics::lives::Lives;
     use crate::mechanics::score::Score;
@@ -428,6 +466,122 @@ mod tests {
             powerup_count(&mut app),
             1,
             "an enemy with a drop spawns exactly one powerup"
+        );
+    }
+
+    /// Spawns a killable swarm member at `pos` belonging to `swarm`.
+    fn spawn_swarm_member(app: &mut App, swarm: u32, pos: Vec2) {
+        app.world_mut().spawn((
+            crate::combat::Health { hp: 1, max: 1 },
+            crate::combat::Hostile,
+            SwarmMember(swarm),
+            PlanePos::new(pos),
+            Collider { radius: 0.5 },
+            Depth(0.0),
+            InPlane,
+            Transform::from_xyz(pos.x, pos.y, 0.0),
+        ));
+    }
+
+    fn spawn_player_bullet(app: &mut App, pos: Vec2) {
+        app.world_mut().spawn((
+            Bullet {
+                faction: Faction::Player,
+                vel: Vec2::ZERO,
+                damage: 1,
+            },
+            PlanePos::new(pos),
+            Collider { radius: 0.12 },
+            Depth(0.0),
+            InPlane,
+            Transform::from_xyz(pos.x, pos.y, 0.0),
+        ));
+    }
+
+    #[test]
+    fn swarm_powerup_only_after_last_kill() {
+        let mut app = test_app();
+
+        let swarm = app
+            .world_mut()
+            .resource_mut::<SwarmRegistry>()
+            .register(3, Some(PowerupKind::Weapon));
+
+        let positions = [
+            Vec2::new(5.0, 0.0),
+            Vec2::new(5.0, 2.0),
+            Vec2::new(5.0, -2.0),
+        ];
+        for pos in positions {
+            spawn_swarm_member(&mut app, swarm, pos);
+        }
+
+        // Kill two members: the wave is not cleared yet, so no powerup.
+        for pos in &positions[..2] {
+            spawn_player_bullet(&mut app, *pos + Vec2::new(-0.4, 0.0));
+        }
+        tick(&mut app);
+
+        assert_eq!(
+            powerup_count(&mut app),
+            0,
+            "two kills out of three must not award the swarm powerup"
+        );
+        assert!(
+            app.world().resource::<SwarmRegistry>().waves.contains_key(&swarm),
+            "the wave stays alive while a member is left"
+        );
+
+        // Kill the last member: exactly one powerup of the wave's reward.
+        spawn_player_bullet(&mut app, positions[2] + Vec2::new(-0.4, 0.0));
+        tick(&mut app);
+
+        assert_eq!(
+            powerup_count(&mut app),
+            1,
+            "clearing the swarm awards exactly one powerup"
+        );
+        assert!(
+            !app.world().resource::<SwarmRegistry>().waves.contains_key(&swarm),
+            "a cleared wave is removed from the registry"
+        );
+    }
+
+    #[test]
+    fn offscreen_swarm_members_do_not_award_powerup() {
+        let mut app = test_app();
+
+        let swarm = app
+            .world_mut()
+            .resource_mut::<SwarmRegistry>()
+            .register(2, Some(PowerupKind::Weapon));
+
+        // Members that leave the playfield are despawned without an
+        // `EnemyKilled`, which is exactly what this mimics.
+        for pos in [Vec2::new(-20.0, 0.0), Vec2::new(-21.0, 1.0)] {
+            spawn_swarm_member(&mut app, swarm, pos);
+        }
+        let members: Vec<Entity> = {
+            let mut query = app
+                .world_mut()
+                .query_filtered::<Entity, With<SwarmMember>>();
+            query.iter(app.world()).collect()
+        };
+        for member in members {
+            app.world_mut().despawn(member);
+        }
+
+        // The stale-wave cleanup lives in `Update`.
+        app.update();
+
+        assert_eq!(
+            powerup_count(&mut app),
+            0,
+            "members lost offscreen must not award the swarm powerup"
+        );
+        assert!(
+            !app.world().resource::<SwarmRegistry>().waves.contains_key(&swarm),
+            "an uncompletable wave is pruned from the registry"
         );
     }
 

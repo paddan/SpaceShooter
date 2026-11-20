@@ -4,6 +4,7 @@
 //! Task 5). Because there is no level registry yet, the behaviour data is
 //! copied onto the entity in an [`EnemyBehaviour`] component at spawn time.
 
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
@@ -16,7 +17,7 @@ use crate::combat::{
 };
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
 use crate::level::terrain::TerrainProfile;
-use crate::level::timeline::LevelClock;
+use crate::level::timeline::{LevelClock, PendingSpawns};
 use crate::mechanics::powerups::PowerupKind;
 use crate::mechanics::wingmen::WingmanKind;
 use crate::player::Player;
@@ -111,6 +112,52 @@ pub struct Enemy {
 pub struct EnemyBehaviour {
     pub path: PathDef,
     pub fire: Option<FireDef>,
+}
+
+/// Marks an enemy as a member of a timeline swarm wave.
+///
+/// The id is allocated per `EventKind::Spawn` event by [`SwarmRegistry`]. A
+/// swarm only drops its reward once every member has been killed; members that
+/// simply fly offscreen do not complete it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwarmMember(pub u32);
+
+/// Progress of one swarm wave.
+#[derive(Debug, Clone, Copy)]
+pub struct SwarmState {
+    /// Members still alive (killed ones decrement this).
+    pub remaining: u32,
+    /// Powerup awarded when the whole wave is cleared.
+    pub reward: Option<PowerupKind>,
+}
+
+/// The swarm waves spawned by timeline events.
+///
+/// Filled when a `Spawn` event is enqueued, decremented on every kill by
+/// [`crate::mechanics::powerups`] and pruned by [`prune_stale_swarms`] when a
+/// wave can no longer be completed (all members gone without kills).
+#[derive(Resource, Debug, Default)]
+pub struct SwarmRegistry {
+    /// Id handed to the next registered wave.
+    pub next_id: u32,
+    /// Live waves keyed by [`SwarmMember`] id.
+    pub waves: HashMap<u32, SwarmState>,
+}
+
+impl SwarmRegistry {
+    /// Registers a wave of `count` members and returns its id.
+    pub fn register(&mut self, count: u32, reward: Option<PowerupKind>) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.waves.insert(id, SwarmState { remaining: count, reward });
+        id
+    }
+
+    /// Drops every wave and restarts id allocation.
+    pub fn clear(&mut self) {
+        self.waves.clear();
+        self.next_id = 0;
+    }
 }
 
 /// Shared placeholder visuals for enemies.
@@ -287,6 +334,38 @@ fn despawn_offscreen_enemies(
     }
 }
 
+/// Drops swarm waves that can never be completed any more.
+///
+/// A wave whose members all left the playfield (despawned without a kill) or
+/// whose definition vanished has no living members and no queued spawns left.
+/// Removing it keeps the registry from growing across a long level. Waves that
+/// were just queued still have pending spawns, so they are kept.
+fn prune_stale_swarms(
+    mut registry: ResMut<SwarmRegistry>,
+    members: Query<&SwarmMember>,
+    pending: Option<Res<PendingSpawns>>,
+) {
+    if registry.waves.is_empty() {
+        return;
+    }
+
+    let mut alive: HashMap<u32, u32> = HashMap::new();
+    for member in &members {
+        *alive.entry(member.0).or_default() += 1;
+    }
+
+    let pending = pending.as_ref();
+    registry.waves.retain(|id, _| {
+        alive.get(id).copied().unwrap_or(0) > 0
+            || pending.is_some_and(|pending| {
+                pending
+                    .0
+                    .iter()
+                    .any(|plan| plan.swarm == Some(*id))
+            })
+    });
+}
+
 /// Wires up enemy spawning data, placeholder visuals and the fixed-step
 /// movement and firing systems.
 pub struct EnemyPlugin;
@@ -294,8 +373,9 @@ pub struct EnemyPlugin;
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EnemyAssets>()
+            .init_resource::<SwarmRegistry>()
             .add_systems(Startup, setup_enemy_assets)
-            .add_systems(Update, attach_enemy_visuals)
+            .add_systems(Update, (attach_enemy_visuals, prune_stale_swarms))
             .add_systems(
                 FixedUpdate,
                 (
