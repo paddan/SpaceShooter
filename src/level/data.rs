@@ -1,0 +1,195 @@
+//! The level file format.
+//!
+//! A level is one RON document: timed sections, a timeline of events, the
+//! preliminary terrain profile and the registry of enemy definitions the
+//! timeline can spawn. [`parse_level`] is pure so tests can parse an embedded
+//! document; [`load_level`] adds the disk read used by the plugin and F5.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use bevy::prelude::*;
+use serde::Deserialize;
+
+use crate::enemies::EnemyDef;
+use crate::mechanics::powerups::PowerupKind;
+
+/// A complete level, loaded once and kept as a resource.
+#[derive(Deserialize, Resource, Clone, Debug)]
+pub struct LevelData {
+    /// Display name, logged on load.
+    pub name: String,
+    /// World units the camera scrolls per second. Level x is
+    /// `distance + screen_x`.
+    pub scroll_speed: f32,
+    /// Timed atmosphere sections, ordered by `start`.
+    pub sections: Vec<SectionDef>,
+    /// The level timeline, ordered by `t` (not required, but conventional).
+    pub events: Vec<LevelEvent>,
+    /// Preliminary terrain consumed by Task 6.
+    pub terrain: TerrainDef,
+    /// Enemy definitions keyed by the ids the timeline references.
+    pub enemies: HashMap<String, EnemyDef>,
+}
+
+/// One timed atmosphere section (sun, fog, sandstorm).
+#[derive(Deserialize, Clone, Debug)]
+pub struct SectionDef {
+    pub name: String,
+    /// Level time in seconds at which the section begins.
+    pub start: f32,
+    pub sun_elevation_deg: f32,
+    pub sun_color: [f32; 3],
+    pub fog_density: f32,
+    pub sandstorm: bool,
+}
+
+/// One thing that happens at level time `t`.
+#[derive(Deserialize, Clone, Debug)]
+pub struct LevelEvent {
+    pub t: f32,
+    pub kind: EventKind,
+}
+
+/// The kinds of timeline events.
+#[derive(Deserialize, Clone, Debug)]
+pub enum EventKind {
+    /// Spawn `count` enemies `interval` seconds apart, stepping by `spacing`.
+    Spawn {
+        enemy: String,
+        at: Vec2,
+        count: u32,
+        spacing: Vec2,
+        interval: f32,
+    },
+    /// Boss encounter trigger (Task 14).
+    Boss,
+    /// Drop a powerup (Task 10).
+    Powerup { kind: PowerupKind, at: Vec2 },
+}
+
+/// Preliminary terrain profile in level coordinates.
+///
+/// Task 6 consumes these and replaces the placeholder collision with a real
+/// profile. Both fields are optional so a level without terrain still parses.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct TerrainDef {
+    /// Ground height samples `(x, y)`.
+    #[serde(default)]
+    pub ground: Vec<(f32, f32)>,
+    /// Overhead rock spans; the free gap below each span must stay passable.
+    #[serde(default)]
+    pub ceiling: Vec<CeilingSpan>,
+}
+
+/// One overhead rock span, sampled as `(x, y)` points.
+#[derive(Deserialize, Clone, Debug)]
+pub struct CeilingSpan {
+    pub points: Vec<(f32, f32)>,
+}
+
+/// Why a level could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    Io(std::io::Error),
+    Parse(ron::error::SpannedError),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoadError::Io(err) => write!(f, "could not read level file: {err}"),
+            LoadError::Parse(err) => write!(f, "could not parse level file: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<std::io::Error> for LoadError {
+    fn from(err: std::io::Error) -> Self {
+        LoadError::Io(err)
+    }
+}
+
+impl From<ron::error::SpannedError> for LoadError {
+    fn from(err: ron::error::SpannedError) -> Self {
+        LoadError::Parse(err)
+    }
+}
+
+/// Parses a level document. Pure, so it can be tested without disk access.
+pub fn parse_level(text: &str) -> Result<LevelData, ron::error::SpannedError> {
+    ron::from_str(text)
+}
+
+/// Reads and parses a level from disk.
+///
+/// Loading is synchronous on purpose: there is exactly one level file and it
+/// is read once at startup (and on F5), so a dedicated async asset loader
+/// would add more machinery than it saves. This keeps loading testable.
+pub fn load_level(path: impl AsRef<Path>) -> Result<LevelData, LoadError> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(parse_level(&text)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DESERT: &str = include_str!("../../assets/levels/desert.ron");
+
+    #[test]
+    fn desert_ron_parses() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        assert_eq!(data.name, "Desert");
+        assert_eq!(data.scroll_speed, 4.0);
+        assert_eq!(data.sections.len(), 5);
+        assert!(
+            data.enemies.values().any(|enemy| enemy.captive.is_some()),
+            "at least one enemy must carry a captive wingman"
+        );
+    }
+
+    #[test]
+    fn desert_events_reference_known_enemies() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        for event in &data.events {
+            if let EventKind::Spawn { enemy, .. } = &event.kind {
+                assert!(
+                    data.enemies.contains_key(enemy),
+                    "event at t={} references unknown enemy '{enemy}'",
+                    event.t
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn desert_terrain_has_ground_and_ceiling() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        assert!(!data.terrain.ground.is_empty(), "ground profile is empty");
+        assert!(
+            !data.terrain.ceiling.is_empty(),
+            "expected at least one ravine ceiling span"
+        );
+    }
+
+    #[test]
+    fn exactly_two_captive_spawns_in_desert() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        let total: u32 = data
+            .events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Spawn { enemy, count, .. } => data
+                    .enemies
+                    .get(enemy)
+                    .filter(|def| def.captive.is_some())
+                    .map(|_| *count),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(total, 2, "the desert must spawn exactly two captives");
+    }
+}

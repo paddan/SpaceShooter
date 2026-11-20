@@ -1,0 +1,177 @@
+// Desert level – Task 5 skeleton.
+//
+// Sections advance by level time (seconds). Waves are placed a little after
+// each section start so a checkpoint restart does not need to replay an event
+// exactly on its boundary. The terrain profile is preliminary and Task 6 tunes
+// it against the crash and safe-spawn tests.
+(
+    name: "Desert",
+    scroll_speed: 4.0,
+    sections: [
+        (
+            name: "Approach",
+            start: 0.0,
+            sun_elevation_deg: 12.0,
+            sun_color: (1.0, 0.70, 0.42),
+            fog_density: 0.010,
+            sandstorm: false,
+        ),
+        (
+            name: "Ravine",
+            start: 55.0,
+            sun_elevation_deg: 20.0,
+            sun_color: (1.0, 0.78, 0.52),
+            fog_density: 0.014,
+            sandstorm: false,
+        ),
+        (
+            name: "Convoy",
+            start: 115.0,
+            sun_elevation_deg: 28.0,
+            sun_color: (1.0, 0.84, 0.60),
+            fog_density: 0.012,
+            sandstorm: false,
+        ),
+        (
+            name: "Sandstorm",
+            start: 175.0,
+            sun_elevation_deg: 8.0,
+            sun_color: (0.95, 0.60, 0.36),
+            fog_density: 0.045,
+            sandstorm: true,
+        ),
+        (
+            name: "Boss",
+            start: 225.0,
+            sun_elevation_deg: 22.0,
+            sun_color: (1.0, 0.76, 0.50),
+            fog_density: 0.020,
+            sandstorm: false,
+        ),
+    ],
+    events: [
+        // Approach
+        (t: 1.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 3.0), count: 4, spacing: (-1.0, -0.6), interval: 0.35)),
+        (t: 8.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, -3.0), count: 3, spacing: (-1.0, 0.6), interval: 0.45)),
+        (t: 16.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, 2.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 20.0, kind: Powerup(kind: Weapon, at: (0.0, -4.0))),
+        (t: 26.0, kind: Spawn(enemy: "enemy_carrier_spread", at: (18.0, 0.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 34.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 4.0), count: 5, spacing: (-1.0, -0.5), interval: 0.30)),
+        (t: 45.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, -2.0), count: 2, spacing: (-2.0, 0.0), interval: 1.0)),
+
+        // Ravine
+        (t: 58.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 4.0), count: 4, spacing: (-1.0, -0.5), interval: 0.35)),
+        (t: 67.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, 0.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 76.0, kind: Spawn(enemy: "enemy_ambusher", at: (14.0, 2.0), count: 2, spacing: (0.0, -2.0), interval: 0.8)),
+        (t: 88.0, kind: Spawn(enemy: "enemy_carrier_missile", at: (18.0, 1.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 95.0, kind: Powerup(kind: Graze, at: (0.0, 4.0))),
+        (t: 98.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, -1.0), count: 6, spacing: (-1.0, 0.4), interval: 0.25)),
+        (t: 107.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, 3.0), count: 2, spacing: (-2.5, -1.0), interval: 1.0)),
+
+        // Convoy
+        (t: 118.0, kind: Spawn(enemy: "ground_tank", at: (18.0, -4.0), count: 2, spacing: (-3.0, 0.0), interval: 1.5)),
+        (t: 128.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 3.0), count: 5, spacing: (-1.0, -0.6), interval: 0.30)),
+        (t: 139.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, -2.0), count: 2, spacing: (-2.0, 1.0), interval: 0.8)),
+        (t: 150.0, kind: Spawn(enemy: "ground_tank", at: (18.0, -4.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 158.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 5.0), count: 4, spacing: (-1.0, -0.7), interval: 0.35)),
+        (t: 168.0, kind: Spawn(enemy: "enemy_ambusher", at: (14.0, -2.0), count: 2, spacing: (0.0, 2.0), interval: 0.9)),
+
+        // Sandstorm
+        (t: 178.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 2.0), count: 6, spacing: (-1.0, -0.5), interval: 0.25)),
+        (t: 188.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, 3.0), count: 3, spacing: (-2.0, -2.0), interval: 0.7)),
+        (t: 199.0, kind: Spawn(enemy: "enemy_ambusher", at: (14.0, 3.0), count: 3, spacing: (0.0, -2.0), interval: 0.6)),
+        (t: 210.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, -2.0), count: 8, spacing: (-1.0, 0.5), interval: 0.20)),
+        (t: 220.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, 0.0), count: 2, spacing: (-2.0, 1.5), interval: 0.8)),
+
+        // Boss approach
+        (t: 228.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 3.0), count: 4, spacing: (-1.0, -0.5), interval: 0.30)),
+        (t: 236.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, -2.0), count: 2, spacing: (-2.0, 1.0), interval: 0.8)),
+        (t: 245.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 4.0), count: 5, spacing: (-1.0, -0.6), interval: 0.25)),
+    ],
+    terrain: (
+        ground: [
+            (0.0, -5.0),
+            (120.0, -4.6),
+            (240.0, -5.4),
+            (360.0, -6.2),
+            (480.0, -5.0),
+            (600.0, -4.2),
+            (720.0, -5.2),
+            (840.0, -6.0),
+            (960.0, -5.4),
+            (1080.0, -4.4),
+            (1100.0, -4.2),
+        ],
+        ceiling: [
+            (points: [
+                (220.0, 5.0),
+                (280.0, 4.0),
+                (340.0, 3.0),
+                (400.0, 4.0),
+                (460.0, 5.0),
+            ]),
+        ],
+    ),
+    enemies: {
+        "enemy_drone": (
+            hp: 2,
+            radius: 0.55,
+            score: 100,
+            path: Straight(vel: (-5.5, 0.0)),
+            fire: Some((pattern: Aimed(count: 1, spread_deg: 0.0, speed: 6.0), interval: 1.8, start_delay: 1.2)),
+            drop: Some(Weapon),
+            model: "enemy_drone",
+            captive: None,
+        ),
+        "enemy_gunship": (
+            hp: 6,
+            radius: 0.9,
+            score: 300,
+            path: Sine(vel: (-3.5, 0.0), amp: 1.6, freq: 0.35),
+            fire: Some((pattern: Wall(rows: 5, gap: 1.8, speed: 5.0, hole_at: Some(2)), interval: 2.4, start_delay: 1.5)),
+            drop: Some(Graze),
+            model: "enemy_gunship",
+            captive: None,
+        ),
+        "enemy_carrier_spread": (
+            hp: 8,
+            radius: 1.0,
+            score: 500,
+            path: Straight(vel: (-2.5, 0.0)),
+            fire: Some((pattern: Ring(count: 8, speed: 4.5, rotation_deg: 0.0), interval: 2.8, start_delay: 2.0)),
+            drop: Some(Weapon),
+            model: "enemy_carrier",
+            captive: Some(Spread),
+        ),
+        "enemy_carrier_missile": (
+            hp: 8,
+            radius: 1.0,
+            score: 500,
+            path: Sine(vel: (-2.2, 0.0), amp: 0.8, freq: 0.25),
+            fire: Some((pattern: Spiral(arms: 2, step_deg: 25.0, speed: 4.0), interval: 2.2, start_delay: 2.2)),
+            drop: Some(ExtraLife),
+            model: "enemy_carrier",
+            captive: Some(Missile),
+        ),
+        "ground_tank": (
+            hp: 5,
+            radius: 1.1,
+            score: 250,
+            path: Ground(speed: 2.0),
+            fire: Some((pattern: Aimed(count: 3, spread_deg: 12.0, speed: 5.5), interval: 2.5, start_delay: 1.6)),
+            drop: Some(Graze),
+            model: "ground_tank",
+            captive: None,
+        ),
+        "enemy_ambusher": (
+            hp: 3,
+            radius: 0.6,
+            score: 150,
+            path: FromDepth(start_z: -35.0, arrive_secs: 2.2, then: Straight(vel: (-4.5, 0.0))),
+            fire: Some((pattern: Aimed(count: 1, spread_deg: 0.0, speed: 7.0), interval: 1.5, start_delay: 1.0)),
+            drop: Some(Weapon),
+            model: "enemy_gunship",
+            captive: None,
+        ),
+    },
+)

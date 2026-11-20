@@ -16,3 +16,10 @@ pub enum PowerupKind {
     /// Grants an extra life.
     ExtraLife,
 }
+
+/// A live powerup entity on the field.
+///
+/// Defined now so section checkpoints can despawn powerups together with
+/// enemies and bullets; Task 10 adds the spawn, movement and pickup systems.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Powerup(pub PowerupKind);

@@ -4,6 +4,7 @@ pub mod combat;
 pub mod core;
 pub mod enemies;
 pub mod input;
+pub mod level;
 pub mod mechanics;
 pub mod player;
 pub mod state;

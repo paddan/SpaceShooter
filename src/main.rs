@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use bevy::window::{MonitorSelection, VideoModeSelection, WindowMode, WindowResolution};
 
 use space_shooter::GamePlugin;
+use space_shooter::level::LevelPlugin;
 
 fn main() {
     App::new()
@@ -14,6 +15,9 @@ fn main() {
             ..default()
         }))
         .add_plugins(GamePlugin)
+        // Level loading and timeline live outside `GamePlugin` so gameplay
+        // unit tests do not read level files or spawn level content.
+        .add_plugins(LevelPlugin)
         .add_systems(Update, toggle_fullscreen)
         .run();
 }
