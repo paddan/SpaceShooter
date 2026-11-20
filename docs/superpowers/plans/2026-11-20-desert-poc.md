@@ -132,18 +132,19 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 - Konsumerar: `PlanePos`, `Collider`, `InPlane`, `GameSet`, `AppState`.
 - Producerar:
   - `#[derive(Actionlike)] pub enum Action { #[actionlike(DualAxis)] Move, Fire, Parry, Focus, Pause }`. Mappning enligt specens tabell: WASD/pilar, Space/J, K/ShiftRight, ShiftLeft, Esc, och på gamepad vänster spak/D-pad, South, East/RB, LB/LT, Start.
-  - `#[derive(Component)] pub struct Player;` `#[derive(Resource)] pub struct PlayerConfig { pub speed: f32 /*14.0*/, pub focus_speed: f32 /*6.0*/, pub hitbox_radius: f32 /*0.15*/, pub edge_margin: f32 /*0.5*/ }`.
+  - `#[derive(Component)] pub struct Player;` `#[derive(Resource)] pub struct PlayerConfig { pub speed: f32 /*11.0*/, pub focus_speed: f32 /*5.0*/, pub hitbox_radius: f32 /*0.15*/, pub edge_margin: f32 /*0.5*/ }`.
   - `pub fn step_player(pos: Vec2, input: Vec2, focus: bool, dt: f32, cfg: &PlayerConfig) -> Vec2`: input med längd > 1 normaliseras, och positionen kläms inom spelytan minus marginalen.
   - `spawn_player(commands, pos: Vec2) -> Entity` (Player, PlanePos, Collider{0.15}, InPlane, ActionState).
   - `pub struct FocusActive(pub bool)` (Resource, används av HUD och render för att visa träffytan).
+  - **Mus (tillägg efter speltest):** när musen har rört sig inom de senaste 2 sekunderna och ingen tangentbords-/gamepadriktning hålls följer skeppet pekaren. Pekaren projiceras från kameran till z=0 och kläms till spelytan. Vänster musknapp är också `Action::Fire`. Musstyrningen är inaktiv för tangentbords- och gamepadspelare.
 
 - [ ] **Steg 1: Skriv tester som ska misslyckas**
 
 ```rust
-#[test] fn moves_instantly_full_speed() { let c=PlayerConfig::default(); assert_eq!(step_player(Vec2::ZERO, Vec2::X, false, 0.5, &c), Vec2::new(7.0,0.0)); }
+#[test] fn moves_instantly_full_speed() { let c=PlayerConfig::default(); assert_eq!(step_player(Vec2::ZERO, Vec2::X, false, 0.5, &c), Vec2::new(5.5,0.0)); }
 #[test] fn stops_instantly() { let c=PlayerConfig::default(); assert_eq!(step_player(Vec2::ONE, Vec2::ZERO, false, 0.1, &c), Vec2::ONE); }
-#[test] fn focus_is_slower() { let c=PlayerConfig::default(); assert_eq!(step_player(Vec2::ZERO, Vec2::X, true, 1.0, &c).x, 6.0); }
-#[test] fn diagonal_normalized() { let c=PlayerConfig::default(); assert!((step_player(Vec2::ZERO, Vec2::ONE, false, 0.5, &c).length()-7.0).abs()<1e-4); } // 0,5 s: en hel sekund diagonalt kläms vid y = 8,5 och döljer normaliseringen
+#[test] fn focus_is_slower() { let c=PlayerConfig::default(); assert_eq!(step_player(Vec2::ZERO, Vec2::X, true, 1.0, &c).x, 5.0); }
+#[test] fn diagonal_normalized() { let c=PlayerConfig::default(); assert!((step_player(Vec2::ZERO, Vec2::ONE, false, 0.5, &c).length()-5.5).abs()<1e-4); } // 0,5 s: en hel sekund diagonalt kläms vid y = 8,5 och döljer normaliseringen
 #[test] fn clamped_to_playfield() { let c=PlayerConfig::default(); assert_eq!(step_player(Vec2::new(15.4,0.0), Vec2::X, false, 1.0, &c).x, 15.5); }
 // state.rs, App-tester
 #[test] fn focus_lost_pauses() { /* i Playing: skriv WindowFocused{focused:false}, app.update() ×2 → AppState::Paused */ }

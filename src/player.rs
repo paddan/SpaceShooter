@@ -1,5 +1,6 @@
 //! The player: direct movement, focus mode and temporary visuals.
 
+use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
 use bevy::time::Fixed;
 use bevy::window::PrimaryWindow;
@@ -29,8 +30,8 @@ pub struct PlayerConfig {
 impl Default for PlayerConfig {
     fn default() -> Self {
         Self {
-            speed: 14.0,
-            focus_speed: 6.0,
+            speed: 11.0,
+            focus_speed: 5.0,
             hitbox_radius: 0.15,
             edge_margin: 0.5,
         }
@@ -89,6 +90,65 @@ fn move_player(
         let focus = actions.pressed(&Action::Focus);
         let next = step_player(pos.curr, input, focus, dt, &cfg);
         pos.set(next);
+    }
+}
+
+/// Mouse control: while no keyboard/gamepad direction is held and the mouse
+/// has moved recently, the ship follows the cursor position in the playfield.
+/// This is an addition to the keyboard and gamepad schemes, requested in
+/// playtesting; it stays inactive for keyboard-only and gamepad players.
+fn mouse_controls_player(
+    time: Res<Time<Fixed>>,
+    mut motion: MessageReader<MouseMotion>,
+    mut active: Local<f32>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    cfg: Res<PlayerConfig>,
+    mut players: Query<(&ActionState<Action>, &mut PlanePos), With<Player>>,
+) {
+    if motion.read().count() > 0 {
+        *active = 2.0;
+    } else {
+        *active = (*active - time.delta_secs()).max(0.0);
+    }
+    if *active <= 0.0 {
+        return;
+    }
+
+    let Some(window) = windows.iter().next() else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    let Some((camera, camera_transform)) = cameras.iter().next() else {
+        return;
+    };
+
+    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
+        return;
+    };
+    if ray.direction.z.abs() < f32::EPSILON {
+        return;
+    }
+    let t = -ray.origin.z / ray.direction.z;
+    if t <= 0.0 {
+        return;
+    }
+    let world = ray.origin + ray.direction.as_vec3() * t;
+
+    let limit = Vec2::new(
+        PLAY_HALF_W - cfg.edge_margin,
+        PLAY_HALF_H - cfg.edge_margin,
+    );
+    let target = Vec2::new(world.x, world.y).clamp(-limit, limit);
+
+    for (actions, mut pos) in &mut players {
+        // Keyboard movement wins while a direction is held.
+        if actions.clamped_axis_pair(&Action::Move).length_squared() > 0.0 {
+            continue;
+        }
+        pos.set(target);
     }
 }
 
@@ -176,7 +236,9 @@ impl Plugin for PlayerPlugin {
                 FixedUpdate,
                 (
                     update_focus.in_set(GameSet::Input),
-                    move_player.in_set(GameSet::Movement),
+                    (move_player, mouse_controls_player)
+                        .chain()
+                        .in_set(GameSet::Movement),
                 ),
             );
     }
@@ -193,7 +255,7 @@ mod tests {
         let c = PlayerConfig::default();
         assert_eq!(
             step_player(Vec2::ZERO, Vec2::X, false, 0.5, &c),
-            Vec2::new(7.0, 0.0)
+            Vec2::new(5.5, 0.0)
         );
     }
 
@@ -206,7 +268,7 @@ mod tests {
     #[test]
     fn focus_is_slower() {
         let c = PlayerConfig::default();
-        assert_eq!(step_player(Vec2::ZERO, Vec2::X, true, 1.0, &c).x, 6.0);
+        assert_eq!(step_player(Vec2::ZERO, Vec2::X, true, 1.0, &c).x, 5.0);
     }
 
     #[test]
@@ -215,7 +277,7 @@ mod tests {
         // Half a second keeps the diagonal inside the playfield: a full second
         // would be clamped at the top edge, hiding the normalisation.
         let moved = step_player(Vec2::ZERO, Vec2::ONE, false, 0.5, &c);
-        assert!((moved.length() - 7.0).abs() < 1e-4, "{moved:?}");
+        assert!((moved.length() - 5.5).abs() < 1e-4, "{moved:?}");
     }
 
     #[test]

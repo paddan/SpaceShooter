@@ -81,6 +81,8 @@ Förslagen var graze-energi, parry-puls, vapenfusion och musiksynk. Användaren 
 
   *Byggarens beslut:* exakta tangenter får justeras. Ombindning ingår inte i POC:n.
 
+  *Tillägg efter speltest:* Skeppet kan också styras med musen. När musen rörs följer skeppet pekaren, och vänster musknapp skjuter. Musstyrningen påverkar inte tangentbords- och gamepadspelare.
+
 ### Graze-energi
 - När en fiendekula passerar nära spelarens träffyta utan att träffa räknas det som graze. Varje kula kan bara ge graze en gång.
 - Graze laddar **graze-mätaren** (0–100 %) och höjer **poängmultiplikatorn**.

@@ -22,9 +22,10 @@ pub enum Action {
 pub fn default_input_map() -> InputMap<Action> {
     let mut map = InputMap::default();
 
-    // Keyboard.
+    // Keyboard (and left mouse button for the mouse-control scheme).
     map.insert(Action::Fire, KeyCode::Space)
         .insert(Action::Fire, KeyCode::KeyJ)
+        .insert(Action::Fire, MouseButton::Left)
         .insert(Action::Parry, KeyCode::KeyK)
         .insert(Action::Parry, KeyCode::ShiftRight)
         .insert(Action::Focus, KeyCode::ShiftLeft)
