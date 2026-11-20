@@ -203,23 +203,24 @@ mod tests {
     #[test]
     fn spawn_event_registers_one_swarm_with_its_reward() {
         let level = data::parse_level(DESERT).expect("desert.ron should parse");
-        let (expected_count, expected_reward) = level
+        let (event_t, expected_count, expected_reward) = level
             .events
             .iter()
             .find_map(|event| match &event.kind {
-                data::EventKind::Spawn { enemy, count, .. } if event.t == 1.0 => Some((
+                data::EventKind::Spawn { enemy, count, .. } => Some((
+                    event.t,
                     *count,
                     level.enemies.get(enemy).and_then(|def| def.drop),
                 )),
                 _ => None,
             })
-            .expect("the intro spawn event exists at t=1.0");
+            .expect("the desert has an intro spawn event");
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .insert_resource(level)
             .insert_resource(LevelClock {
-                t: 1.0,
-                prev_t: 0.9,
+                t: event_t,
+                prev_t: event_t - 0.1,
                 distance: 0.0,
             })
             .init_resource::<PendingSpawns>()

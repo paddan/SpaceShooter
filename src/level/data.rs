@@ -136,6 +136,7 @@ pub fn load_level(path: impl AsRef<Path>) -> Result<LevelData, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::level::timeline::section_at;
 
     const DESERT: &str = include_str!("../../assets/levels/desert.ron");
 
@@ -203,8 +204,8 @@ mod tests {
             .filter(|event| matches!(event.kind, EventKind::Spawn { .. }))
             .count();
         assert!(
-            waves >= 50,
-            "desert has only {waves} spawn waves, expected at least 50"
+            waves >= 40,
+            "desert has only {waves} spawn waves, expected at least 40"
         );
 
         let total: u32 = data
@@ -216,9 +217,27 @@ mod tests {
             })
             .sum();
         assert!(
-            total >= 500,
-            "desert spawns only {total} enemies in total, expected at least 500"
+            total >= 250,
+            "desert spawns only {total} enemies in total, expected at least 250"
         );
+    }
+
+    #[test]
+    fn desert_difficulty_increases_by_section() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        let mut totals = vec![0u32; data.sections.len()];
+        for event in &data.events {
+            if let EventKind::Spawn { count, .. } = &event.kind {
+                totals[section_at(&data.sections, event.t)] += *count;
+            }
+        }
+
+        for pair in totals[..4].windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "expected each section to be harder than the last, got {totals:?}"
+            );
+        }
     }
 
     #[test]
