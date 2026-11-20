@@ -224,7 +224,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 **Gränssnitt:**
 - Konsumerar: `EnemyDef`, `spawn_enemy`.
 - Producerar:
-  - `#[derive(Deserialize, Resource, Clone)] pub struct LevelData { pub name: String, pub scroll_speed: f32 /*4.0*/, pub sections: Vec<SectionDef>, pub events: Vec<LevelEvent>, pub terrain: TerrainDef, pub enemies: HashMap<String, EnemyDef> }`
+  - `#[derive(Deserialize, Resource, Clone)] pub struct LevelData { pub name: String, pub scroll_speed: f32 /*4.0*/, pub sections: Vec<SectionDef>, pub events: Vec<LevelEvent>, pub terrain: TerrainDef, pub enemies: HashMap<String, EnemyDef> }`. Task 14 lägger till `#[serde(default)] pub boss: Option<BossDef>` och själva `BossDef`-typen (i `src/level/data.rs` respektive `src/boss/sandworm.rs`), så att `desert.ron` kan innehålla en `boss:`-nyckel utan att Task 5 känner till bossen.
   - `pub struct SectionDef { pub name: String, pub start: f32, pub sun_elevation_deg: f32, pub sun_color: [f32;3], pub fog_density: f32, pub sandstorm: bool }`. Desert-tider: Approach 0, Ravine 55, Convoy 115, Sandstorm 175, Boss 225.
   - `pub struct LevelEvent { pub t: f32, pub kind: EventKind }`, `pub enum EventKind { Spawn { enemy: String, at: Vec2, count: u32, spacing: Vec2, interval: f32 }, Boss, Powerup { kind: PowerupKind, at: Vec2 } }`.
   - `#[derive(Resource)] pub struct LevelClock { pub t: f32, pub distance: f32 }`. `distance` ökar med scroll_speed·dt, och nivåns x för en skärmposition är `distance + screen_x`.
@@ -284,7 +284,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
   - Vid `PlayerHit`: liv −1, `WeaponLevel` −1 (minst 1), `GrazeMeter` = 0 och multiplikatorn = 1. Den här tasken skapar `src/mechanics/graze.rs` med `#[derive(Resource, Default)] pub struct GrazeMeter { pub value: f32 }`, och Task 8 lägger till logiken. Fiendekulor inom 6.0 tas bort. Efter fördröjningen återuppstår spelaren vid `(-10.0, safe_spawn_y(..))` med `Invulnerable{2.0}`. Wingmen påverkas inte. Med 0 liv blir det `AppState::GameOver`.
   - `pub fn continue_game(world)`: Lives=3, Score=0, `restart_from_section(CurrentSection)`, och tillbaka till Playing.
   - `#[derive(Resource)] pub struct Score { pub points: u64, pub multiplier: f32 }`, och `pub fn add_score(score: &mut Score, base: u32)` (points += base·multiplier, avrundat).
-  - `pub fn high_score_path() -> PathBuf` (`~/Library/Application Support/SpaceShooter/highscore.ron`), `load_high_score(path) -> u64` (0 om filen saknas eller är trasig) och `save_high_score(path, u64) -> io::Result<()>` (skapar katalogen).
+  - `pub fn high_score_path() -> PathBuf` (`~/Library/Application Support/SpaceShooter/highscore.ron`), `load_high_score(path) -> u64` (0 om filen saknas eller är trasig) och `save_high_score(path, u64) -> io::Result<()>` (skapar katalogen). Dessutom `#[derive(Resource)] pub struct HighScore(pub u64)` och `#[derive(Resource)] pub struct HighScorePath(pub PathBuf)` (default `high_score_path()`), som laddas vid start och används av Task 16; testet kan byta `HighScorePath` mot en tempdir.
 
 - [ ] **Steg 1: Tester**
 
@@ -303,7 +303,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 
 ### Task 8: Graze
 
-**Filer:** Skapa `src/mechanics/graze.rs`.
+**Filer:** Ändra `src/mechanics/graze.rs` (filen skapas i Task 7 med `GrazeMeter`).
 
 **Gränssnitt:**
 - Konsumerar: `Bullet`, `Grazed`, `Player`, `PlayerConfig.hitbox_radius`, `Invulnerable`, `Score`.
@@ -406,12 +406,12 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 **Gränssnitt:**
 - Konsumerar: `camera_distance`, `TerrainProfile`, `LevelClock`, `SectionChanged`, `SectionDef`, `FocusActive`.
 - Producerar:
-  - `pub fn spawn_model(commands, lib: &ModelLibrary, name: &str) -> Entity`. Om `assets/models/{name}.glb` finns används `SceneRoot`, annars en procedurell platshållare av Bevy-primitiver med PBR-material (metallic och roughness). Namn: `player_ship`, `wingman_spread`, `wingman_missile`, `enemy_drone`, `enemy_gunship`, `enemy_carrier`, `ground_tank`, `sandworm_head`, `sandworm_segment`, `sandworm_armor`, `rock_a`, `rock_b`. Platshållarna ska ha tydliga silhuetter (vingar, cockpit, motorer) och lysande motordetaljer. `enemy_carrier` får en synlig glaskupol med en pilot inuti.
+  - `pub fn spawn_model(commands, lib: &ModelLibrary, name: &str) -> Entity`. Om `assets/models/{name}.glb` finns används `SceneRoot`, annars en procedurell platshållare av Bevy-primitiver med PBR-material (metallic och roughness). Namn som redan finns i `assets/models/`: `player_ship` (Talon), `enemy_drone`, `enemy_gunship`, `enemy_carrier`, `ground_tank`, `sandworm_head`, `sandworm_segment`, `sandworm_armor`, `rock_boulder_large`, `rock_boulder_round`, `rock_boulder_small`, `rock_boulders_flat`, `rock_cluster`, `rock_slab`, `cliff_scan_a`, `cliff_scan_b`, `cliff_wall_a/b/c`, `cliff_ceiling`, `mesa_a/b/c`, `mesa_arch`, `wreck_talon_a`, `wreck_talon_b`. Wingmen har ingen egen glb: använd en skalad kopia av `player_ship` med egen färg, med den procedurella platshållaren som reserv. Platshållarna ska ha tydliga silhuetter (vingar, cockpit, motorer) och lysande motordetaljer. `enemy_carrier` får en synlig glaskupol med en pilot inuti.
   - `materials::GameplayMaterials`: alla material i spelplanet får `fog_enabled: false`. Fiendekulor är `unlit` med emissive ≥ 8.0 i magenta och cyan, med vit kärna (två lager i samma mesh). Träffytan visas som en vit lysande punkt på 0.15 när `FocusActive`.
   - Kamera: `Camera3d` med HDR, `Tonemapping::TonyMcMapface`, `Bloom::NATURAL`, `DistanceFog` (density per sektion), Bevys `Atmosphere` och atmosfärens miljöljus som himmel och IBL. FOV 30°, avståndet `camera_distance` och uppdateras vid `WindowResized`. Kameran tittar mot origo längs −z. Lutning i dramatiska ögonblick sker genom `CameraTilt { target_pitch_deg }` (Resource), högst 1.5°, och utjämnas. Den används vid bossens entré och i sandstormens början. Lutningen får aldrig flytta spelytan utanför bild, och testas med `tilt_keeps_playfield_visible`.
   - Ljus: `DirectionalLight` med skuggor, där höjd och färg kommer från `SectionDef`. Mellan sektioner interpoleras det under 3 s.
   - Terrängmesh: chunkar på 32 enheter i x och 0..−80 i z. Höjd i raden z ∈ [−1, 1] = `ground_y(x)` exakt, och för z < −1 läggs dyn-brus från `noise::Fbm` ovanpå, med en amplitud som växer med djupet. Ravinens tak blir en hängande klippmesh från `ceiling_y`. Chunkar flyttas med `-distance` och återanvänds.
-  - Texturer: Poly Haven CC0, sand och sten i 2K (diffuse/normal/roughness), i `assets/textures/`. **Fråga användaren innan nedladdning.** Om filerna saknas används procedurella brustexturer som genereras vid start.
+  - Texturer: Poly Haven CC0, sand och sten i 2K (diffuse/normal/roughness) finns redan i `assets/textures/desert/` (`dense_sand_*`, `cliff_side_*`), och HDRIs i `assets/sky/` (`klippad_sunrise_2_4k` gryning, `goegap_4k` middag/sandstorm, `rogland_sunset_4k` boss). Ingen ny nedladdning behövs. Om filerna saknas används procedurella brustexturer som genereras vid start.
 - Det här är främst en visuell uppgift. Tester skrivs bara för det som går att avgöra med kod.
 
 - [ ] **Steg 1: Tester**
@@ -446,7 +446,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 
 ### Task 14: Bossen – mekanisk sandmask
 
-**Filer:** Skapa `src/boss/{mod,sandworm}.rs`. Lägg till bossens data (HP, mönster) i `desert.ron` under en ny nyckel `boss: BossDef`.
+**Filer:** Skapa `src/boss/{mod,sandworm}.rs`. Ändra `src/level/data.rs` (`LevelData.boss: Option<BossDef>`) och lägg till bossens data (HP, mönster) i `desert.ron` under en ny nyckel `boss: BossDef`.
 
 **Gränssnitt:**
 - Konsumerar: `EventKind::Boss`, `Pattern`/`emit`, `Health`, `Damaged`, `TerrainProfile`, `spawn_model`, `AppState::Victory`.
@@ -481,7 +481,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 **Gränssnitt:**
 - Konsumerar alla spelmeddelanden ovan, plus `SectionChanged` och `AppState`.
 - Producerar ljudeffekter för: spelarskott (lågmält, med strypning till högst 1 uppspelning per 0,08 s), graze-tick (tonhöjd `1.0 + 0.04·min(combo,15)`), parry (kraftigt "whoosh" och klang), reflekterad kula som träffar, explosion liten och stor, spelarträff, wingman räddad, wingman förlorad, powerup, bossens vrål och fasbyte, samt menyval. Dessutom bakgrundsmusik för banan och bossen med en crossfade på 2 s.
-- Källor är CC0 (Kenney Sci-Fi Sounds och Impact Sounds, samt CC0-musik från t.ex. OpenGameArt). **Fråga användaren innan nedladdning.** Lista alla filer i `assets/CREDITS.md`. Om filerna saknas loggas en varning och spelet fortsätter tyst.
+- Källor är CC0 (Kenney Sci-Fi Sounds och Impact Sounds, samt CC0-musik från t.ex. OpenGameArt). **Fråga användaren innan nedladdning.** Det är den enda återstående externa nedladdningen: modeller, texturer och HDRIs finns redan i `assets/`. Lista alla filer i `assets/CREDITS.md`. Om filerna saknas loggas en varning och spelet fortsätter tyst.
 - [ ] **Steg 1: Test** `graze_pitch_scales_and_caps` (en ren funktion `graze_pitch(combo: u32) -> f32`: 0→1.0, 15→1.6, 40→1.6). Kör, FAIL, implementera, PASS.
 - [ ] **Steg 2: Commit** `feat: sound effects and music`
 
