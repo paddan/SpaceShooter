@@ -155,6 +155,7 @@ Banan beskrivs som **data** (en tidslinje med fiendevågor, miljöhändelser och
 
 ### Läsbarhet (anti-mål nr 2)
 - Fiendekulor är **självlysande** i få, tydliga färger som inte förekommer i öknens palett (öknen går i varma toner, kulorna i kalla och starka färger).
+- Olika fiender skjuter **olika projektiltyper** — runda orber, snabba dart, stora långsamma granater och målsökande missiler — så att hotet går att läsa på formen, inte bara på färgen. Alla håller sig inom den kalla magenta/cyan-paletten.
 - Bakgrunden har lägre kontrast och mer dis ju längre bort den ligger. Spelplanet har alltid högst kontrast.
 - Spelarens träffyta syns tydligt i fokusläget.
 
