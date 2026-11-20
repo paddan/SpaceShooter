@@ -164,7 +164,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 - Producerar:
   - `pub enum Faction { Player, Enemy }`. `#[derive(Component)] pub struct Bullet { pub faction: Faction, pub vel: Vec2, pub damage: i32 }` (med `Collider` och `PlanePos`). `pub struct Grazed;` (markör, används i Task 8).
   - `pub struct BulletSpawn { pub pos: Vec2, pub vel: Vec2, pub radius: f32, pub damage: i32, pub faction: Faction }` och `spawn_bullet(commands, &BulletSpawn, &BulletAssets) -> Entity`.
-  - `#[derive(Component)] pub struct Health { pub hp: i32, pub max: i32 }`. `pub struct Invulnerable { pub secs: f32 }`. `pub struct Hostile;` (markör för det som spelarkulor kan skada: fiender och bossens huvud).
+  - `#[derive(Component)] pub struct Health { pub hp: i32, pub max: i32 }`. `pub struct Invulnerable { pub secs: f32 }`. `pub struct Hostile;` (markör för det som spelarkulor kan skada: fiender och bossens huvud). `#[derive(Component)] pub struct ScoreValue(pub u32)` (poängen som `EnemyKilled` rapporterar; Task 4 sätter den från `EnemyDef.score`).
   - Meddelanden: `EnemyKilled { entity: Entity, pos: Vec2, score: u32 }`, `PlayerHit { pos: Vec2 }`, `Damaged { entity: Entity, amount: i32 }`.
   - `weapons::player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn>`: nivå 1 ger ett skott, nivå 2 tre skott (0°, ±5°), nivå 3 fem skott (0°, ±5°, ±12°). Hastighet 40 u/s, damage 1, radie 0.12, eldintervall `FIRE_INTERVAL = 0.08` s. `pub struct WeaponLevel(pub u8)` (Resource, 1..=3).
   - Kollision (`GameSet::Collision`): spelarkulor mot `Health` med `Hostile`, fiendekulor mot `Player` (bara om spelaren saknar `Invulnerable`). Båda använder `swept_hit(prev, curr, ...)` och kräver `InPlane`. Kulor utanför `in_playfield(p, 2.0)` despawnas i `Cleanup`.
