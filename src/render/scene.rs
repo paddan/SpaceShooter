@@ -1,0 +1,533 @@
+//! The 3D scene: camera fit, dramatic tilt, sun, atmosphere and fog.
+//!
+//! The gameplay playfield is 32x18 world units in the `z = 0` plane. The
+//! camera sits on the +Z axis, looks at the origin along -Z and its distance
+//! comes from [`camera_distance`], so the whole playfield is always visible.
+//!
+//! [`CameraTilt`] is a small pitch used in dramatic moments (sandstorm, boss
+//! entrance). Tilting a camera towards the plane brings the near edge closer
+//! to the lens, so the distance grows by `PLAY_HALF_H * |sin(pitch)|` on top
+//! of the fit distance; [`tilt_keeps_playfield_visible`] proves the corners
+//! still project inside NDC for every supported aspect ratio.
+//!
+//! Sun colour/elevation and fog density come from the section definitions and
+//! blend over [`LIGHTING_TRANSITION_SECS`] whenever [`SectionChanged`] fires.
+
+use bevy::camera::Hdr;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::light::atmosphere::ScatteringMedium;
+use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLight, GlobalAmbientLight};
+use bevy::pbr::{AtmosphereSettings, DistanceFog, FogFalloff};
+use bevy::post_process::bloom::Bloom;
+use bevy::prelude::*;
+use bevy::render::view::Msaa;
+use bevy::window::{PrimaryWindow, WindowResized};
+
+use crate::core::PLAY_HALF_H;
+use crate::core::camera_fit::camera_distance;
+use crate::level::data::{LevelData, SectionDef};
+use crate::level::terrain::TerrainProfile;
+use crate::level::timeline::{CurrentSection, SectionChanged};
+
+use super::materials::{GameplayMaterials, setup_gameplay_materials};
+use super::terrain_mesh::{
+    follow_terrain_chunks, setup_terrain_materials, spawn_terrain_chunks,
+};
+
+/// Vertical field of view of the scene camera.
+pub const FOV_DEG: f32 = 30.0;
+/// Largest dramatic tilt. Never more than this, so the playfield stays framed.
+pub const MAX_TILT_DEG: f32 = 1.5;
+/// How long a section's sun/fog change takes to blend in.
+pub const LIGHTING_TRANSITION_SECS: f32 = 3.0;
+/// Fog density used before a level section provides one.
+pub const FALLBACK_FOG_DENSITY: f32 = 0.010;
+/// Warm sunlight. The atmosphere supplies the ambient and reflection light.
+pub const SUN_ILLUMINANCE: f32 = 16_000.0;
+
+/// How quickly the tilt follows its target (per second).
+const PITCH_SMOOTH_RATE: f32 = 6.0;
+/// Aspect used until a window reports its size.
+const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
+
+/// Marker for the scene camera entity.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SceneCamera;
+
+/// Marker for the sun entity.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SunLight;
+
+/// The warm sand colour of the distance fog.
+pub fn fog_color() -> Color {
+    Color::srgb(0.80, 0.62, 0.42)
+}
+
+/// Camera fit values, refreshed when the window is resized.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct CameraRig {
+    /// Vertical field of view in radians.
+    pub fov: f32,
+    /// Window aspect ratio.
+    pub aspect: f32,
+    /// Distance at which the playfield fits without any tilt.
+    pub base_distance: f32,
+}
+
+impl Default for CameraRig {
+    fn default() -> Self {
+        let fov = FOV_DEG.to_radians();
+        Self {
+            fov,
+            aspect: DEFAULT_ASPECT,
+            base_distance: camera_distance(fov, DEFAULT_ASPECT),
+        }
+    }
+}
+
+impl CameraRig {
+    /// Recomputes the fit distance for `aspect`.
+    pub fn refit(&mut self, aspect: f32) {
+        self.aspect = aspect.max(0.1);
+        self.base_distance = camera_distance(self.fov, self.aspect);
+    }
+}
+
+/// Dramatic camera pitch, smoothed towards `target_pitch_deg`.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct CameraTilt {
+    /// Requested pitch in degrees, clamped to [`MAX_TILT_DEG`].
+    pub target_pitch_deg: f32,
+    /// Current, smoothed pitch in degrees. Read by the camera system.
+    pub current_pitch_deg: f32,
+}
+
+impl CameraTilt {
+    /// Requests a pitch, clamped to the safe range.
+    pub fn set_target(&mut self, degrees: f32) {
+        self.target_pitch_deg = degrees.clamp(-MAX_TILT_DEG, MAX_TILT_DEG);
+    }
+}
+
+/// One section's lighting and fog values.
+#[derive(Debug, Clone, Copy)]
+pub struct LightingState {
+    pub sun_color: Color,
+    pub sun_elevation_deg: f32,
+    pub fog_density: f32,
+}
+
+impl Default for LightingState {
+    fn default() -> Self {
+        Self {
+            // The desert's approach section, so the first frame looks right
+            // even before the level has finished loading.
+            sun_color: Color::srgb(1.0, 0.70, 0.42),
+            sun_elevation_deg: 12.0,
+            fog_density: FALLBACK_FOG_DENSITY,
+        }
+    }
+}
+
+impl LightingState {
+    /// Reads a section's atmosphere values.
+    pub fn from_section(section: &SectionDef) -> Self {
+        Self {
+            sun_color: Color::srgb(section.sun_color[0], section.sun_color[1], section.sun_color[2]),
+            sun_elevation_deg: section.sun_elevation_deg,
+            fog_density: section.fog_density.max(0.0),
+        }
+    }
+
+    fn lerp(self, other: Self, t: f32) -> Self {
+        let from = self.sun_color.to_linear();
+        let to = other.sun_color.to_linear();
+        let channel = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            sun_color: Color::LinearRgba(LinearRgba::rgb(
+                channel(from.red, to.red),
+                channel(from.green, to.green),
+                channel(from.blue, to.blue),
+            )),
+            sun_elevation_deg: channel(self.sun_elevation_deg, other.sun_elevation_deg),
+            fog_density: channel(self.fog_density, other.fog_density),
+        }
+    }
+}
+
+/// The blended scene lighting, driven by level sections.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct SceneLighting {
+    from: LightingState,
+    to: LightingState,
+    current: LightingState,
+    progress: f32,
+    transitioning: bool,
+    initialised: bool,
+}
+
+impl Default for SceneLighting {
+    fn default() -> Self {
+        let default = LightingState::default();
+        Self {
+            from: default,
+            to: default,
+            current: default,
+            progress: 1.0,
+            transitioning: false,
+            initialised: false,
+        }
+    }
+}
+
+impl SceneLighting {
+    /// Starts a blend from the current state to `target`.
+    fn begin(&mut self, target: LightingState) {
+        self.from = self.current;
+        self.to = target;
+        self.progress = 0.0;
+        self.transitioning = true;
+        self.initialised = true;
+    }
+
+    fn snap(&mut self, state: LightingState) {
+        self.from = state;
+        self.to = state;
+        self.current = state;
+        self.progress = 1.0;
+        self.transitioning = false;
+        self.initialised = true;
+    }
+}
+
+/// Distance at which the playfield fits at `pitch_rad`.
+///
+/// Tilting the camera towards the plane shortens the depth to the near edge,
+/// so the fit distance grows by `PLAY_HALF_H * |sin(pitch)|`.
+pub fn tilt_distance(base_distance: f32, pitch_rad: f32) -> f32 {
+    base_distance + PLAY_HALF_H * pitch_rad.sin().abs()
+}
+
+/// Camera transform for a fit distance and pitch: on a sphere around the
+/// origin, always looking at the playfield centre.
+pub fn tilted_transform(base_distance: f32, pitch_rad: f32) -> Transform {
+    let distance = tilt_distance(base_distance, pitch_rad);
+    let position = Vec3::new(
+        0.0,
+        distance * pitch_rad.sin(),
+        distance * pitch_rad.cos(),
+    );
+    Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y)
+}
+
+/// Exponential smoothing of the tilt; monotone and never overshoots.
+pub fn smooth_pitch(current_deg: f32, target_deg: f32, dt: f32) -> f32 {
+    let blend = 1.0 - (-PITCH_SMOOTH_RATE * dt).exp();
+    current_deg + (target_deg - current_deg) * blend
+}
+
+/// The sun transform for a given elevation. The light travels from the upper
+/// left front towards the scene, so the sand faces the camera.
+pub fn sun_transform(elevation_deg: f32) -> Transform {
+    let elevation = elevation_deg.to_radians();
+    let direction = Vec3::new(
+        -0.45 * elevation.cos(),
+        elevation.sin().max(0.02),
+        0.89 * elevation.cos(),
+    )
+    .normalize();
+    Transform::from_translation(direction * 120.0).looking_at(Vec3::ZERO, Vec3::Y)
+}
+
+/// Projects a world point through a camera transform into NDC.
+#[cfg(test)]
+fn project_ndc(transform: &Transform, fov_y: f32, aspect: f32, point: Vec3) -> Vec2 {
+    let local = transform.to_matrix().inverse().transform_point3(point);
+    let tan_half = (fov_y * 0.5).tan();
+    Vec2::new(
+        local.x / (-local.z * tan_half * aspect),
+        local.y / (-local.z * tan_half),
+    )
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn window_aspect(window: &Window) -> f32 {
+    if window.height() > 0.0 {
+        (window.width() / window.height()).max(0.1)
+    } else {
+        DEFAULT_ASPECT
+    }
+}
+
+/// Spawns the camera, sun and atmosphere. No-ops without the render stack.
+fn setup_scene(
+    mut commands: Commands,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    asset_server: Option<Res<AssetServer>>,
+    mut media: Option<ResMut<Assets<ScatteringMedium>>>,
+    mut rig: ResMut<CameraRig>,
+) {
+    if asset_server.is_none() {
+        return;
+    }
+
+    let aspect = windows
+        .single()
+        .map(window_aspect)
+        .unwrap_or(DEFAULT_ASPECT);
+    rig.refit(aspect);
+
+    commands.spawn((
+        SceneCamera,
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: rig.fov,
+            aspect_ratio: rig.aspect,
+            near: 0.1,
+            far: 2000.0,
+            ..default()
+        }),
+        tilted_transform(rig.base_distance, 0.0),
+        Hdr,
+        Tonemapping::TonyMcMapface,
+        Bloom::NATURAL,
+        Msaa::Sample4,
+        DistanceFog {
+            color: fog_color(),
+            directional_light_color: Color::srgba(1.0, 0.72, 0.42, 0.35),
+            directional_light_exponent: 8.0,
+            falloff: FogFalloff::ExponentialSquared {
+                density: FALLBACK_FOG_DENSITY,
+            },
+        },
+        AtmosphereSettings::default(),
+        AtmosphereEnvironmentMapLight::default(),
+    ));
+
+    commands.spawn((
+        SunLight,
+        DirectionalLight {
+            color: LightingState::default().sun_color,
+            illuminance: SUN_ILLUMINANCE,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        sun_transform(12.0),
+    ));
+
+    // The atmosphere environment map is the ambient light source.
+    commands.insert_resource(GlobalAmbientLight::NONE);
+
+    if let Some(media) = media.as_mut() {
+        let medium = media.add(ScatteringMedium::earth(256, 256));
+        commands.spawn(Atmosphere::earth(medium));
+    }
+}
+
+/// Updates the projection and fit distance when the window changes size.
+fn sync_camera_window(
+    mut resized: MessageReader<WindowResized>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut rig: ResMut<CameraRig>,
+    mut cameras: Query<&mut Projection, With<SceneCamera>>,
+) {
+    if resized.read().count() == 0 {
+        return;
+    }
+    let Ok(window) = windows.single() else {
+        return;
+    };
+
+    let aspect = window_aspect(window);
+    rig.refit(aspect);
+    for mut projection in &mut cameras {
+        if let Projection::Perspective(perspective) = &mut *projection {
+            perspective.aspect_ratio = aspect;
+            perspective.fov = rig.fov;
+        }
+    }
+}
+
+/// Smooths the requested tilt and writes the camera transform.
+fn apply_camera_tilt(
+    time: Res<Time>,
+    rig: Res<CameraRig>,
+    mut tilt: ResMut<CameraTilt>,
+    mut cameras: Query<&mut Transform, With<SceneCamera>>,
+) {
+    tilt.current_pitch_deg = smooth_pitch(
+        tilt.current_pitch_deg,
+        tilt.target_pitch_deg,
+        time.delta_secs(),
+    );
+    let pitch = tilt.current_pitch_deg.to_radians();
+    let transform = tilted_transform(rig.base_distance, pitch);
+    for mut camera_transform in &mut cameras {
+        *camera_transform = transform;
+    }
+}
+
+/// Snap to the loaded level's section on load, and blend on section changes.
+fn update_lighting_targets(
+    level: Res<LevelData>,
+    current: Option<Res<CurrentSection>>,
+    mut lighting: ResMut<SceneLighting>,
+    mut changes: MessageReader<SectionChanged>,
+) {
+    if !lighting.initialised {
+        if let Some(section) = current
+            .as_ref()
+            .and_then(|current| level.sections.get(current.0))
+        {
+            lighting.snap(LightingState::from_section(section));
+        }
+    }
+
+    for change in changes.read() {
+        if let Some(section) = level.sections.get(change.0) {
+            lighting.begin(LightingState::from_section(section));
+        }
+    }
+}
+
+/// Blends the scene lighting and applies it to the sun and the distance fog.
+fn advance_scene_lighting(
+    time: Res<Time>,
+    mut lighting: ResMut<SceneLighting>,
+    mut suns: Query<(&mut DirectionalLight, &mut Transform), With<SunLight>>,
+    mut cameras: Query<&mut DistanceFog, With<SceneCamera>>,
+) {
+    if lighting.transitioning {
+        lighting.progress =
+            (lighting.progress + time.delta_secs() / LIGHTING_TRANSITION_SECS).min(1.0);
+        let t = smoothstep(lighting.progress);
+        lighting.current = lighting.from.lerp(lighting.to, t);
+        if lighting.progress >= 1.0 {
+            lighting.transitioning = false;
+        }
+    }
+
+    let state = lighting.current;
+    for (mut sun, mut transform) in &mut suns {
+        sun.color = state.sun_color;
+        sun.illuminance = SUN_ILLUMINANCE;
+        *transform = sun_transform(state.sun_elevation_deg);
+    }
+
+    for mut fog in &mut cameras {
+        match &mut fog.falloff {
+            FogFalloff::ExponentialSquared { density } => *density = state.fog_density,
+            other => *other = FogFalloff::ExponentialSquared { density: state.fog_density },
+        }
+    }
+}
+
+/// Tilts the camera while the sandstorm section is active.
+fn tilt_on_section(
+    level: Res<LevelData>,
+    mut tilt: ResMut<CameraTilt>,
+    mut changes: MessageReader<SectionChanged>,
+) {
+    for change in changes.read() {
+        let target = level
+            .sections
+            .get(change.0)
+            .filter(|section| section.sandstorm)
+            .map_or(0.0, |_| MAX_TILT_DEG);
+        tilt.set_target(target);
+    }
+}
+
+/// Wires the camera, lighting, gameplay materials and terrain.
+pub struct ScenePlugin;
+
+impl Plugin for ScenePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<CameraRig>()
+            .init_resource::<CameraTilt>()
+            .init_resource::<SceneLighting>()
+            .init_resource::<GameplayMaterials>()
+            // `WindowResized` comes from `WindowPlugin` and `SectionChanged`
+            // from `LevelPlugin` in the real app; both registrations are
+            // idempotent and make `ScenePlugin` usable on its own.
+            .add_message::<WindowResized>()
+            .add_message::<SectionChanged>()
+            .add_systems(
+                Startup,
+                (
+                    setup_scene,
+                    setup_gameplay_materials,
+                    setup_terrain_materials,
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    (sync_camera_window, apply_camera_tilt).chain(),
+                    advance_scene_lighting,
+                    update_lighting_targets.run_if(resource_exists::<LevelData>),
+                    tilt_on_section.run_if(resource_exists::<LevelData>),
+                    spawn_terrain_chunks.run_if(resource_changed_or_removed::<TerrainProfile>),
+                    follow_terrain_chunks,
+                ),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{PLAY_HALF_H, PLAY_HALF_W};
+
+    #[test]
+    fn tilt_keeps_playfield_visible() {
+        let fov = FOV_DEG.to_radians();
+        let corners = [
+            Vec3::new(-PLAY_HALF_W, -PLAY_HALF_H, 0.0),
+            Vec3::new(PLAY_HALF_W, -PLAY_HALF_H, 0.0),
+            Vec3::new(-PLAY_HALF_W, PLAY_HALF_H, 0.0),
+            Vec3::new(PLAY_HALF_W, PLAY_HALF_H, 0.0),
+        ];
+
+        for aspect in [0.6, 1.2, 16.0 / 9.0, 7680.0 / 3240.0, 2.370_370_4] {
+            let base = camera_distance(fov, aspect);
+            for pitch_deg in [0.0, MAX_TILT_DEG, -MAX_TILT_DEG] {
+                let pitch = pitch_deg.to_radians();
+                let transform = tilted_transform(base, pitch);
+                for corner in corners {
+                    let ndc = project_ndc(&transform, fov, aspect, corner);
+                    assert!(
+                        ndc.x.abs() <= 1.0 + 1e-4 && ndc.y.abs() <= 1.0 + 1e-4,
+                        "corner {corner:?} outside NDC ({ndc:?}) at aspect {aspect}, pitch {pitch_deg}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tilt_compensation_covers_the_shift() {
+        let fov = FOV_DEG.to_radians();
+        let aspect = 16.0 / 9.0;
+        let base = camera_distance(fov, aspect);
+        let pitch = MAX_TILT_DEG.to_radians();
+
+        // The naive `base / cos(pitch)` compensation is not enough: the near
+        // edge loses more depth than the distance gain.
+        let naive = base / pitch.cos();
+        let compensated = tilt_distance(base, pitch);
+        assert!(compensated >= naive, "compensation should cover the tilt");
+    }
+
+    #[test]
+    fn sun_elevation_raises_the_light() {
+        let low = sun_transform(5.0);
+        let high = sun_transform(45.0);
+        assert!(high.translation.y > low.translation.y);
+        assert!(low.translation.z > 0.0 && high.translation.z > 0.0);
+    }
+}

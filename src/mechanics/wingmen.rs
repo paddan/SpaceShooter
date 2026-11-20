@@ -153,6 +153,7 @@ fn setup_wingman_assets(
         emissive: LinearRgba::rgb(0.4, 2.4, 6.0),
         metallic: 0.3,
         perceptual_roughness: 0.4,
+        fog_enabled: false,
         ..default()
     });
     let missile_material = materials.add(StandardMaterial {
@@ -160,6 +161,7 @@ fn setup_wingman_assets(
         emissive: LinearRgba::rgb(6.0, 2.0, 0.2),
         metallic: 0.3,
         perceptual_roughness: 0.4,
+        fog_enabled: false,
         ..default()
     });
 

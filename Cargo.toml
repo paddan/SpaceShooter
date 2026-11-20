@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-bevy = "0.20.1"
+bevy = { version = "0.20.1", features = ["jpeg"] }
 leafwing-input-manager = "0.22"
 bevy_hanabi = "0.20"
 noise = "0.9"

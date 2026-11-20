@@ -1,0 +1,14 @@
+//! 3D rendering: the scene camera and lighting, the shared gameplay
+//! materials and the procedural terrain mesh.
+//!
+//! Everything in this module is headless-safe: the real work runs in startup
+//! systems that no-op when the window, asset server or render assets are
+//! missing, which is the case in the `MinimalPlugins` test apps.
+
+pub mod materials;
+pub mod scene;
+pub mod terrain_mesh;
+
+pub use materials::GameplayMaterials;
+pub use scene::{CameraRig, CameraTilt, SceneLighting, ScenePlugin};
+pub use terrain_mesh::CHUNK_WIDTH;

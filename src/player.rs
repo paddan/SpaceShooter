@@ -190,39 +190,6 @@ fn ensure_player(
     }
 }
 
-/// TEMPORARY (Task 12 replaces this with the real scene camera and lighting):
-/// a perspective camera that always fits the playfield, plus a sun, so the
-/// player capsule can be seen during the manual check.
-fn setup_temp_camera(mut commands: Commands, windows: Query<&Window, With<PrimaryWindow>>) {
-    const FOV_DEG: f32 = 30.0;
-
-    let aspect = windows
-        .single()
-        .map(|window| window.width() / window.height())
-        .unwrap_or(16.0 / 9.0);
-    let fov = FOV_DEG.to_radians();
-    let distance = crate::core::camera_fit::camera_distance(fov, aspect);
-
-    commands.spawn((
-        Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection {
-            fov,
-            aspect_ratio: aspect,
-            ..default()
-        }),
-        Transform::from_xyz(0.0, 0.0, distance).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 10_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(4.0, 8.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-}
-
 /// Wires up player resources, spawn logic and the movement systems.
 pub struct PlayerPlugin;
 
@@ -230,7 +197,6 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerConfig>()
             .init_resource::<FocusActive>()
-            .add_systems(Startup, setup_temp_camera)
             .add_systems(OnEnter(AppState::Playing), ensure_player)
             .add_systems(
                 FixedUpdate,

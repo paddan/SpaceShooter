@@ -235,6 +235,7 @@ fn setup_enemy_assets(
             emissive: LinearRgba::rgb(0.6, 0.08, 0.05),
             metallic: 0.6,
             perceptual_roughness: 0.4,
+            fog_enabled: false,
             ..default()
         }),
     });

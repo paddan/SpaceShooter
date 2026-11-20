@@ -7,6 +7,7 @@ pub mod input;
 pub mod level;
 pub mod mechanics;
 pub mod player;
+pub mod render;
 pub mod state;
 pub mod ui;
 
@@ -50,6 +51,7 @@ impl Plugin for GamePlugin {
             enemies::EnemyPlugin,
             level::terrain::TerrainPlugin,
             mechanics::MechanicsPlugin,
+            render::ScenePlugin,
             ui::TempUiPlugin, // TEMPORARY: replaced in Task 16.
         ));
 

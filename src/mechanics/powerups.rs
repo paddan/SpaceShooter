@@ -146,6 +146,7 @@ fn setup_powerup_assets(
         base_color: Color::srgb(1.0, 0.82, 0.25),
         emissive: LinearRgba::rgb(8.0, 5.0, 0.6),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 
@@ -153,6 +154,7 @@ fn setup_powerup_assets(
         base_color: Color::srgb(0.16, 0.9, 1.0),
         emissive: LinearRgba::rgb(0.7, 6.5, 9.0),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 
@@ -160,6 +162,7 @@ fn setup_powerup_assets(
         base_color: Color::srgb(0.35, 1.0, 0.45),
         emissive: LinearRgba::rgb(0.8, 7.0, 1.2),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 

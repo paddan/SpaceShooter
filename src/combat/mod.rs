@@ -326,6 +326,7 @@ fn setup_bullet_assets(
         emissive: LinearRgba::rgb(6.0, 4.5, 2.2),
         metallic: 0.0,
         perceptual_roughness: 0.3,
+        fog_enabled: false,
         ..default()
     });
 
@@ -333,6 +334,7 @@ fn setup_bullet_assets(
         base_color: Color::srgb(1.0, 0.17, 0.84),
         emissive: LinearRgba::rgb(9.0, 0.5, 5.5),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 
@@ -340,6 +342,7 @@ fn setup_bullet_assets(
         base_color: Color::srgb(0.16, 0.9, 1.0),
         emissive: LinearRgba::rgb(0.7, 6.5, 9.0),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 
@@ -347,6 +350,7 @@ fn setup_bullet_assets(
         base_color: Color::srgb(0.72, 0.42, 1.0),
         emissive: LinearRgba::rgb(3.2, 0.9, 8.0),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 
@@ -354,6 +358,7 @@ fn setup_bullet_assets(
         base_color: Color::srgb(0.55, 0.85, 1.0),
         emissive: LinearRgba::rgb(1.2, 5.0, 8.5),
         unlit: true,
+        fog_enabled: false,
         ..default()
     });
 
