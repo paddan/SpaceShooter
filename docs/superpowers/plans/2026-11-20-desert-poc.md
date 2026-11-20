@@ -199,7 +199,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
   - `#[derive(Deserialize, Clone)] pub struct FireDef { pub pattern: Pattern, pub interval: f32, pub start_delay: f32 }`
   - `#[derive(Deserialize, Clone)] pub struct EnemyDef { pub hp: i32, pub radius: f32, pub score: u32, pub path: PathDef, pub fire: Option<FireDef>, pub drop: Option<PowerupKind>, pub model: String, pub captive: Option<WingmanKind> }` Här definieras även `#[derive(Deserialize, Clone, Copy, Component)] pub enum PowerupKind { Weapon, Graze, ExtraLife }` i `mechanics/powerups.rs` och `#[derive(Deserialize, Clone, Copy)] pub enum WingmanKind { Spread, Missile }` i `mechanics/wingmen.rs`. Task 10 och 11 lägger till logiken.
   - Varje fiende spawnas med `Hostile`.
-  - `#[derive(Component)] pub struct Enemy { pub def_id: String, pub age: f32, pub spawn: Vec2, pub shots: u32 }`. `spawn_enemy(commands, id: &str, def: &EnemyDef, at: Vec2) -> Entity`.
+  - `#[derive(Component)] pub struct Enemy { pub def_id: String, pub age: f32, pub spawn: Vec2, pub shots: u32 }` plus `EnemyBehaviour { path, fire }` på entiteten (ingen nivåregistrering finns ännu; Task 5 kan behålla komponenten). `pub fn spawn_enemy(commands, id: &str, def: &EnemyDef, at: Vec2) -> Entity`. Placeholder-mesh via `EnemyAssets` (headless-säker, Task 12 ersätter).
   - System: `InPlane` läggs till när `|z| < 0.05` och tas bort annars. Fiender skjuter bara med `InPlane`, och despawnas när x < −PLAY_HALF_W − 3.
 
 - [ ] **Steg 1: Tester**
@@ -227,11 +227,11 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
   - `#[derive(Deserialize, Resource, Clone)] pub struct LevelData { pub name: String, pub scroll_speed: f32 /*4.0*/, pub sections: Vec<SectionDef>, pub events: Vec<LevelEvent>, pub terrain: TerrainDef, pub enemies: HashMap<String, EnemyDef> }`. Task 14 lägger till `#[serde(default)] pub boss: Option<BossDef>` och själva `BossDef`-typen (i `src/level/data.rs` respektive `src/boss/sandworm.rs`), så att `desert.ron` kan innehålla en `boss:`-nyckel utan att Task 5 känner till bossen.
   - `pub struct SectionDef { pub name: String, pub start: f32, pub sun_elevation_deg: f32, pub sun_color: [f32;3], pub fog_density: f32, pub sandstorm: bool }`. Desert-tider: Approach 0, Ravine 55, Convoy 115, Sandstorm 175, Boss 225.
   - `pub struct LevelEvent { pub t: f32, pub kind: EventKind }`, `pub enum EventKind { Spawn { enemy: String, at: Vec2, count: u32, spacing: Vec2, interval: f32 }, Boss, Powerup { kind: PowerupKind, at: Vec2 } }`.
-  - `#[derive(Resource)] pub struct LevelClock { pub t: f32, pub distance: f32 }`. `distance` ökar med scroll_speed·dt, och nivåns x för en skärmposition är `distance + screen_x`.
+  - `#[derive(Resource)] pub struct LevelClock { pub t: f32, pub distance: f32, pub prev_t: f32 }`. `distance` ökar med scroll_speed·dt, och nivåns x för en skärmposition är `distance + screen_x`. `prev_t` gör att en checkpoint kan spola tillbaka tiden utan att händelser spelats upp igen.
   - `pub fn due_events(events: &[LevelEvent], prev_t: f32, t: f32) -> impl Iterator<Item=&LevelEvent>` (halvöppet intervall `(prev_t, t]`, och t=0 räknas vid start).
   - `pub fn section_at(sections: &[SectionDef], t: f32) -> usize`. `pub struct CurrentSection(pub usize)` (Resource) och meddelandet `SectionChanged(usize)`.
   - `pub fn restart_from_section(world, idx)`: despawnar fiender, kulor och powerups, och sätter `t = sections[idx].start` och `distance = t * scroll_speed`.
-  - Laddning: i `AppState::Loading` läses RON in (via `AssetServer` och en egen `RonLoader`) och därefter byts state till `Menu`. F5 i debug laddar om filen och tillämpar den från nuvarande sektion.
+  - Laddning: i `AppState::Loading` läses RON in synkront med `std::fs` + `ron::from_str` (en fil, en gång; enklare och testbarare än `AssetServer` + egen loader) och därefter byts state till `Menu`. `LevelPlugin` registreras i `main.rs`, inte i `GamePlugin`, så att andra systems enhetstester inte läser bandata eller spawnar tidslinjeinnehåll. F5 i debug laddar om filen och tillämpar den från nuvarande sektion. `Powerup(pub PowerupKind)`-komponenten definieras redan här så att checkpoints kan rensa powerups.
 
 - [ ] **Steg 1: Tester**
 
@@ -249,13 +249,12 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 
 ### Task 6: Terrängprofil, krasch och säker spawn
 
-**Filer:** Skapa `src/level/terrain.rs`. Ändra `src/enemies.rs` (Ground-banor).
+**Filer:** Skapa `src/level/terrain.rs`. Ändra `src/level/mod.rs` (bygg `TerrainProfile` vid laddning och F5) och `src/enemies.rs` (Ground-banor).
 
 **Gränssnitt:**
 - Konsumerar: `LevelClock`, `LevelData.terrain`, `Player`, `PlayerHit`.
 - Producerar:
-  - `#[derive(Deserialize, Clone)] pub struct TerrainDef { pub ground: Vec<(f32,f32)>, pub ceiling: Vec<CeilingSpan> }`, `pub struct CeilingSpan { pub points: Vec<(f32,f32)> }`. x anges i nivåkoordinater.
-  - `#[derive(Resource)] pub struct TerrainProfile` byggs från `TerrainDef`: `ground_y(x: f32) -> f32` och `ceiling_y(x: f32) -> Option<f32>`, båda centripetal Catmull-Rom genom punkterna. **Samma funktioner används för kollision och mesh (Task 12).** Dessutom `collides(x: f32, y: f32, r: f32) -> bool` och `safe_spawn_y(x: f32) -> f32`, som ger mitten av det fria intervallet mellan mark och tak (eller spelytans tak), kläms in i spelytan.
+  - `#[derive(Deserialize, Clone)] pub struct TerrainProfile` byggs från `TerrainDef` (definierad i `level/data.rs` i Task 5): `ground_y(x: f32) -> f32` och `ceiling_y(x: f32) -> Option<f32>`, båda centripetal Catmull-Rom genom punkterna. **Samma funktioner används för kollision och mesh (Task 12).** Dessutom `collides(x: f32, y: f32, r: f32) -> bool` och `safe_spawn_y(x: f32) -> f32`, som ger mitten av det fria intervallet mellan mark och tak (eller spelytans tak), kläms in i spelytan.
   - Kraschsystem (`GameSet::Collision`): spelaren vid nivå-x `distance + pos.x` som `collides` med sin träffyta skickar `PlayerHit`, även om spelaren har `Invulnerable` (terrängen dödar alltid).
   - `Ground`-fiender får `y = ground_y(x) + radius`.
 
