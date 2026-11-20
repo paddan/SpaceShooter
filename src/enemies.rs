@@ -13,7 +13,8 @@ use serde::Deserialize;
 
 use crate::combat::patterns::{self, Pattern};
 use crate::combat::{
-    BulletAssets, CaptiveKind, DropKind, Health, Hostile, ScoreValue, spawn_bullet,
+    BulletAssets, BulletKind, CaptiveKind, DropKind, Health, Homing, Hostile, ScoreValue,
+    spawn_bullet,
 };
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
 use crate::level::terrain::TerrainProfile;
@@ -77,6 +78,15 @@ pub struct FireDef {
     pub pattern: Pattern,
     pub interval: f32,
     pub start_delay: f32,
+    /// Projectile flavour. Defaults to [`BulletKind::Orb`] so level files that
+    /// predate projectile kinds keep parsing unchanged.
+    #[serde(default = "default_bullet_kind")]
+    pub bullet: BulletKind,
+}
+
+/// Serde default for [`FireDef::bullet`].
+fn default_bullet_kind() -> BulletKind {
+    BulletKind::Orb
 }
 
 /// Everything needed to spawn one kind of enemy.
@@ -315,8 +325,17 @@ fn enemy_fire(
 
         // Aim at the player; without one, fire straight ahead.
         let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);
-        for shot in patterns::emit(&fire.pattern, pos.curr, target, enemy.shots) {
-            spawn_bullet(&mut commands, &shot, &assets);
+        let kind = fire.bullet;
+        for mut shot in patterns::emit(&fire.pattern, pos.curr, target, enemy.shots) {
+            shot.kind = kind;
+            shot.radius = kind.radius();
+            shot.damage = kind.damage();
+            shot.vel *= kind.speed_multiplier();
+
+            let entity = spawn_bullet(&mut commands, &shot, &assets);
+            if let Some(turn_rate) = kind.homing_turn_rate() {
+                commands.entity(entity).insert(Homing { turn_rate });
+            }
         }
         enemy.shots += 1;
     }
@@ -390,7 +409,7 @@ impl Plugin for EnemyPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::Bullet;
+    use crate::combat::{Bullet, Faction};
     use crate::state::AppState;
     use bevy::ecs::system::RunSystemOnce;
     use bevy::state::app::StatesPlugin;
@@ -521,6 +540,7 @@ mod tests {
             },
             interval: 0.1,
             start_delay: 0.0,
+            bullet: BulletKind::Orb,
         };
         // Far above the plane for the whole test.
         let path = PathDef::FromDepth {
@@ -541,5 +561,83 @@ mod tests {
             "an enemy outside the plane must not fire"
         );
         assert!(!app.world().entity(enemy).contains::<InPlane>());
+    }
+
+    fn fired_shots(app: &mut App) -> Vec<(Bullet, BulletKind, Option<Homing>)> {
+        let mut bullets = app
+            .world_mut()
+            .query::<(&Bullet, &crate::combat::BulletVisual, Option<&Homing>)>();
+        bullets
+            .iter(app.world())
+            .map(|(bullet, visual, homing)| (*bullet, visual.0, homing.copied()))
+            .collect()
+    }
+
+    fn fire_for(kind: BulletKind, speed: f32) -> FireDef {
+        FireDef {
+            pattern: Pattern::Aimed {
+                count: 1,
+                spread_deg: 0.0,
+                speed,
+            },
+            interval: 1.0,
+            start_delay: 0.0,
+            bullet: kind,
+        }
+    }
+
+    #[test]
+    fn missile_fire_inserts_homing() {
+        let mut app = test_app();
+        spawn_test_enemy(
+            &mut app,
+            simple_def(
+                PathDef::Straight { vel: Vec2::ZERO },
+                Some(fire_for(BulletKind::Missile, 5.0)),
+            ),
+            Vec2::new(5.0, 0.0),
+        );
+
+        tick(&mut app);
+
+        let shots = fired_shots(&mut app);
+        assert_eq!(shots.len(), 1, "the missile enemy fires on its first tick");
+        let (bullet, kind, homing) = shots[0];
+        assert_eq!(bullet.faction, Faction::Enemy);
+        assert_eq!(kind, BulletKind::Missile);
+        assert_eq!(
+            homing.expect("missile bullets home").turn_rate,
+            1.6,
+            "enemy missiles use the 1.6 rad/s kind turn rate"
+        );
+        assert!((bullet.vel.length() - 5.0 * 0.7).abs() < 1e-4);
+        assert_eq!(bullet.damage, 1);
+    }
+
+    #[test]
+    fn dart_is_faster_than_orb_for_same_pattern() {
+        fn fired_speed(kind: BulletKind) -> f32 {
+            let mut app = test_app();
+            spawn_test_enemy(
+                &mut app,
+                simple_def(
+                    PathDef::Straight { vel: Vec2::ZERO },
+                    Some(fire_for(kind, 5.0)),
+                ),
+                Vec2::new(5.0, 0.0),
+            );
+            tick(&mut app);
+
+            let shots = fired_shots(&mut app);
+            assert_eq!(shots.len(), 1, "one aimed shot for {kind:?}");
+            shots[0].0.vel.length()
+        }
+
+        let orb = fired_speed(BulletKind::Orb);
+        let dart = fired_speed(BulletKind::Dart);
+
+        assert!((orb - 5.0).abs() < 1e-4, "orb speed {orb}");
+        assert!((dart - 7.0).abs() < 1e-4, "dart speed {dart}");
+        assert!(dart > orb, "the dart's 1.4x pattern speed applies");
     }
 }

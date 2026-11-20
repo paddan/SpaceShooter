@@ -9,7 +9,7 @@ use std::f32::consts::TAU;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use super::{BulletSpawn, Faction};
+use super::{BulletKind, BulletSpawn, Faction};
 
 /// Collision radius of an enemy bullet.
 pub const ENEMY_BULLET_RADIUS: f32 = 0.25;
@@ -57,6 +57,7 @@ fn shot(pos: Vec2, vel: Vec2) -> BulletSpawn {
         radius: ENEMY_BULLET_RADIUS,
         damage: ENEMY_BULLET_DAMAGE,
         faction: Faction::Enemy,
+        kind: BulletKind::Orb,
     }
 }
 

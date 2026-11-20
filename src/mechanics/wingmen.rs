@@ -9,7 +9,7 @@
 //! Wingmen never crash into terrain: their formation position is clamped to the
 //! free gap, so the only way to lose one is by letting enemy bullets hit it.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use bevy::prelude::*;
 use bevy::time::Fixed;
@@ -18,7 +18,8 @@ use serde::Deserialize;
 
 use crate::combat::weapons::{BULLET_DAMAGE, BULLET_RADIUS, BULLET_SPEED};
 use crate::combat::{
-    Bullet, BulletAssets, BulletSpawn, EnemyKilled, Faction, Health, Hostile, spawn_bullet,
+    Bullet, BulletAssets, BulletKind, BulletSpawn, EnemyKilled, Faction, Health, Homing, Hostile,
+    spawn_bullet,
 };
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PlanePos, geom};
 use crate::input::Action;
@@ -74,13 +75,6 @@ pub struct Wingman {
     pub slot: u8,
     /// Seconds until the next shot.
     pub fire_timer: f32,
-}
-
-/// A bullet that steers towards the nearest hostile.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct Homing {
-    /// Maximum turn rate in radians per second.
-    pub turn_rate: f32,
 }
 
 /// Sent when a captive is rescued into a free wingman slot.
@@ -195,28 +189,6 @@ pub fn follow(curr: Vec2, target: Vec2, dt: f32) -> Vec2 {
     curr + (target - curr) * (1.0 - (-FOLLOW_RATE * dt).exp())
 }
 
-/// Turns `vel` towards `target`, keeping its speed.
-///
-/// The turn is limited to `turn_rate * dt` radians, taking the shortest way
-/// around. A stationary bullet or a target exactly on `pos` keeps its velocity.
-pub fn steer(vel: Vec2, pos: Vec2, target: Vec2, turn_rate: f32, dt: f32) -> Vec2 {
-    let speed = vel.length();
-    if speed <= f32::EPSILON {
-        return vel;
-    }
-
-    let desired = target - pos;
-    if desired.length_squared() <= f32::EPSILON {
-        return vel;
-    }
-
-    let current = vel.to_angle();
-    let delta = (desired.to_angle() - current + PI).rem_euclid(TAU) - PI;
-    let max_turn = turn_rate * dt;
-    let turned = current + delta.clamp(-max_turn, max_turn);
-    Vec2::from_angle(turned) * speed
-}
-
 /// Moves wingmen towards their formation slot and keeps them clear of terrain.
 fn follow_wingmen(
     time: Res<Time<Fixed>>,
@@ -261,25 +233,6 @@ fn follow_wingmen(
     }
 }
 
-/// Turns every homing bullet towards the nearest hostile before movement.
-fn steer_homing(
-    time: Res<Time<Fixed>>,
-    mut homing: Query<(&Homing, &mut Bullet, &PlanePos)>,
-    hostiles: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
-) {
-    let dt = time.delta_secs();
-
-    for (homing, mut bullet, pos) in &mut homing {
-        if bullet.faction != Faction::Player {
-            continue;
-        }
-        let Some(target) = nearest_hostile(pos.curr, hostiles.iter().map(|pos| pos.curr)) else {
-            continue;
-        };
-        bullet.vel = steer(bullet.vel, pos.curr, target, homing.turn_rate, dt);
-    }
-}
-
 /// Fires wingman volleys while the player holds `Action::Fire`.
 fn wingman_fire(
     time: Res<Time<Fixed>>,
@@ -321,6 +274,7 @@ fn wingman_fire(
                             radius: BULLET_RADIUS,
                             damage: BULLET_DAMAGE,
                             faction: Faction::Player,
+                            kind: BulletKind::Player,
                         },
                         &assets,
                     );
@@ -336,6 +290,7 @@ fn wingman_fire(
                         radius: BULLET_RADIUS * 1.5,
                         damage: MISSILE_DAMAGE,
                         faction: Faction::Player,
+                        kind: BulletKind::Player,
                     },
                     &assets,
                 );
@@ -457,8 +412,8 @@ impl Plugin for WingmanPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    // Before bullet movement, so a missile turns then moves.
-                    steer_homing.in_set(GameSet::Input),
+                    // Homing missiles are steered by `CombatPlugin`'s
+                    // `steer_homing` before bullet movement.
                     // After the player's parry wrote `ParryFired`, before
                     // collision resolves the bullets this tick.
                     (follow_wingmen, wingmen_parry_pulse).in_set(GameSet::Movement),
@@ -698,21 +653,6 @@ mod tests {
         let rescued = wingmen(&mut app);
         assert_eq!(rescued.len(), 1);
         assert_eq!(rescued[0].1.slot, 0, "the lost slot is free again");
-    }
-
-    #[test]
-    fn steer_respects_turn_rate() {
-        let v = steer(Vec2::X * 18.0, Vec2::ZERO, Vec2::new(0.0, 10.0), 4.0, 0.1);
-        assert!(
-            (v.to_angle() - 0.4).abs() < 1e-3,
-            "turned by {} rad",
-            v.to_angle()
-        );
-        assert!(
-            (v.length() - 18.0).abs() < 1e-3,
-            "speed changed to {}",
-            v.length()
-        );
     }
 
     #[test]

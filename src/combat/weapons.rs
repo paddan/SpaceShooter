@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::{BulletSpawn, Faction};
+use super::{BulletKind, BulletSpawn, Faction};
 
 /// Seconds between player volleys while fire is held.
 pub const FIRE_INTERVAL: f32 = 0.08;
@@ -54,6 +54,7 @@ pub fn player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn> {
                 radius: BULLET_RADIUS,
                 damage: BULLET_DAMAGE,
                 faction: Faction::Player,
+                kind: BulletKind::Player,
             }
         })
         .collect()
