@@ -227,7 +227,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 - Producerar:
   - `#[derive(Deserialize, Resource, Clone)] pub struct LevelData { pub name: String, pub scroll_speed: f32 /*4.0*/, pub sections: Vec<SectionDef>, pub events: Vec<LevelEvent>, pub terrain: TerrainDef, pub enemies: HashMap<String, EnemyDef> }`. Task 14 lägger till `#[serde(default)] pub boss: Option<BossDef>` och själva `BossDef`-typen (i `src/level/data.rs` respektive `src/boss/sandworm.rs`), så att `desert.ron` kan innehålla en `boss:`-nyckel utan att Task 5 känner till bossen.
   - `pub struct SectionDef { pub name: String, pub start: f32, pub sun_elevation_deg: f32, pub sun_color: [f32;3], pub fog_density: f32, pub sandstorm: bool }`. Desert-tider: Approach 0, Ravine 55, Convoy 115, Sandstorm 175, Boss 225.
-  - `pub struct LevelEvent { pub t: f32, pub kind: EventKind }`, `pub enum EventKind { Spawn { enemy: String, at: Vec2, count: u32, spacing: Vec2, interval: f32 }, Boss, Powerup { kind: PowerupKind, at: Vec2 } }`.
+  - `pub struct LevelEvent { pub t: f32, pub kind: EventKind }`, `pub enum EventKind { Spawn { enemy: String, at: Vec2, count: u32, spacing: Vec2, interval: f32 }, Boss, Powerup { kind: PowerupKind, at: Vec2 } }`. Varje `Spawn`-händelse är en svärm: medlemmarna får `SwarmMember(id)`, och `SwarmRegistry` håller reda på återstående antal och svärmens belöning (`EnemyDef.drop`) så att powerupen kommer först när hela svärmen är utslagen.
   - `#[derive(Resource)] pub struct LevelClock { pub t: f32, pub distance: f32, pub prev_t: f32 }`. `distance` ökar med scroll_speed·dt, och nivåns x för en skärmposition är `distance + screen_x`. `prev_t` gör att en checkpoint kan spola tillbaka tiden utan att händelser spelats upp igen.
   - `pub fn due_events(events: &[LevelEvent], prev_t: f32, t: f32) -> impl Iterator<Item=&LevelEvent>` (halvöppet intervall `(prev_t, t]`, och t=0 räknas vid start).
   - `pub fn section_at(sections: &[SectionDef], t: f32) -> usize`. `pub struct CurrentSection(pub usize)` (Resource) och meddelandet `SectionChanged(usize)`.
@@ -361,7 +361,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 **Gränssnitt:**
 - Producerar:
   - `#[derive(Component)] pub struct Powerup(pub PowerupKind)`. `PowerupKind` kommer från Task 4.
-  - Powerups släpps vid `EnemyKilled` om `EnemyDef.drop` är satt (via `EnemyKilled.drop`/`DropKind`), eller från `EventKind::Powerup`. De driver åt vänster med `scroll_speed` och har en upplockningsradie på 0.8 mot spelarens position (inte träffytan).
+  - Powerups släpps när sista medlemmen i en svärm dödas (belöningen är svärmens `EnemyDef.drop`; enstaka fiender utan svärm droppar fortfarande vid kill), eller från `EventKind::Powerup`. De driver åt vänster med `scroll_speed` och har en upplockningsradie på 0.8 mot spelarens position (inte träffytan).
   - `pub fn apply_powerup(kind, &mut WeaponLevel, &mut GrazeMeter, &mut Lives, &mut Score)`: Weapon ger +1 (högst 3), och på nivå 3 ger den i stället `add_score(1000)`. Graze ger +25 (högst 100). ExtraLife ger +1 (högst 5). Meddelandet `PowerupCollected(PowerupKind)`.
 
 - [ ] **Steg 1: Tester** `weapon_powerup_levels_up_and_caps_with_score`, `graze_powerup_caps_at_100`, `extra_life_caps_at_5`, `drop_spawns_on_kill` (App), `pickup_uses_ship_radius_not_hitbox` (powerup 0.7 bort plockas upp).

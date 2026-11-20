@@ -81,7 +81,7 @@ Förslagen var graze-energi, parry-puls, vapenfusion och musiksynk. Användaren 
 
   *Byggarens beslut:* exakta tangenter får justeras. Ombindning ingår inte i POC:n.
 
-  *Tillägg efter speltest:* Skeppet kan också styras med musen. När musen rörs följer skeppet pekaren, och vänster musknapp skjuter. Musstyrningen påverkar inte tangentbords- och gamepadspelare.
+  *Tillägg efter speltest:* Skeppet kan också styras med musen. När musen rörs följer skeppet pekaren, och vänster musknapp skjuter. Muspekaren döljs under spel och visas igen i meny/paus. Musstyrningen påverkar inte tangentbords- och gamepadspelare.
 
 ### Graze-energi
 - När en fiendekula passerar nära spelarens träffyta utan att träffa räknas det som graze. Varje kula kan bara ge graze en gång.
@@ -104,7 +104,7 @@ Förslagen var graze-energi, parry-puls, vapenfusion och musiksynk. Användaren 
 - Spelaren kan välja att flyga så att wingmen skyddas. Det ska vara ett medvetet val.
 
 ### Powerups
-- Huvudvapnet har nivåerna **1–3**: kraftigare och bredare skott per nivå. Powerups släpps av vissa fiender.
+- Huvudvapnet har nivåerna **1–3**: kraftigare och bredare skott per nivå. Powerups släpps när en hel svärm är utslagen (samt från vissa tidslinjehändelser); enstaka fiender i en svärm droppar inget. *Ändrat efter speltest.*
 - Andra powerups kan ge extra graze-energi och, sällan, ett extraliv.
 - Den som dör tappar en vapennivå.
 
