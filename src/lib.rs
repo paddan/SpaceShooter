@@ -8,6 +8,7 @@ pub mod level;
 pub mod mechanics;
 pub mod player;
 pub mod state;
+pub mod ui;
 
 use std::time::Duration;
 
@@ -49,6 +50,7 @@ impl Plugin for GamePlugin {
             enemies::EnemyPlugin,
             level::terrain::TerrainPlugin,
             mechanics::MechanicsPlugin,
+            ui::TempUiPlugin, // TEMPORARY: replaced in Task 16.
         ));
 
         app.init_state::<AppState>()

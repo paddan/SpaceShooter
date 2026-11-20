@@ -24,7 +24,7 @@ pub const RESPAWN_INVULN_SECS: f32 = 2.0;
 /// Enemy bullets within this distance of the hit are removed.
 pub const HIT_CLEAR_RADIUS: f32 = 6.0;
 /// How long the player stays off the field before respawning, in seconds.
-pub const RESPAWN_DELAY_SECS: f32 = 0.8;
+pub const RESPAWN_DELAY_SECS: f32 = 0.4;
 /// Lives at the start of a run.
 pub const STARTING_LIVES: u8 = 3;
 /// The most lives a run can hold.
@@ -289,6 +289,14 @@ mod tests {
 
     fn current(app: &App) -> AppState {
         *app.world().resource::<State<AppState>>().get()
+    }
+
+    #[test]
+    fn respawn_delay_is_short() {
+        assert!(
+            RESPAWN_DELAY_SECS <= 0.5,
+            "the ship must not stay hidden for long: {RESPAWN_DELAY_SECS}s"
+        );
     }
 
     #[test]

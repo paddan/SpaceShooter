@@ -166,6 +166,24 @@ mod tests {
     }
 
     #[test]
+    fn every_desert_swarm_has_a_reward() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        for event in &data.events {
+            let EventKind::Spawn { enemy, .. } = &event.kind else {
+                continue;
+            };
+            let def = data.enemies.get(enemy).unwrap_or_else(|| {
+                panic!("spawn event at t={} references unknown '{enemy}'", event.t)
+            });
+            assert!(
+                def.drop.is_some(),
+                "clearing the '{enemy}' swarm at t={} would give no powerup",
+                event.t
+            );
+        }
+    }
+
+    #[test]
     fn desert_terrain_has_ground_and_ceiling() {
         let data = parse_level(DESERT).expect("desert.ron should parse");
         assert!(!data.terrain.ground.is_empty(), "ground profile is empty");
