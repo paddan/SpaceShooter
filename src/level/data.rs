@@ -176,6 +176,34 @@ mod tests {
     }
 
     #[test]
+    fn desert_spawns_enough_enemies() {
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+
+        let waves = data
+            .events
+            .iter()
+            .filter(|event| matches!(event.kind, EventKind::Spawn { .. }))
+            .count();
+        assert!(
+            waves >= 50,
+            "desert has only {waves} spawn waves, expected at least 50"
+        );
+
+        let total: u32 = data
+            .events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Spawn { count, .. } => Some(*count),
+                _ => None,
+            })
+            .sum();
+        assert!(
+            total >= 500,
+            "desert spawns only {total} enemies in total, expected at least 500"
+        );
+    }
+
+    #[test]
     fn exactly_two_captive_spawns_in_desert() {
         let data = parse_level(DESERT).expect("desert.ron should parse");
         let total: u32 = data
