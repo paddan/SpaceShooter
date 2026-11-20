@@ -11,7 +11,9 @@ use bevy::time::Fixed;
 use serde::Deserialize;
 
 use crate::combat::patterns::{self, Pattern};
-use crate::combat::{BulletAssets, DropKind, Health, Hostile, ScoreValue, spawn_bullet};
+use crate::combat::{
+    BulletAssets, CaptiveKind, DropKind, Health, Hostile, ScoreValue, spawn_bullet,
+};
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
@@ -148,6 +150,7 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
         Depth(z),
         ScoreValue(def.score),
         DropKind(def.drop),
+        CaptiveKind(def.captive),
         Transform::from_xyz(at.x, at.y, z).with_scale(Vec3::splat(def.radius)),
     ));
 

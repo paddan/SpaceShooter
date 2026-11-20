@@ -12,7 +12,8 @@ pub mod wingmen;
 
 use bevy::prelude::*;
 
-/// Wires up lives, respawning, scoring, the graze meter and the parry pulse.
+/// Wires up lives, respawning, scoring, the graze meter, the parry pulse,
+/// powerups and rescuable wingmen.
 pub struct MechanicsPlugin;
 
 impl Plugin for MechanicsPlugin {
@@ -23,6 +24,7 @@ impl Plugin for MechanicsPlugin {
             graze::GrazePlugin,
             parry::ParryPlugin,
             powerups::PowerupPlugin,
+            wingmen::WingmanPlugin,
         ));
     }
 }

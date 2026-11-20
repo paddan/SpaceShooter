@@ -11,6 +11,7 @@ use leafwing_input_manager::prelude::ActionState;
 use crate::core::{Collider, Depth, GameSet, InPlane, PlanePos};
 use crate::input::Action;
 use crate::mechanics::powerups::PowerupKind;
+use crate::mechanics::wingmen::WingmanKind;
 use crate::player::Player;
 
 /// Which side a bullet or combatant belongs to.
@@ -93,6 +94,13 @@ pub struct ScoreValue(pub u32);
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DropKind(pub Option<PowerupKind>);
 
+/// Wingman carried captive by this enemy, copied from its definition.
+///
+/// Like [`DropKind`], the killed entity is despawned before the wingman system
+/// runs, so the kind travels on [`EnemyKilled::captive`] instead.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptiveKind(pub Option<WingmanKind>);
+
 /// Sent once when a hostile entity's health reaches zero.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct EnemyKilled {
@@ -101,6 +109,8 @@ pub struct EnemyKilled {
     pub score: u32,
     /// Powerup to spawn at `pos`, if the enemy's definition had one.
     pub drop: Option<PowerupKind>,
+    /// Wingman to rescue at `pos`, if the enemy's definition had one.
+    pub captive: Option<WingmanKind>,
 }
 
 /// Sent when an enemy bullet hits the player.

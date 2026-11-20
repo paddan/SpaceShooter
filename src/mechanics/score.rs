@@ -147,6 +147,7 @@ mod tests {
                 pos: Vec2::ZERO,
                 score: 100,
                 drop: None,
+                captive: None,
             });
 
         app.world_mut()
