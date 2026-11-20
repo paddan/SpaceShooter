@@ -1,6 +1,7 @@
 //! Bullets, factions, health and hit detection.
 
 pub mod collision;
+pub mod patterns;
 pub mod weapons;
 
 use bevy::prelude::*;

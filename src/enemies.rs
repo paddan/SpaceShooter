@@ -1,0 +1,420 @@
+//! Data-driven enemies: movement paths, firing patterns and spawning.
+//!
+//! An enemy is fully described by an [`EnemyDef`] (loaded from a level file in
+//! Task 5). Because there is no level registry yet, the behaviour data is
+//! copied onto the entity in an [`EnemyBehaviour`] component at spawn time.
+
+use std::f32::consts::TAU;
+
+use bevy::prelude::*;
+use bevy::time::Fixed;
+use serde::Deserialize;
+
+use crate::combat::patterns::{self, Pattern};
+use crate::combat::{BulletAssets, Health, Hostile, ScoreValue, spawn_bullet};
+use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
+use crate::mechanics::powerups::PowerupKind;
+use crate::mechanics::wingmen::WingmanKind;
+use crate::player::Player;
+
+/// An enemy counts as being in the gameplay plane when its depth is closer
+/// than this to z = 0.
+pub const IN_PLANE_DEPTH: f32 = 0.05;
+
+/// How an enemy moves over time.
+#[derive(Deserialize, Clone, Debug)]
+pub enum PathDef {
+    /// Constant velocity from the spawn point.
+    Straight { vel: Vec2 },
+    /// Constant velocity plus a vertical sine wobble.
+    Sine { vel: Vec2, amp: f32, freq: f32 },
+    /// Descends from `start_z` into the plane over `arrive_secs`, then follows
+    /// `then` (x and y stay at the spawn point while descending).
+    FromDepth {
+        start_z: f32,
+        arrive_secs: f32,
+        then: Box<PathDef>,
+    },
+    /// Follows the terrain, moving left at `speed`.
+    Ground { speed: f32 },
+}
+
+/// Position and depth of an enemy `t` seconds after spawning at `spawn`.
+pub fn path_pos(path: &PathDef, spawn: Vec2, t: f32) -> (Vec2, f32) {
+    match path {
+        PathDef::Straight { vel } => (spawn + *vel * t, 0.0),
+        PathDef::Sine { vel, amp, freq } => {
+            let wobble = Vec2::Y * *amp * (TAU * *freq * t).sin();
+            (spawn + *vel * t + wobble, 0.0)
+        }
+        PathDef::FromDepth {
+            start_z,
+            arrive_secs,
+            then,
+        } => {
+            if *arrive_secs <= 0.0 || t >= *arrive_secs {
+                // Arrived: follow the follow-up path with the remaining time.
+                path_pos(then, spawn, (t - *arrive_secs).max(0.0))
+            } else {
+                // Ease out cubic from the starting depth down to the plane.
+                let p = t / *arrive_secs;
+                let ease = 1.0 - (1.0 - p).powi(3);
+                (spawn, *start_z * (1.0 - ease))
+            }
+        }
+        PathDef::Ground { speed } => {
+            // TODO(Task 6): follow the terrain height from `TerrainProfile`.
+            (spawn + Vec2::new(-*speed, 0.0) * t, 0.0)
+        }
+    }
+}
+
+/// When and how an enemy shoots.
+#[derive(Deserialize, Clone, Debug)]
+pub struct FireDef {
+    pub pattern: Pattern,
+    pub interval: f32,
+    pub start_delay: f32,
+}
+
+/// Everything needed to spawn one kind of enemy.
+#[derive(Deserialize, Clone, Debug)]
+pub struct EnemyDef {
+    pub hp: i32,
+    pub radius: f32,
+    pub score: u32,
+    pub path: PathDef,
+    pub fire: Option<FireDef>,
+    pub drop: Option<PowerupKind>,
+    pub model: String,
+    pub captive: Option<WingmanKind>,
+}
+
+/// A live enemy.
+#[derive(Component, Debug)]
+pub struct Enemy {
+    /// Key of the definition this enemy was spawned from.
+    pub def_id: String,
+    /// Seconds since spawning.
+    pub age: f32,
+    /// Spawn position, the anchor for the path.
+    pub spawn: Vec2,
+    /// How many shots have been fired, also the spiral shot index.
+    pub shots: u32,
+}
+
+/// The behaviour copied from the [`EnemyDef`] onto the entity.
+///
+/// TODO(Task 5): replace with a lookup into the level's enemy registry.
+#[derive(Component, Debug, Clone)]
+pub struct EnemyBehaviour {
+    pub path: PathDef,
+    pub fire: Option<FireDef>,
+}
+
+/// Shared placeholder visuals for enemies.
+///
+/// Mirrors [`BulletAssets`]: the default holds empty handles so headless test
+/// apps need no asset resources. Task 12 replaces the placeholder with real
+/// models.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct EnemyAssets {
+    /// Unit cube, scaled to the enemy radius.
+    pub mesh: Handle<Mesh>,
+    pub material: Handle<StandardMaterial>,
+}
+
+/// Spawns an enemy from `def` at `at` with all gameplay components.
+pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) -> Entity {
+    let (_, z) = path_pos(&def.path, at, 0.0);
+
+    let mut entity = commands.spawn((
+        Enemy {
+            def_id: id.to_string(),
+            age: 0.0,
+            spawn: at,
+            shots: 0,
+        },
+        EnemyBehaviour {
+            path: def.path.clone(),
+            fire: def.fire.clone(),
+        },
+        Hostile,
+        Health {
+            hp: def.hp,
+            max: def.hp,
+        },
+        Collider { radius: def.radius },
+        PlanePos::new(at),
+        Depth(z),
+        ScoreValue(def.score),
+        Transform::from_xyz(at.x, at.y, z).with_scale(Vec3::splat(def.radius)),
+    ));
+
+    if z.abs() < IN_PLANE_DEPTH {
+        entity.insert(InPlane);
+    }
+
+    entity.id()
+}
+
+/// Creates the shared placeholder enemy mesh and material.
+fn setup_enemy_assets(
+    mut commands: Commands,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_mut()) else {
+        return;
+    };
+
+    commands.insert_resource(EnemyAssets {
+        mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        material: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.55, 0.16, 0.12),
+            emissive: LinearRgba::rgb(0.6, 0.08, 0.05),
+            metallic: 0.6,
+            perceptual_roughness: 0.4,
+            ..default()
+        }),
+    });
+}
+
+/// Attaches the placeholder visuals to newly spawned enemies.
+fn attach_enemy_visuals(
+    mut commands: Commands,
+    assets: Res<EnemyAssets>,
+    enemies: Query<Entity, (Added<Enemy>, Without<Mesh3d>)>,
+) {
+    for entity in &enemies {
+        commands.entity(entity).insert((
+            Mesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.material.clone()),
+        ));
+    }
+}
+
+/// Advances each enemy's age, position and depth, and maintains `InPlane`.
+fn advance_enemies(
+    time: Res<Time<Fixed>>,
+    mut commands: Commands,
+    mut enemies: Query<(
+        Entity,
+        &mut Enemy,
+        &EnemyBehaviour,
+        &mut PlanePos,
+        &mut Depth,
+        Option<&InPlane>,
+    )>,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut enemy, behaviour, mut pos, mut depth, in_plane) in &mut enemies {
+        enemy.age += dt;
+        let (next, z) = path_pos(&behaviour.path, enemy.spawn, enemy.age);
+        pos.set(next);
+        depth.0 = z;
+
+        let now_in_plane = z.abs() < IN_PLANE_DEPTH;
+        match (now_in_plane, in_plane.is_some()) {
+            (true, false) => {
+                commands.entity(entity).insert(InPlane);
+            }
+            (false, true) => {
+                commands.entity(entity).remove::<InPlane>();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Fires due shots for enemies that are in the plane.
+///
+/// The first shot happens at `start_delay`, then one every `interval`. The
+/// shot index is the number of shots already fired, which makes
+/// [`Pattern::Spiral`] rotate between shots.
+fn enemy_fire(
+    assets: Res<BulletAssets>,
+    mut commands: Commands,
+    mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos), With<InPlane>>,
+    players: Query<&PlanePos, With<Player>>,
+) {
+    let player = players.iter().next().map(|pos| pos.curr);
+
+    for (mut enemy, behaviour, pos) in &mut enemies {
+        let Some(fire) = &behaviour.fire else {
+            continue;
+        };
+
+        let due = fire.start_delay + enemy.shots as f32 * fire.interval;
+        if enemy.age + 1e-4 < due {
+            continue;
+        }
+
+        // Aim at the player; without one, fire straight ahead.
+        let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);
+        for shot in patterns::emit(&fire.pattern, pos.curr, target, enemy.shots) {
+            spawn_bullet(&mut commands, &shot, &assets);
+        }
+        enemy.shots += 1;
+    }
+}
+
+/// Removes enemies that have flown well past the left edge.
+fn despawn_offscreen_enemies(
+    mut commands: Commands,
+    enemies: Query<(Entity, &PlanePos), With<Enemy>>,
+) {
+    for (entity, pos) in &enemies {
+        if pos.curr.x < -PLAY_HALF_W - 3.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+/// Wires up enemy spawning data, placeholder visuals and the fixed-step
+/// movement and firing systems.
+pub struct EnemyPlugin;
+
+impl Plugin for EnemyPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<EnemyAssets>()
+            .add_systems(Startup, setup_enemy_assets)
+            .add_systems(Update, attach_enemy_visuals)
+            .add_systems(
+                FixedUpdate,
+                (
+                    advance_enemies.in_set(GameSet::Movement),
+                    enemy_fire.in_set(GameSet::Spawn),
+                    despawn_offscreen_enemies.in_set(GameSet::Cleanup),
+                ),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::Bullet;
+    use crate::state::AppState;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::state::app::StatesPlugin;
+    use std::time::Duration;
+
+    const STEP: f32 = 1.0 / 120.0;
+
+    fn test_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.update();
+        app
+    }
+
+    /// Advances the fixed clock by one tick and runs the gameplay schedule.
+    fn tick(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs_f32(STEP));
+        app.world_mut().run_schedule(FixedUpdate);
+    }
+
+    fn spawn_test_enemy(app: &mut App, def: EnemyDef, at: Vec2) -> Entity {
+        app.world_mut()
+            .run_system_once(move |mut commands: Commands| spawn_enemy(&mut commands, "test", &def, at))
+            .expect("spawning an enemy should succeed")
+    }
+
+    fn simple_def(path: PathDef, fire: Option<FireDef>) -> EnemyDef {
+        EnemyDef {
+            hp: 1,
+            radius: 0.5,
+            score: 100,
+            path,
+            fire,
+            drop: None,
+            model: "enemy_drone".to_string(),
+            captive: None,
+        }
+    }
+
+    #[test]
+    fn from_depth_arrives_in_plane() {
+        let path = PathDef::FromDepth {
+            start_z: -40.0,
+            arrive_secs: 2.0,
+            then: Box::new(PathDef::Straight {
+                vel: Vec2::new(-3.0, 0.0),
+            }),
+        };
+
+        assert_eq!(path_pos(&path, Vec2::ZERO, 0.0).1, -40.0);
+        assert_eq!(path_pos(&path, Vec2::ZERO, 2.0).1, 0.0);
+        assert_eq!(path_pos(&path, Vec2::ZERO, 3.0).0, Vec2::new(-3.0, 0.0));
+    }
+
+    #[test]
+    fn in_plane_marker_follows_depth() {
+        let mut app = test_app();
+        let path = PathDef::FromDepth {
+            start_z: -40.0,
+            arrive_secs: 2.0,
+            then: Box::new(PathDef::Straight {
+                vel: Vec2::new(-3.0, 0.0),
+            }),
+        };
+        let enemy = spawn_test_enemy(&mut app, simple_def(path, None), Vec2::ZERO);
+
+        assert!(
+            !app.world().entity(enemy).contains::<InPlane>(),
+            "an enemy descending from depth starts out of the plane"
+        );
+
+        // Slightly more than `arrive_secs` worth of ticks.
+        for _ in 0..246 {
+            tick(&mut app);
+        }
+
+        let entity = app.world().entity(enemy);
+        assert!(
+            entity.contains::<InPlane>(),
+            "the enemy is in the plane after arriving"
+        );
+        assert!(entity.get::<Depth>().unwrap().0.abs() < IN_PLANE_DEPTH);
+    }
+
+    #[test]
+    fn out_of_plane_enemy_does_not_fire() {
+        let mut app = test_app();
+        let fire = FireDef {
+            pattern: Pattern::Aimed {
+                count: 1,
+                spread_deg: 0.0,
+                speed: 5.0,
+            },
+            interval: 0.1,
+            start_delay: 0.0,
+        };
+        // Far above the plane for the whole test.
+        let path = PathDef::FromDepth {
+            start_z: -10.0,
+            arrive_secs: 1000.0,
+            then: Box::new(PathDef::Straight { vel: Vec2::ZERO }),
+        };
+        let enemy = spawn_test_enemy(&mut app, simple_def(path, Some(fire)), Vec2::new(5.0, 0.0));
+
+        for _ in 0..60 {
+            tick(&mut app);
+        }
+
+        let mut bullets = app.world_mut().query_filtered::<Entity, With<Bullet>>();
+        assert_eq!(
+            bullets.iter(app.world()).count(),
+            0,
+            "an enemy outside the plane must not fire"
+        );
+        assert!(!app.world().entity(enemy).contains::<InPlane>());
+    }
+}

@@ -2,7 +2,9 @@
 
 pub mod combat;
 pub mod core;
+pub mod enemies;
 pub mod input;
+pub mod mechanics;
 pub mod player;
 pub mod state;
 
@@ -43,6 +45,7 @@ impl Plugin for GamePlugin {
             input::PlayerInputPlugin,
             player::PlayerPlugin,
             combat::CombatPlugin,
+            enemies::EnemyPlugin,
         ));
 
         app.init_state::<AppState>()
