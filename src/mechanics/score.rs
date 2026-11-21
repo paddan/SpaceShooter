@@ -71,11 +71,10 @@ pub fn load_high_score(path: &Path) -> u64 {
 
 /// Writes the high score, creating the containing directory if needed.
 pub fn save_high_score(path: &Path, value: u64) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
-    }
 
     let text = ron::to_string(&value)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;

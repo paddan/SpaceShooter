@@ -411,14 +411,13 @@ fn update_lighting_targets(
     mut lighting: ResMut<SceneLighting>,
     mut changes: MessageReader<SectionChanged>,
 ) {
-    if !lighting.initialised {
-        if let Some(section) = current
+    if !lighting.initialised
+        && let Some(section) = current
             .as_ref()
             .and_then(|current| level.sections.get(current.0))
         {
             lighting.snap(LightingState::from_section(section));
         }
-    }
 
     for change in changes.read() {
         if let Some(section) = level.sections.get(change.0) {

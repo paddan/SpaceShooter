@@ -25,7 +25,9 @@ use bevy::world_serialization::{WorldAsset, WorldInstanceReady};
 
 use crate::core::PLAY_HALF_H;
 use crate::level::terrain::TerrainProfile;
-use crate::level::timeline::LevelClock;
+use bevy::time::Fixed;
+
+use crate::level::timeline::{LevelClock, render_distance};
 
 use super::materials::GameplayMaterials;
 use super::terrain_mesh::{ceiling_spans, terrain_height};
@@ -452,9 +454,10 @@ fn spawn_scenery(
 /// [`SCENERY_RECYCLE`] at the left edge.
 fn follow_scenery(
     clock: Option<Res<LevelClock>>,
+    fixed: Res<Time<Fixed>>,
     mut props: Query<(&mut SceneryProp, &mut Transform)>,
 ) {
-    let distance = clock.map_or(0.0, |clock| clock.distance);
+    let distance = render_distance(clock.as_deref(), &fixed);
 
     for (mut prop, mut transform) in &mut props {
         let level_x = recycle_level_x(prop.level_x, distance);
@@ -509,9 +512,10 @@ fn spawn_ceiling_rocks(
 /// Scrolls the ravine ceiling rocks with the level.
 fn follow_ceiling_rocks(
     clock: Option<Res<LevelClock>>,
+    fixed: Res<Time<Fixed>>,
     mut rocks: Query<(&CeilingRock, &mut Transform)>,
 ) {
-    let distance = clock.map_or(0.0, |clock| clock.distance);
+    let distance = render_distance(clock.as_deref(), &fixed);
 
     for (rock, mut transform) in &mut rocks {
         let x = rock.level_x - distance;

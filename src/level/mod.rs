@@ -30,11 +30,41 @@ use timeline::{
 /// The level loaded at startup and reloaded with F5 in debug builds.
 pub const LEVEL_PATH: &str = "assets/levels/desert.ron";
 
+/// Directory that relative asset paths are resolved against.
+///
+/// Mirrors Bevy's own asset root so the level file is found exactly where the
+/// models are: `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (set by `cargo
+/// run`), then the executable's directory (and `../Resources` inside a macOS
+/// `.app` bundle). The working directory is never used, so the game also
+/// starts from Finder.
+pub fn asset_base_dir() -> std::path::PathBuf {
+    use std::path::PathBuf;
+
+    if let Some(dir) = std::env::var_os("BEVY_ASSET_ROOT").or_else(|| std::env::var_os("CARGO_MANIFEST_DIR")) {
+        return PathBuf::from(dir);
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .unwrap_or_default();
+    let bundle_resources = exe_dir.join("../Resources");
+    if bundle_resources.join("assets").is_dir() {
+        bundle_resources
+    } else {
+        exe_dir
+    }
+}
+
+/// Absolute path of [`LEVEL_PATH`].
+pub fn level_file() -> std::path::PathBuf {
+    asset_base_dir().join(LEVEL_PATH)
+}
+
 /// Loads the level when the app enters [`AppState::Loading`], then goes to the
 /// menu even if loading failed (so the app stays usable and the error is
 /// visible in the log).
 fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
-    match load_level(LEVEL_PATH) {
+    match load_level(level_file()) {
         Ok(data) => {
             info!(
                 "Loaded level '{}' ({} sections, {} events)",
@@ -143,7 +173,7 @@ fn reload_level_on_f5(world: &mut World) {
         .map(|current| current.0)
         .unwrap_or(0);
 
-    match load_level(LEVEL_PATH) {
+    match load_level(level_file()) {
         Ok(data) => {
             let index = current.min(data.sections.len().saturating_sub(1));
             info!(
@@ -198,6 +228,11 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
+    #[test]
+    fn level_file_found_outside_working_directory() {
+        assert!(level_file().exists(), "{:?} should exist", level_file());
+    }
+
     const DESERT: &str = include_str!("../../assets/levels/desert.ron");
 
     #[test]
@@ -222,6 +257,7 @@ mod tests {
                 t: event_t,
                 prev_t: event_t - 0.1,
                 distance: 0.0,
+                prev_distance: 0.0,
             })
             .init_resource::<PendingSpawns>()
             .init_resource::<SwarmRegistry>()

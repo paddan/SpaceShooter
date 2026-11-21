@@ -31,10 +31,12 @@ pub enum Faction {
 /// enemy fires. A bullet's [`Bullet`] component stays kind-agnostic, so only
 /// the spawner has to know the kind; [`BulletVisual`] carries it for rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum BulletKind {
     /// The player's own shot. Its stats live in [`weapons`].
     Player,
     /// Standard magenta enemy orb.
+    #[default]
     Orb,
     /// Small, fast cyan dart, oriented along its velocity.
     Dart,
@@ -101,11 +103,6 @@ impl BulletKind {
     }
 }
 
-impl Default for BulletKind {
-    fn default() -> Self {
-        BulletKind::Orb
-    }
-}
 
 /// The visual kind a spawned bullet uses.
 ///
@@ -172,11 +169,11 @@ pub struct BulletAssets {
     pub dart_material: Handle<StandardMaterial>,
     /// Elongated cuboid for missiles.
     pub missile_mesh: Handle<Mesh>,
-    /// Emissive violet missiles.
+    /// Emissive magenta missiles (`#FF2BD6`), told apart from orbs by shape.
     pub missile_material: Handle<StandardMaterial>,
     /// Unit sphere for shells.
     pub shell_mesh: Handle<Mesh>,
-    /// Emissive icy-blue shells.
+    /// Emissive cyan shells (`#29E6FF`), told apart from darts by size and shape.
     pub shell_material: Handle<StandardMaterial>,
 }
 
@@ -347,16 +344,17 @@ fn setup_bullet_assets(
     });
 
     let missile_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.72, 0.42, 1.0),
-        emissive: LinearRgba::rgb(3.2, 0.9, 8.0),
+        // Spec palette: enemy fire is only magenta or cyan.
+        base_color: Color::srgb(1.0, 0.17, 0.84),
+        emissive: LinearRgba::rgb(8.0, 0.6, 5.0),
         unlit: true,
         fog_enabled: false,
         ..default()
     });
 
     let shell_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.55, 0.85, 1.0),
-        emissive: LinearRgba::rgb(1.2, 5.0, 8.5),
+        base_color: Color::srgb(0.16, 0.9, 1.0),
+        emissive: LinearRgba::rgb(0.6, 5.5, 8.0),
         unlit: true,
         fog_enabled: false,
         ..default()

@@ -14,11 +14,18 @@ use bevy::prelude::*;
 use super::data::{CeilingSpan, TerrainDef};
 use super::timeline::LevelClock;
 use crate::combat::PlayerHit;
-use crate::core::{Collider, GameSet, PLAY_HALF_H, PlanePos};
+use crate::core::{GameSet, PLAY_HALF_H, PlanePos};
 use crate::player::Player;
 
 /// How far inside the playfield a safe spawn or a clamped height stays.
 pub const SPAWN_MARGIN: f32 = 0.5;
+
+/// Radius the ship uses against terrain.
+///
+/// Larger than the 0.15 bullet hitbox: the ship model is about two units long,
+/// and a crash should happen when the hull visibly touches rock or sand, not
+/// once the wings are already buried in it.
+pub const TERRAIN_CRASH_RADIUS: f32 = 0.5;
 
 /// Minimum knot distance, so duplicate samples cannot divide by zero.
 const MIN_KNOT: f32 = 1e-4;
@@ -144,12 +151,12 @@ fn knot_gap(a: Vec2, b: Vec2) -> f32 {
 fn terrain_crash(
     terrain: Res<TerrainProfile>,
     clock: Res<LevelClock>,
-    players: Query<(&PlanePos, &Collider), With<Player>>,
+    players: Query<&PlanePos, With<Player>>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    for (pos, collider) in &players {
+    for pos in &players {
         let level_x = clock.distance + pos.curr.x;
-        if terrain.collides(level_x, pos.curr.y, collider.radius) {
+        if terrain.collides(level_x, pos.curr.y, TERRAIN_CRASH_RADIUS) {
             hit.write(PlayerHit { pos: pos.curr });
         }
     }
@@ -292,6 +299,14 @@ mod tests {
                 x += 0.5;
             }
         }
+    }
+
+    #[test]
+    fn crash_radius_matches_the_hull() {
+        let profile = TerrainProfile::from_def(&def(&[(0., -5.), (100., -5.)], &[]));
+        // The hull touches the sand before the 0.15 bullet hitbox would.
+        assert!(profile.collides(50.0, -5.0 + 0.4, TERRAIN_CRASH_RADIUS));
+        assert!(!profile.collides(50.0, -5.0 + 0.6, TERRAIN_CRASH_RADIUS));
     }
 
     #[test]

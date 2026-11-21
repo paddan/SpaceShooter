@@ -8,6 +8,7 @@ use leafwing_input_manager::prelude::ActionState;
 
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::input::{Action, default_input_map};
+use crate::mechanics::lives::RespawnState;
 use crate::render::materials::{GameplayMaterials, HITBOX_DOT_RADIUS};
 use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
 use crate::state::AppState;
@@ -99,25 +100,78 @@ fn move_player(
     }
 }
 
-/// Mouse control: while no keyboard/gamepad direction is held and the mouse
-/// has moved recently, the ship follows the cursor position in the playfield.
+/// How far (in logical pixels) the mouse must travel before mouse control
+/// takes over, so a bumped desk does not move the ship.
+pub const MOUSE_ACTIVATION_PX: f32 = 40.0;
+/// How long mouse control stays active after the last mouse movement.
+pub const MOUSE_ACTIVE_SECS: f32 = 2.0;
+
+/// Moves the ship one fixed step towards a mouse `target`.
+///
+/// The ship never moves faster than the keyboard speed (or the focus speed
+/// while focus is held), so the mouse cannot teleport through bullets.
+pub fn mouse_step(pos: Vec2, target: Vec2, focus: bool, dt: f32, cfg: &PlayerConfig) -> Vec2 {
+    let speed = if focus { cfg.focus_speed } else { cfg.speed };
+    let max_step = speed * dt;
+    if max_step <= 0.0 {
+        return pos;
+    }
+    let input = ((target - pos) / max_step).clamp_length_max(1.0);
+    step_player(pos, input, focus, dt, cfg)
+}
+
+/// Mouse activation state for [`mouse_controls_player`].
+#[derive(Default)]
+struct MouseControl {
+    /// Seconds of mouse control left.
+    active: f32,
+    /// Mouse travel accumulated while inactive, in logical pixels.
+    travel: f32,
+}
+
+/// Mouse control: once the mouse has clearly moved and no keyboard/gamepad
+/// direction is held, the ship steers towards the cursor at its normal speed.
 /// This is an addition to the keyboard and gamepad schemes, requested in
 /// playtesting; it stays inactive for keyboard-only and gamepad players.
 fn mouse_controls_player(
     time: Res<Time<Fixed>>,
     mut motion: MessageReader<MouseMotion>,
-    mut active: Local<f32>,
+    mut state: Local<MouseControl>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     cfg: Res<PlayerConfig>,
     mut players: Query<(&ActionState<Action>, &mut PlanePos), With<Player>>,
 ) {
-    if motion.read().count() > 0 {
-        *active = 2.0;
-    } else {
-        *active = (*active - time.delta_secs()).max(0.0);
+    let dt = time.delta_secs();
+    let moved: f32 = motion.read().map(|m| m.delta.length()).sum();
+
+    // A held keyboard/gamepad direction always hands control back.
+    let keyboard_held = players
+        .iter()
+        .any(|(actions, _)| actions.clamped_axis_pair(&Action::Move).length_squared() > 0.0);
+    if keyboard_held {
+        *state = MouseControl::default();
+        return;
     }
-    if *active <= 0.0 {
+
+    if moved > 0.0 {
+        if state.active > 0.0 {
+            state.active = MOUSE_ACTIVE_SECS;
+        } else {
+            state.travel += moved;
+            if state.travel >= MOUSE_ACTIVATION_PX {
+                state.active = MOUSE_ACTIVE_SECS;
+                state.travel = 0.0;
+            }
+        }
+    } else {
+        state.active = (state.active - dt).max(0.0);
+        if state.active <= 0.0 {
+            // Small bumps far apart never add up to an activation.
+            state.travel = (state.travel - MOUSE_ACTIVATION_PX * dt).max(0.0);
+        }
+    }
+    if state.active <= 0.0 {
         return;
     }
 
@@ -150,11 +204,11 @@ fn mouse_controls_player(
     let target = Vec2::new(world.x, world.y).clamp(-limit, limit);
 
     for (actions, mut pos) in &mut players {
-        // Keyboard movement wins while a direction is held.
-        if actions.clamped_axis_pair(&Action::Move).length_squared() > 0.0 {
-            continue;
-        }
-        pos.set(target);
+        let focus = actions.pressed(&Action::Focus);
+        let next = mouse_step(pos.curr, target, focus, dt, &cfg);
+        // `move_player` already stepped this tick with no input, so keep its
+        // `prev` (the position before this tick) for interpolation.
+        pos.curr = next;
     }
 }
 
@@ -168,8 +222,16 @@ fn update_focus(
 
 /// Spawns the player at the start position when gameplay begins, unless one
 /// already exists (pausing and resuming must not reset the ship).
-fn ensure_player(mut commands: Commands, existing: Query<(), With<Player>>) {
-    if !existing.is_empty() {
+///
+/// While the ship is down after a hit there is no player entity, but
+/// `mechanics::lives` is about to respawn it; spawning here too would leave
+/// two ships after a pause in that window.
+fn ensure_player(
+    mut commands: Commands,
+    existing: Query<(), With<Player>>,
+    respawn: Option<Res<RespawnState>>,
+) {
+    if !existing.is_empty() || respawn.is_some_and(|state| state.remaining.is_some()) {
         return;
     }
 
@@ -190,13 +252,6 @@ fn attach_player_visuals(
     mut meshes: Option<ResMut<Assets<Mesh>>>,
 ) {
     for entity in &players {
-        // `tick_respawn` still inserts its temporary capsule on the root.
-        // The model child replaces it, so drop any root mesh here.
-        commands
-            .entity(entity)
-            .remove::<Mesh3d>()
-            .remove::<MeshMaterial3d<StandardMaterial>>();
-
         let ship = if let Some(lib) = models.as_deref().filter(|lib| lib.has(PLAYER_MODEL)) {
             let ship = spawn_model(&mut commands, lib, PLAYER_MODEL);
             commands.entity(ship).insert(Transform::IDENTITY);
@@ -319,6 +374,24 @@ mod tests {
             step_player(Vec2::new(15.4, 0.0), Vec2::X, false, 1.0, &c).x,
             15.5
         );
+    }
+
+    #[test]
+    fn mouse_step_is_speed_limited() {
+        let c = PlayerConfig::default();
+        let dt = 1.0 / 120.0;
+        let next = mouse_step(Vec2::ZERO, Vec2::new(10.0, 0.0), false, dt, &c);
+        assert!((next.x - c.speed * dt).abs() < 1e-5, "{next:?}");
+        let focused = mouse_step(Vec2::ZERO, Vec2::new(10.0, 0.0), true, dt, &c);
+        assert!((focused.x - c.focus_speed * dt).abs() < 1e-5, "{focused:?}");
+    }
+
+    #[test]
+    fn mouse_step_lands_on_close_target() {
+        let c = PlayerConfig::default();
+        let target = Vec2::new(0.01, -0.02);
+        let next = mouse_step(Vec2::ZERO, target, false, 1.0 / 120.0, &c);
+        assert!((next - target).length() < 1e-5, "{next:?}");
     }
 
     #[test]

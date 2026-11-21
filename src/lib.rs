@@ -1,5 +1,9 @@
 //! SpaceShooter – a horizontal 2.5D shoot'em'up.
 
+// Bevy systems take their dependencies as parameters and queries, so long
+// argument lists and nested query types are the norm, not a smell.
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
 pub mod combat;
 pub mod core;
 pub mod enemies;
@@ -70,7 +74,12 @@ impl Plugin for GamePlugin {
                     .chain()
                     .run_if(in_state(AppState::Playing)),
             )
-            .add_systems(PostUpdate, interpolate_transforms)
+            // Before propagation, so `GlobalTransform` (and every child model)
+            // uses this frame's interpolated position instead of last frame's.
+            .add_systems(
+                PostUpdate,
+                interpolate_transforms.before(bevy::transform::TransformSystems::Propagate),
+            )
             .add_systems(OnEnter(AppState::Loading), state::loading_to_menu)
             .add_systems(OnEnter(AppState::Menu), state::spawn_temp_menu_ui)
             .add_systems(OnExit(AppState::Menu), state::despawn_temp_menu_ui)

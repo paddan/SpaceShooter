@@ -136,7 +136,7 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
   - `pub fn step_player(pos: Vec2, input: Vec2, focus: bool, dt: f32, cfg: &PlayerConfig) -> Vec2`: input med längd > 1 normaliseras, och positionen kläms inom spelytan minus marginalen.
   - `spawn_player(commands, pos: Vec2) -> Entity` (Player, PlanePos, Collider{0.15}, InPlane, ActionState).
   - `pub struct FocusActive(pub bool)` (Resource, används av HUD och render för att visa träffytan).
-  - **Mus (tillägg efter speltest):** när musen har rört sig inom de senaste 2 sekunderna och ingen tangentbords-/gamepadriktning hålls följer skeppet pekaren. Pekaren projiceras från kameran till z=0 och kläms till spelytan. Vänster musknapp är också `Action::Fire`. Musstyrningen är inaktiv för tangentbords- och gamepadspelare.
+  - **Mus (tillägg efter speltest):** när musen har rört sig tydligt (minst 40 px) och ingen tangentbords- eller gamepadriktning hålls, styr skeppet mot pekaren med vanlig fart (fokusfart med Fokus). Det teleporterar aldrig. Musstyrningen är aktiv i 2 s efter senaste rörelsen, och en hållen riktning på tangentbord eller gamepad tar alltid över. Pekaren projiceras från kameran till z=0 och kläms till spelytan. Vänster musknapp är också `Action::Fire`. Musstyrningen är inaktiv för tangentbords- och gamepadspelare.
 
 - [ ] **Steg 1: Skriv tester som ska misslyckas**
 

@@ -16,7 +16,7 @@ use crate::combat::{
     BulletAssets, BulletKind, CaptiveKind, DropKind, Health, Homing, Hostile, ScoreValue,
     spawn_bullet,
 };
-use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
+use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::{LevelClock, PendingSpawns};
 use crate::mechanics::powerups::PowerupKind;
@@ -115,6 +115,9 @@ pub struct Enemy {
     pub spawn: Vec2,
     /// How many shots have been fired, also the spiral shot index.
     pub shots: u32,
+    /// Age at which the next shot is due; `None` until the first shot, which
+    /// is due at the fire definition's `start_delay`.
+    pub next_fire: Option<f32>,
 }
 
 /// The behaviour copied from the [`EnemyDef`] onto the entity.
@@ -196,6 +199,7 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
             age: 0.0,
             spawn: at,
             shots: 0,
+            next_fire: None,
         },
         EnemyBehaviour {
             path: def.path.clone(),
@@ -322,11 +326,10 @@ fn advance_enemies(
         // Ground enemies ride the terrain height (level x is
         // `distance + screen_x`). Without a level clock and profile, e.g. in
         // gameplay unit tests, they keep the raw path position.
-        if let PathDef::Ground { .. } = behaviour.path {
-            if let (Some(terrain), Some(clock)) = (terrain.as_ref(), clock.as_ref()) {
+        if let PathDef::Ground { .. } = behaviour.path
+            && let (Some(terrain), Some(clock)) = (terrain.as_ref(), clock.as_ref()) {
                 next.y = terrain.ground_y(clock.distance + next.x) + collider.radius;
             }
-        }
 
         pos.set(next);
         depth.0 = z;
@@ -362,10 +365,14 @@ fn enemy_fire(
             continue;
         };
 
-        let due = fire.start_delay + enemy.shots as f32 * fire.interval;
+        let due = enemy.next_fire.unwrap_or(fire.start_delay);
         if enemy.age + 1e-4 < due {
             continue;
         }
+        // On time the cadence is kept exactly; a late shot (e.g. an enemy
+        // arriving from depth after its start delay) restarts the interval
+        // from now instead of firing the missed shots back to back.
+        enemy.next_fire = Some(due.max(enemy.age) + fire.interval);
 
         // Aim at the player; without one, fire straight ahead.
         let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);
@@ -385,13 +392,30 @@ fn enemy_fire(
     }
 }
 
-/// Removes enemies that have flown well past the left edge.
+/// How far past the left edge an enemy may fly before it is removed.
+pub const DESPAWN_MARGIN_LEFT: f32 = 3.0;
+/// Spawn lane to the right of the playfield; enemies beyond it are removed.
+pub const DESPAWN_MARGIN_RIGHT: f32 = 8.0;
+/// How far above or below the playfield an enemy may fly before it is removed.
+pub const DESPAWN_MARGIN_VERTICAL: f32 = 4.0;
+
+/// Whether an enemy at `p` has left the area it can still matter in.
+///
+/// Enemies normally leave on the left; the other edges catch paths that
+/// climb, dive or fly away, so they never linger forever off screen.
+pub fn enemy_out_of_bounds(p: Vec2) -> bool {
+    p.x < -PLAY_HALF_W - DESPAWN_MARGIN_LEFT
+        || p.x > PLAY_HALF_W + DESPAWN_MARGIN_RIGHT
+        || p.y.abs() > PLAY_HALF_H + DESPAWN_MARGIN_VERTICAL
+}
+
+/// Removes enemies that have left the playfield on any side.
 fn despawn_offscreen_enemies(
     mut commands: Commands,
     enemies: Query<(Entity, &PlanePos), With<Enemy>>,
 ) {
     for (entity, pos) in &enemies {
-        if pos.curr.x < -PLAY_HALF_W - 3.0 {
+        if enemy_out_of_bounds(pos.curr) {
             commands.entity(entity).despawn();
         }
     }
@@ -585,6 +609,48 @@ mod tests {
             (y - 0.5).abs() < 1e-4,
             "ground enemy should ride the terrain at y=0.5, got {y}"
         );
+    }
+
+    #[test]
+    fn enemies_leave_on_every_edge() {
+        // Spawn lanes used by the desert stay in bounds.
+        assert!(!enemy_out_of_bounds(Vec2::new(18.0, 4.0)));
+        assert!(!enemy_out_of_bounds(Vec2::new(14.0, -4.0)));
+        assert!(!enemy_out_of_bounds(Vec2::new(-18.0, 0.0)));
+        // Past any edge they are removed.
+        assert!(enemy_out_of_bounds(Vec2::new(-19.5, 0.0)));
+        assert!(enemy_out_of_bounds(Vec2::new(24.5, 0.0)));
+        assert!(enemy_out_of_bounds(Vec2::new(0.0, 13.5)));
+        assert!(enemy_out_of_bounds(Vec2::new(0.0, -13.5)));
+    }
+
+    #[test]
+    fn late_arrival_fires_one_volley() {
+        let mut app = test_app();
+        let fire = FireDef {
+            pattern: Pattern::Aimed {
+                count: 1,
+                spread_deg: 0.0,
+                speed: 5.0,
+            },
+            interval: 1.1,
+            start_delay: 1.0,
+            bullet: BulletKind::Orb,
+        };
+        // Like the desert ambusher: arrives after its start delay.
+        let path = PathDef::FromDepth {
+            start_z: -35.0,
+            arrive_secs: 2.2,
+            then: Box::new(PathDef::Straight { vel: Vec2::ZERO }),
+        };
+        spawn_test_enemy(&mut app, simple_def(path, Some(fire)), Vec2::new(5.0, 0.0));
+
+        // The ease-out puts it in the plane at about 1.95 s, after its 1.0 s
+        // start delay. Run until just before one interval later (~3.05 s).
+        for _ in 0..(120.0 * 2.9) as usize {
+            tick(&mut app);
+        }
+        assert_eq!(fired_shots(&mut app).len(), 1, "one volley on arrival, not two");
     }
 
     #[test]

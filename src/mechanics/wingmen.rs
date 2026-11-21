@@ -224,6 +224,17 @@ pub fn follow(curr: Vec2, target: Vec2, dt: f32) -> Vec2 {
     curr + (target - curr) * (1.0 - (-FOLLOW_RATE * dt).exp())
 }
 
+/// Where a wingman in `slot` wants to be at time `t`: its formation offset plus
+/// a slow living sway, out of phase between the two slots.
+///
+/// The sway is part of the target, not added to the position each tick, so it
+/// stays at [`SWAY_AMPLITUDE`] instead of accumulating.
+pub fn formation_target(player: Vec2, slot: u8, t: f32) -> Vec2 {
+    let offset = SLOT_OFFSETS[slot as usize % SLOT_OFFSETS.len()];
+    let sway = SWAY_AMPLITUDE * (2.0 * t + slot as f32 * PI).sin();
+    player + offset + Vec2::Y * sway
+}
+
 /// Moves wingmen towards their formation slot and keeps them clear of terrain.
 fn follow_wingmen(
     time: Res<Time<Fixed>>,
@@ -242,12 +253,8 @@ fn follow_wingmen(
     let max_y = PLAY_HALF_H - TERRAIN_MARGIN;
 
     for (wingman, mut pos) in &mut wingmen {
-        let offset = SLOT_OFFSETS[wingman.slot as usize % SLOT_OFFSETS.len()];
-        let target = player_pos + offset;
+        let target = formation_target(player_pos, wingman.slot, t);
         let mut next = follow(pos.curr, target, dt);
-
-        // A slow living sway, out of phase between the two slots.
-        next.y += SWAY_AMPLITUDE * (2.0 * t + wingman.slot as f32 * PI).sin();
 
         let level_x = clock
             .as_ref()
@@ -453,7 +460,10 @@ impl Plugin for WingmanPlugin {
                     // collision resolves the bullets this tick.
                     (follow_wingmen, wingmen_parry_pulse).in_set(GameSet::Movement),
                     wingman_fire.in_set(GameSet::Spawn),
-                    enemy_bullets_hit_wingmen.in_set(GameSet::Collision),
+                    // After the player check, so one bullet never hits both.
+                    enemy_bullets_hit_wingmen
+                        .after(crate::combat::collision::enemy_bullets_hit_player)
+                        .in_set(GameSet::Collision),
                     rescue_wingmen.in_set(GameSet::Resolve),
                 ),
             );
@@ -620,6 +630,25 @@ mod tests {
             assert!(p.x <= 1.0, "follow overshot: {p:?}");
         }
         assert!((p.x - 1.0).abs() < 1e-3, "follow did not converge: {p:?}");
+    }
+
+    #[test]
+    fn sway_stays_within_amplitude() {
+        let dt = 1.0 / 120.0;
+        let player = Vec2::ZERO;
+        let mut p = player + SLOT_OFFSETS[0];
+        let mut max_dev: f32 = 0.0;
+        for i in 0..(120 * 20) {
+            let t = i as f32 * dt;
+            p = follow(p, formation_target(player, 0, t), dt);
+            if t > 5.0 {
+                max_dev = max_dev.max((p - (player + SLOT_OFFSETS[0])).length());
+            }
+        }
+        assert!(
+            max_dev <= SWAY_AMPLITUDE + 1e-3,
+            "sway drifted {max_dev} from the slot"
+        );
     }
 
     #[test]

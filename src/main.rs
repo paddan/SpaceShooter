@@ -5,7 +5,8 @@ use space_shooter::GamePlugin;
 use space_shooter::level::LevelPlugin;
 
 fn main() {
-    App::new()
+    let mut app = App::new();
+    app
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "SpaceShooter".to_string(),
@@ -18,10 +19,14 @@ fn main() {
         // Level loading and timeline live outside `GamePlugin` so gameplay
         // unit tests do not read level files or spawn level content.
         .add_plugins(LevelPlugin)
-        // TEMPORARY: env-var-gated automated screenshots for visual checks.
-        .add_plugins(space_shooter::render::capture::CapturePlugin)
-        .add_systems(Update, toggle_fullscreen)
-        .run();
+        .add_systems(Update, toggle_fullscreen);
+
+    // Development helper: env-var-gated automated screenshots for visual
+    // checks (`SPACESHOOTER_CAPTURE=1`). Never part of a release build.
+    #[cfg(debug_assertions)]
+    app.add_plugins(space_shooter::render::capture::CapturePlugin);
+
+    app.run();
 }
 
 /// Cmd+F toggles between windowed and borderless fullscreen.

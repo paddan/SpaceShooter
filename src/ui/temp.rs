@@ -183,12 +183,11 @@ fn tick_toast(
         ""
     };
 
-    if let Ok(mut text) = text.single_mut() {
-        if text.0.as_str() != shown {
+    if let Ok(mut text) = text.single_mut()
+        && text.0.as_str() != shown {
             text.0.clear();
             text.0.push_str(shown);
         }
-    }
 }
 
 fn spawn_pause_overlay(mut commands: Commands) {

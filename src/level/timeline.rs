@@ -24,6 +24,23 @@ pub struct LevelClock {
     /// Kept explicitly (instead of deriving it from `t - dt`) so a restart can
     /// jump backwards without the next tick replaying old events.
     pub prev_t: f32,
+    /// Scroll distance at the previous tick, for render interpolation.
+    pub prev_distance: f32,
+}
+
+impl LevelClock {
+    /// Scroll distance interpolated between the last two fixed ticks.
+    ///
+    /// Scenery and terrain use this so they move in step with the
+    /// interpolated gameplay entities instead of in 120 Hz jumps.
+    pub fn render_distance(&self, overstep_fraction: f32) -> f32 {
+        self.prev_distance + (self.distance - self.prev_distance) * overstep_fraction
+    }
+}
+
+/// [`LevelClock::render_distance`] for render systems, or 0 without a level.
+pub fn render_distance(clock: Option<&LevelClock>, fixed: &Time<bevy::time::Fixed>) -> f32 {
+    clock.map_or(0.0, |clock| clock.render_distance(fixed.overstep_fraction()))
 }
 
 /// Index of the section the clock is currently in.
@@ -124,6 +141,7 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
         clock.t = start;
         clock.prev_t = start;
         clock.distance = start * scroll_speed;
+        clock.prev_distance = clock.distance;
     }
 
     if let Some(mut current) = world.get_resource_mut::<CurrentSection>() {
@@ -144,6 +162,7 @@ pub fn advance_clock(
     let dt = time.delta_secs();
     clock.prev_t = clock.t;
     clock.t += dt;
+    clock.prev_distance = clock.distance;
     clock.distance += level.scroll_speed * dt;
 }
 
@@ -193,6 +212,19 @@ mod tests {
     }
 
     #[test]
+    fn render_distance_interpolates_between_ticks() {
+        let clock = LevelClock {
+            t: 1.0,
+            prev_t: 0.99,
+            distance: 4.0,
+            prev_distance: 3.96,
+        };
+        assert!((clock.render_distance(0.0) - 3.96).abs() < 1e-5);
+        assert!((clock.render_distance(0.5) - 3.98).abs() < 1e-5);
+        assert!((clock.render_distance(1.0) - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn due_events_at_zero_fire_on_first_tick() {
         let events = vec![boss_event(0.0)];
         assert_eq!(due_events(&events, 0.0, 0.0).count(), 1);
@@ -228,6 +260,7 @@ mod tests {
                 age: 0.0,
                 spawn: Vec2::ZERO,
                 shots: 0,
+                next_fire: None,
             });
         }
         for _ in 0..10 {

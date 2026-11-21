@@ -12,11 +12,11 @@ use bevy::time::Fixed;
 use crate::combat::weapons::WeaponLevel;
 use crate::combat::{Bullet, Faction, Invulnerable, PlayerHit};
 use crate::core::{GameSet, PLAY_HALF_H, PlanePos};
-use crate::level::terrain::{SPAWN_MARGIN, TerrainProfile};
+use crate::level::terrain::{SPAWN_MARGIN, TERRAIN_CRASH_RADIUS, TerrainProfile};
 use crate::level::timeline::{CurrentSection, LevelClock, restart_from_section};
 use crate::mechanics::graze::GrazeMeter;
 use crate::mechanics::score::Score;
-use crate::player::{Player, PlayerConfig, spawn_player};
+use crate::player::{Player, spawn_player};
 use crate::state::AppState;
 
 /// Invulnerability granted when the player respawns, in seconds.
@@ -112,13 +112,10 @@ fn handle_player_hits(
 /// Counts the respawn delay down and brings the player back at a safe spot.
 fn tick_respawn(
     time: Res<Time<Fixed>>,
-    cfg: Res<PlayerConfig>,
     clock: Option<Res<LevelClock>>,
     terrain: Option<Res<TerrainProfile>>,
     mut respawn: ResMut<RespawnState>,
     mut commands: Commands,
-    meshes: Option<ResMut<Assets<Mesh>>>,
-    materials: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
     let Some(remaining) = respawn.remaining.as_mut() else {
         return;
@@ -131,26 +128,13 @@ fn tick_respawn(
     respawn.remaining = None;
 
     let level_x = clock.as_ref().map_or(-10.0, |clock| clock.distance - 10.0);
-    let y = respawn_y(terrain.as_deref(), level_x, cfg.hitbox_radius);
+    let y = respawn_y(terrain.as_deref(), level_x, TERRAIN_CRASH_RADIUS);
     let entity = spawn_player(&mut commands, Vec2::new(-10.0, y));
     commands
         .entity(entity)
         .insert(Invulnerable { secs: RESPAWN_INVULN_SECS });
 
-    // TEMPORARY (Task 12 replaces this with the real ship model): keep the
-    // respawned ship visible during the manual check. Headless tests have no
-    // asset resources, so this is skipped there.
-    if let (Some(mut meshes), Some(mut materials)) = (meshes, materials) {
-        commands.entity(entity).insert((
-            Mesh3d(meshes.add(Capsule3d::new(0.35, 0.8))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::srgb(0.95, 0.75, 0.35),
-                metallic: 0.4,
-                perceptual_roughness: 0.35,
-                ..default()
-            })),
-        ));
-    }
+    // `player::attach_player_visuals` gives the new ship its model.
 }
 
 /// A non-colliding y at level `x`, preferring the middle of the free gap.
@@ -291,13 +275,8 @@ mod tests {
         *app.world().resource::<State<AppState>>().get()
     }
 
-    #[test]
-    fn respawn_delay_is_short() {
-        assert!(
-            RESPAWN_DELAY_SECS <= 0.5,
-            "the ship must not stay hidden for long: {RESPAWN_DELAY_SECS}s"
-        );
-    }
+    // The ship must not stay hidden for long; checked at compile time.
+    const _: () = assert!(RESPAWN_DELAY_SECS <= 0.5);
 
     #[test]
     fn hit_costs_life_and_weapon_level() {
@@ -338,6 +317,7 @@ mod tests {
             t: 10.0,
             distance: 40.0,
             prev_t: 10.0,
+            prev_distance: 40.0,
         });
 
         for i in 0..5 {
@@ -372,9 +352,8 @@ mod tests {
         assert!(invulnerable.secs > 0.0, "respawn grants invulnerability");
 
         let level_x = app.world().resource::<LevelClock>().distance - 10.0;
-        let cfg = *app.world().resource::<PlayerConfig>();
         assert!(
-            !terrain.collides(level_x, pos.curr.y, cfg.hitbox_radius),
+            !terrain.collides(level_x, pos.curr.y, TERRAIN_CRASH_RADIUS),
             "respawn at {pos:?} collides"
         );
     }
@@ -400,6 +379,7 @@ mod tests {
             t: 200.0,
             distance: 800.0,
             prev_t: 200.0,
+            prev_distance: 800.0,
         });
         app.insert_resource(CurrentSection(3));
 
@@ -422,5 +402,37 @@ mod tests {
         assert_eq!(app.world().resource::<Lives>().0, STARTING_LIVES);
         assert_eq!(app.world().resource::<Score>().points, 0);
         assert!((app.world().resource::<LevelClock>().t - 175.0).abs() < 1e-4);
+    }
+
+    fn player_count(app: &mut App) -> usize {
+        app.world_mut()
+            .query_filtered::<(), With<Player>>()
+            .iter(app.world())
+            .count()
+    }
+
+    #[test]
+    fn pause_during_respawn_keeps_one_player() {
+        let mut app = test_app();
+        assert_eq!(player_count(&mut app), 1);
+
+        hit(&mut app, Vec2::ZERO);
+        tick(&mut app);
+        app.update();
+        assert_eq!(player_count(&mut app), 0, "the ship is down");
+
+        // Pause and resume inside the respawn window (e.g. focus lost).
+        for state in [AppState::Paused, AppState::Playing] {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(state);
+            app.update();
+        }
+
+        for _ in 0..120 {
+            tick(&mut app);
+        }
+        app.update();
+        assert_eq!(player_count(&mut app), 1, "exactly one ship after respawn");
     }
 }

@@ -22,7 +22,9 @@ use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
 
 use crate::level::terrain::TerrainProfile;
-use crate::level::timeline::LevelClock;
+use bevy::time::Fixed;
+
+use crate::level::timeline::{LevelClock, render_distance};
 
 /// Width of one terrain chunk in world units.
 pub const CHUNK_WIDTH: f32 = 32.0;
@@ -330,9 +332,10 @@ pub fn spawn_terrain_chunks(
 /// Scrolls the terrain chunks with the level.
 pub fn follow_terrain_chunks(
     clock: Option<Res<LevelClock>>,
+    fixed: Res<Time<Fixed>>,
     mut chunks: Query<(&TerrainChunk, &mut Transform)>,
 ) {
-    let distance = clock.map_or(0.0, |clock| clock.distance);
+    let distance = render_distance(clock.as_deref(), &fixed);
 
     for (chunk, mut transform) in &mut chunks {
         let x = chunk.start_x - distance;
