@@ -5,6 +5,7 @@
 //! systems that no-op when the window, asset server or render assets are
 //! missing, which is the case in the `MinimalPlugins` test apps.
 
+pub mod capture;
 pub mod materials;
 pub mod models;
 pub mod scene;

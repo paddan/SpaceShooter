@@ -1,12 +1,15 @@
 //! Procedural sand and cliff meshes built from the level's [`TerrainProfile`].
 //!
-//! The terrain is a height field per 32-unit chunk. The rows at `z = 0` and
-//! `z = -1` sit exactly on `ground_y(x)`, so what the mesh shows at the
-//! gameplay plane is exactly what the player collides with. Behind the plane
-//! the surface gains fBm dune detail whose amplitude grows with depth.
+//! The terrain is a height field per 32-unit chunk. The foreground rows at
+//! `z = +20..+1` and the plane rows at `z = 0` and `z = -1` sit exactly on
+//! `ground_y(x)`, so the mesh fills the frame below the playfield and what it
+//! shows at the gameplay plane is exactly what the player collides with.
+//! Behind the plane the surface gains fBm dune detail whose amplitude grows
+//! with depth.
 //!
-//! The ravine ceiling is a hanging cliff strip built from `ceiling_y(x)` over
-//! `z` in `[-1, -20]`, one piece per ceiling span.
+//! The ravine roof itself is built from sculpted `cliff_ceiling` glb tiles in
+//! `render::models`; this module only exposes [`ceiling_spans`] for their
+//! placement.
 //!
 //! Chunks are spawned once per profile change and then moved by
 //! `-LevelClock.distance`; 1200 units of level need only 38 chunks, so no
@@ -18,7 +21,6 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
 
-use crate::core::PLAY_HALF_H;
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
 
@@ -28,22 +30,21 @@ pub const CHUNK_WIDTH: f32 = 32.0;
 pub const TERRAIN_LENGTH: f32 = 1200.0;
 /// How deep the sand mesh reaches behind the gameplay plane.
 pub const TERRAIN_DEPTH: f32 = 80.0;
-/// How deep the hanging ceiling strip reaches.
-pub const CEILING_DEPTH: f32 = 20.0;
 
 const X_STEP: f32 = 1.0;
-const CEILING_X_STEP: f32 = 2.0;
 const TERRAIN_SEED: u32 = 7;
 const DUNE_AMPLITUDE: f32 = 2.6;
 const DUNE_FREQUENCY: f64 = 0.045;
 const UV_SCALE: f32 = 8.0;
 
-/// Rows of the sand grid, from the gameplay plane back into the distance.
-const Z_ROWS: [f32; 12] = [
-    0.0, -1.0, -2.0, -4.0, -8.0, -12.0, -18.0, -26.0, -36.0, -48.0, -64.0, -80.0,
+/// Rows of the sand grid, from in front of the gameplay plane back into the
+/// distance. The foreground rows (positive `z`) are flat at `ground_y`, which
+/// fills the frame below the near edge of the playfield instead of showing the
+/// atmosphere's ground band.
+const Z_ROWS: [f32; 17] = [
+    20.0, 10.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -8.0, -12.0, -18.0, -26.0, -36.0, -48.0,
+    -64.0, -80.0,
 ];
-/// Rows of the ceiling grid. Both `0` and `-1` sit on the profile height.
-const CEILING_Z_ROWS: [f32; 7] = [0.0, -1.0, -2.0, -4.0, -8.0, -13.0, -20.0];
 
 /// Shared sand and cliff materials.
 ///
@@ -61,6 +62,16 @@ pub struct TerrainChunk {
     pub start_x: f32,
 }
 
+/// Terrain surface height at `(level_x, z)`, including the dune displacement.
+///
+/// Scenery props use this so they rest on the dunes at their own depth instead
+/// of on the flat gameplay-plane height, which would leave them floating where
+/// the sand dips.
+pub fn terrain_height(profile: &TerrainProfile, level_x: f32, z: f32) -> f32 {
+    let noise = Fbm::<Perlin>::new(TERRAIN_SEED);
+    profile.ground_y(level_x) + dune_offset(&noise, level_x, z)
+}
+
 /// Vertices of one sand chunk, in chunk-local x.
 ///
 /// Local x runs from 0 to [`CHUNK_WIDTH`]; level x is `start_x + local x`.
@@ -76,25 +87,6 @@ pub fn terrain_vertices(profile: &TerrainProfile, start_x: f32) -> Vec<[f32; 3]>
             let level_x = start_x + local_x;
             let y = profile.ground_y(level_x) + dune_offset(&noise, level_x, z);
             vertices.push([local_x, y, z]);
-        }
-    }
-
-    vertices
-}
-
-/// Vertices of one hanging ceiling piece over `[start_x, end_x]`.
-fn ceiling_vertices(profile: &TerrainProfile, start_x: f32, end_x: f32) -> Vec<[f32; 3]> {
-    let noise = Fbm::<Perlin>::new(TERRAIN_SEED + 1);
-    let cols = ceiling_column_count(start_x, end_x);
-    let mut vertices = Vec::with_capacity(cols * CEILING_Z_ROWS.len());
-
-    for &z in &CEILING_Z_ROWS {
-        for col in 0..cols {
-            let local_x = col as f32 * CEILING_X_STEP;
-            let level_x = start_x + local_x;
-            let ceiling = profile.ceiling_y(level_x).unwrap_or(PLAY_HALF_H + 4.0);
-            let hang = ceiling_offset(&noise, level_x, z);
-            vertices.push([local_x, ceiling + hang, z]);
         }
     }
 
@@ -129,10 +121,6 @@ fn column_count(width: f32, step: f32) -> usize {
     (width / step).round() as usize + 1
 }
 
-fn ceiling_column_count(start_x: f32, end_x: f32) -> usize {
-    (((end_x - start_x) / CEILING_X_STEP).ceil() as usize) + 1
-}
-
 /// Sand dune displacement. Zero in the gameplay plane and at `z = -1`.
 fn dune_offset(noise: &Fbm<Perlin>, level_x: f32, z: f32) -> f32 {
     let depth = (-z - 1.0).max(0.0);
@@ -145,25 +133,29 @@ fn dune_offset(noise: &Fbm<Perlin>, level_x: f32, z: f32) -> f32 {
     value as f32 * amplitude
 }
 
-/// Hanging rock displacement. Zero in the gameplay plane and at `z = -1`.
-fn ceiling_offset(noise: &Fbm<Perlin>, level_x: f32, z: f32) -> f32 {
-    let depth = (-z - 1.0).max(0.0);
-    if depth <= 0.0 {
-        return 0.0;
-    }
-    let t = (depth / (CEILING_DEPTH - 1.0)).clamp(0.0, 1.0);
-    let amplitude = 3.0 * t.powf(0.8);
-    let value = noise.get([level_x as f64 * 0.06, z as f64 * 0.1]) as f32;
-    -value.abs() * amplitude
-}
-
 /// Builds a triangle-list mesh from a row-major vertex grid.
-fn grid_mesh(positions: Vec<[f32; 3]>, cols: usize, uv_origin: f32, flip: bool) -> Mesh {
+///
+/// `height_uv` folds the vertex height into the V coordinate, which keeps the
+/// cliff texture from stretching on the steep end ramps of the ceiling.
+fn grid_mesh(
+    positions: Vec<[f32; 3]>,
+    cols: usize,
+    uv_origin: f32,
+    flip: bool,
+    height_uv: bool,
+) -> Mesh {
     let rows = positions.len() / cols;
     let normals = grid_normals(&positions, cols, rows, flip);
     let uvs: Vec<[f32; 2]> = positions
         .iter()
-        .map(|vertex| [(uv_origin + vertex[0]) / UV_SCALE, -vertex[2] / UV_SCALE])
+        .map(|vertex| {
+            let v = if height_uv {
+                -(vertex[2] + vertex[1]) / UV_SCALE
+            } else {
+                -vertex[2] / UV_SCALE
+            };
+            [(uv_origin + vertex[0]) / UV_SCALE, v]
+        })
         .collect();
     let indices = grid_indices(cols, rows, flip);
 
@@ -324,7 +316,7 @@ pub fn spawn_terrain_chunks(
     let mut start_x = 0.0;
     while start_x < TERRAIN_LENGTH {
         let positions = terrain_vertices(&profile, start_x);
-        let mesh = grid_mesh(positions, column_count(CHUNK_WIDTH, X_STEP), start_x, false);
+        let mesh = grid_mesh(positions, column_count(CHUNK_WIDTH, X_STEP), start_x, false, false);
         commands.spawn((
             TerrainChunk { start_x },
             Mesh3d(meshes.add(mesh)),
@@ -332,22 +324,6 @@ pub fn spawn_terrain_chunks(
             Transform::from_xyz(start_x - offset, 0.0, 0.0),
         ));
         start_x += CHUNK_WIDTH;
-    }
-
-    for (span_start, span_end) in ceiling_spans(&profile) {
-        let mut x = span_start;
-        while x < span_end {
-            let end = (x + CHUNK_WIDTH).min(span_end);
-            let positions = ceiling_vertices(&profile, x, end);
-            let mesh = grid_mesh(positions, ceiling_column_count(x, end), x, true);
-            commands.spawn((
-                TerrainChunk { start_x: x },
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(materials.cliff.clone()),
-                Transform::from_xyz(x - offset, 0.0, 0.0),
-            ));
-            x = end;
-        }
     }
 }
 

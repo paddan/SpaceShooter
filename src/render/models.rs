@@ -16,16 +16,19 @@
 //! [`LevelClock::distance`] and wrap by [`SCENERY_RECYCLE`] once they pass
 //! [`SCENERY_LEFT_EDGE`], so a level of any length needs exactly one spawn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use bevy::asset::AssetId;
 use bevy::gltf::GltfAssetLabel;
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldInstanceReady};
 
+use crate::core::PLAY_HALF_H;
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
 
 use super::materials::GameplayMaterials;
+use super::terrain_mesh::{ceiling_spans, terrain_height};
 
 /// Asset directory of the glTF models, relative to the asset root.
 pub const MODEL_DIR: &str = "models";
@@ -132,6 +135,11 @@ pub fn model_file_path(name: &str) -> String {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct NoFogScene;
 
+/// Gameplay model materials that already received the emissive lift, so a
+/// material shared by several scene instances is only lifted once.
+#[derive(Resource, Debug, Default)]
+struct EmissiveLift(HashSet<AssetId<StandardMaterial>>);
+
 /// An entity spawned for a model that has no glb (yet).
 ///
 /// The marker is enough for headless apps. When `Assets<Mesh>` and the shared
@@ -149,6 +157,23 @@ pub struct SceneryProp {
     /// Position on the level's x axis, independent of scroll distance.
     pub level_x: f32,
 }
+
+/// One hanging ceiling rock tile in the ravine.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct CeilingRock {
+    /// Position on the level's x axis, independent of scroll distance.
+    pub level_x: f32,
+}
+
+/// Model used for the ravine ceiling.
+pub const CEILING_MODEL: &str = "cliff_ceiling";
+/// Horizontal step between ceiling tiles. The model is 10 wide, so 8 overlaps
+/// neighbouring tiles and hides the sky between them.
+pub const CEILING_TILE_WIDTH: f32 = 8.0;
+/// How far the ceiling model is lifted so its lowest point clears the spline.
+pub const CEILING_MODEL_LIFT: f32 = 4.5;
+/// Two overlapping depth rows make a thick roof instead of a single slab.
+pub const CEILING_MODEL_Z_ROWS: [f32; 2] = [-2.0, -7.0];
 
 /// One deterministic piece of environment scenery.
 #[derive(Debug, Clone, Copy)]
@@ -185,50 +210,51 @@ const fn prop(
     }
 }
 
-/// Background mesas on the far horizon (`z` in `-55..-80`).
+/// Background mesas on the far horizon (`z` in `-72..-50`), lifted slightly
+/// above the dune surface so they stay visible through the reduced fog.
 const MESAS: [ScenerySpec; 6] = [
-    prop("mesa_a", 120.0, -62.0, 1.0, 0.0, 10.0),
-    prop("mesa_b", 300.0, -74.0, 1.0, 0.0, -15.0),
-    prop("mesa_c", 520.0, -66.0, 1.0, 0.0, 25.0),
-    prop("mesa_arch", 760.0, -58.0, 1.0, 0.0, -8.0),
-    prop("mesa_a", 980.0, -78.0, 1.0, 0.0, 40.0),
-    prop("mesa_b", 1150.0, -70.0, 1.0, 0.0, -30.0),
+    prop("mesa_a", 120.0, -56.0, 1.0, -2.5, 10.0),
+    prop("mesa_b", 300.0, -68.0, 1.0, -2.5, -15.0),
+    prop("mesa_c", 520.0, -60.0, 1.0, -2.5, 25.0),
+    prop("mesa_arch", 760.0, -54.0, 1.0, -2.5, -8.0),
+    prop("mesa_a", 980.0, -70.0, 1.0, -2.5, 40.0),
+    prop("mesa_b", 1150.0, -64.0, 1.0, -2.5, -30.0),
 ];
 
-/// Broken cliff faces in the middle distance (`z` in `-25..-45`).
+/// Broken cliff faces in the middle distance (`z` in `-45..-25`).
 const CLIFFS: [ScenerySpec; 6] = [
-    prop("cliff_scan_a", 70.0, -30.0, 1.0, 0.0, 5.0),
-    prop("cliff_scan_b", 250.0, -40.0, 1.0, 0.0, -12.0),
-    prop("cliff_scan_a", 430.0, -28.0, 1.2, 0.0, 18.0),
-    prop("cliff_scan_b", 610.0, -44.0, 1.0, 0.0, -5.0),
-    prop("cliff_scan_a", 850.0, -34.0, 1.1, 0.0, 30.0),
-    prop("cliff_scan_b", 1080.0, -38.0, 1.0, 0.0, -22.0),
+    prop("cliff_scan_a", 70.0, -30.0, 1.0, -2.5, 5.0),
+    prop("cliff_scan_b", 250.0, -40.0, 1.0, -2.5, -12.0),
+    prop("cliff_scan_a", 430.0, -28.0, 1.2, -2.5, 18.0),
+    prop("cliff_scan_b", 610.0, -44.0, 1.0, -2.5, -5.0),
+    prop("cliff_scan_a", 850.0, -34.0, 1.1, -2.5, 30.0),
+    prop("cliff_scan_b", 1080.0, -38.0, 1.0, -2.5, -22.0),
 ];
 
 /// Loose rocks just behind the plane (`z` in `-4..-25`).
 const ROCKS: [ScenerySpec; 16] = [
-    prop("rock_boulder_large", 45.0, -6.0, 1.0, 0.0, 0.0),
-    prop("rock_boulder_round", 95.0, -12.0, 1.2, 0.0, 65.0),
-    prop("rock_boulder_small", 135.0, -5.0, 1.0, 0.0, -20.0),
-    prop("rock_boulders_flat", 190.0, -18.0, 1.6, 0.0, 15.0),
-    prop("rock_cluster", 235.0, -8.0, 1.5, 0.0, 80.0),
-    prop("rock_slab", 290.0, -22.0, 1.8, 0.0, -35.0),
-    prop("rock_boulder_large", 360.0, -10.0, 0.9, 0.0, 45.0),
-    prop("rock_boulder_round", 420.0, -16.0, 1.4, 0.0, -10.0),
-    prop("rock_boulder_small", 475.0, -7.0, 1.2, 0.0, 30.0),
-    prop("rock_boulders_flat", 530.0, -24.0, 1.8, 0.0, -60.0),
-    prop("rock_cluster", 590.0, -13.0, 1.4, 0.0, 0.0),
-    prop("rock_slab", 650.0, -9.0, 1.3, 0.0, 70.0),
-    prop("rock_boulder_large", 720.0, -20.0, 1.5, 0.0, -25.0),
-    prop("rock_boulder_round", 790.0, -6.0, 1.1, 0.0, 50.0),
-    prop("rock_boulder_small", 900.0, -15.0, 1.6, 0.0, -45.0),
-    prop("rock_cluster", 1030.0, -11.0, 1.5, 0.0, 20.0),
+    prop("rock_boulder_large", 45.0, -6.0, 1.0, -0.5, 0.0),
+    prop("rock_boulder_round", 95.0, -12.0, 1.2, -0.5, 65.0),
+    prop("rock_boulder_small", 135.0, -5.0, 1.0, -0.5, -20.0),
+    prop("rock_boulders_flat", 190.0, -18.0, 1.6, -0.5, 15.0),
+    prop("rock_cluster", 235.0, -8.0, 1.5, -0.5, 80.0),
+    prop("rock_slab", 290.0, -22.0, 1.8, -0.5, -35.0),
+    prop("rock_boulder_large", 360.0, -10.0, 0.9, -0.5, 45.0),
+    prop("rock_boulder_round", 420.0, -16.0, 1.4, -0.5, -10.0),
+    prop("rock_boulder_small", 475.0, -7.0, 1.2, -0.5, 30.0),
+    prop("rock_boulders_flat", 530.0, -24.0, 1.8, -0.5, -60.0),
+    prop("rock_cluster", 590.0, -13.0, 1.4, -0.5, 0.0),
+    prop("rock_slab", 650.0, -9.0, 1.3, -0.5, 70.0),
+    prop("rock_boulder_large", 720.0, -20.0, 1.5, -0.5, -25.0),
+    prop("rock_boulder_round", 790.0, -6.0, 1.1, -0.5, 50.0),
+    prop("rock_boulder_small", 900.0, -15.0, 1.6, -0.5, -45.0),
+    prop("rock_cluster", 1030.0, -11.0, 1.5, -0.5, 20.0),
 ];
 
 /// Wrecks resting on the sand near the convoy (level x `450..700`).
 const WRECKS: [ScenerySpec; 2] = [
-    prop("wreck_talon_a", 470.0, -4.0, 1.0, 0.3, 15.0),
-    prop("wreck_talon_b", 660.0, -3.5, 1.0, 0.3, -20.0),
+    prop("wreck_talon_a", 470.0, -4.0, 1.0, 0.0, 15.0),
+    prop("wreck_talon_b", 660.0, -3.5, 1.0, 0.0, -20.0),
 ];
 
 /// The complete deterministic scenery layout, roughly 30 props.
@@ -239,6 +265,20 @@ pub fn scenery_layout() -> Vec<ScenerySpec> {
         .chain(ROCKS)
         .chain(WRECKS)
         .collect()
+}
+
+/// Level positions and heights of the hanging ceiling rock tiles.
+pub fn ceiling_tile_positions(profile: &TerrainProfile) -> Vec<(f32, f32)> {
+    let mut tiles = Vec::new();
+    for (start, end) in ceiling_spans(profile) {
+        let mut x = start;
+        while x < end {
+            let y = profile.ceiling_y(x).unwrap_or(PLAY_HALF_H) + CEILING_MODEL_LIFT;
+            tiles.push((x, y));
+            x += CEILING_TILE_WIDTH;
+        }
+    }
+    tiles
 }
 
 /// Wraps a prop by [`SCENERY_RECYCLE`] once it has passed the left edge.
@@ -292,15 +332,22 @@ fn spawn_model_inner(
         .id()
 }
 
-/// Turns distance fog off on every material below a [`NoFogScene`] root.
+/// Turns distance fog off on every material below a [`NoFogScene`] root and
+/// gives it a very subtle warm emissive lift.
+///
+/// The lift keeps dark enemy and player silhouettes readable against the sand.
+/// Environment materials are never touched: they are spawned without
+/// [`NoFogScene`] so the distance fog still separates them from the playfield.
 ///
 /// The scene instance is fully parented before `WorldInstanceReady` fires, so
-/// walking the descendants here reaches every glb primitive.
+/// walking the descendants here reaches every glb primitive. Materials shared
+/// by several instances are only lifted once.
 fn disable_scene_fog(
     ready: On<WorldInstanceReady>,
     no_fog_roots: Query<(), With<NoFogScene>>,
     children: Query<&Children>,
     materials: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut lifted: ResMut<EmissiveLift>,
     mut assets: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
     if no_fog_roots.get(ready.entity).is_err() {
@@ -316,8 +363,16 @@ fn disable_scene_fog(
         let Ok(mesh_material) = materials.get(descendant) else {
             continue;
         };
+        let id = mesh_material.0.id();
         if let Some(mut material) = assets.get_mut(&mesh_material.0) {
             material.fog_enabled = false;
+            if lifted.0.insert(id) {
+                material.emissive = LinearRgba::rgb(
+                    material.emissive.red + 0.10,
+                    material.emissive.green + 0.04,
+                    material.emissive.blue + 0.015,
+                );
+            }
         }
     }
 }
@@ -380,7 +435,7 @@ fn spawn_scenery(
     for spec in scenery_layout() {
         let ground = terrain
             .as_ref()
-            .map_or(-6.0, |terrain| terrain.ground_y(spec.level_x));
+            .map_or(-6.0, |terrain| terrain_height(terrain, spec.level_x, spec.z));
         let entity = spawn_model_with_fog(&mut commands, &models, spec.name);
         commands.entity(entity).insert((
             SceneryProp {
@@ -412,18 +467,75 @@ fn follow_scenery(
     }
 }
 
+/// Spawns the sculpted ravine ceiling rocks along every ceiling span.
+///
+/// The procedural ceiling strip stays behind them as a dark backing; these
+/// tiles give the roof a rocky silhouette instead of a flat slab.
+fn spawn_ceiling_rocks(
+    mut commands: Commands,
+    models: Res<ModelLibrary>,
+    terrain: Option<Res<TerrainProfile>>,
+    clock: Option<Res<LevelClock>>,
+    existing: Query<(), With<CeilingRock>>,
+) {
+    if !existing.is_empty() {
+        return;
+    }
+    let Some(terrain) = terrain else {
+        return;
+    };
+    let distance = clock.map_or(0.0, |clock| clock.distance);
+    let mut index = 0usize;
+
+    for (level_x, base_y) in ceiling_tile_positions(&terrain) {
+        for &z in &CEILING_MODEL_Z_ROWS {
+            // Break up the repeated scan with small yaw/scale/height changes.
+            let yaw = ((index % 5) as f32 - 2.0) * 0.04;
+            let scale = 1.0 + (index % 3) as f32 * 0.05;
+            let y = base_y + (index % 4) as f32 * 0.15;
+
+            let entity = spawn_model_with_fog(&mut commands, &models, CEILING_MODEL);
+            commands.entity(entity).insert((
+                CeilingRock { level_x },
+                Transform::from_xyz(level_x - distance, y, z)
+                    .with_rotation(Quat::from_rotation_y(yaw))
+                    .with_scale(Vec3::splat(scale)),
+            ));
+            index += 1;
+        }
+    }
+}
+
+/// Scrolls the ravine ceiling rocks with the level.
+fn follow_ceiling_rocks(
+    clock: Option<Res<LevelClock>>,
+    mut rocks: Query<(&CeilingRock, &mut Transform)>,
+) {
+    let distance = clock.map_or(0.0, |clock| clock.distance);
+
+    for (rock, mut transform) in &mut rocks {
+        let x = rock.level_x - distance;
+        if (transform.translation.x - x).abs() > f32::EPSILON {
+            transform.translation.x = x;
+        }
+    }
+}
+
 /// Wires up the model library, scenery and placeholder fallbacks.
 pub struct ModelsPlugin;
 
 impl Plugin for ModelsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ModelLibrary>()
+            .init_resource::<EmissiveLift>()
             .add_systems(Startup, setup_model_library)
             .add_systems(
                 Update,
                 (
                     spawn_scenery.run_if(resource_exists::<TerrainProfile>),
                     follow_scenery,
+                    spawn_ceiling_rocks.run_if(resource_exists::<TerrainProfile>),
+                    follow_ceiling_rocks,
                     attach_placeholder_visuals,
                 ),
             )
@@ -477,10 +589,12 @@ mod tests {
         }
 
         for spec in &MESAS {
-            assert!((-80.0..=-55.0).contains(&spec.z), "mesa z {}", spec.z);
+            assert!((-72.0..=-50.0).contains(&spec.z), "mesa z {}", spec.z);
+            assert!(spec.y_offset < 0.0, "mesas are sunk into the dune");
         }
         for spec in &CLIFFS {
             assert!((-45.0..=-25.0).contains(&spec.z), "cliff z {}", spec.z);
+            assert!(spec.y_offset < 0.0, "cliffs are sunk into the dune");
         }
         for spec in &ROCKS {
             assert!((-25.0..=-4.0).contains(&spec.z), "rock z {}", spec.z);
@@ -512,5 +626,34 @@ mod tests {
             recycled - 200.1 > crate::core::PLAY_HALF_W,
             "a recycled prop returns off-screen on the right"
         );
+    }
+
+    #[test]
+    fn ceiling_tiles_cover_the_ravine() {
+        let data = crate::level::data::parse_level(include_str!(
+            "../../assets/levels/desert.ron"
+        ))
+        .expect("desert.ron should parse");
+        let profile = TerrainProfile::from_def(&data.terrain);
+        let tiles = ceiling_tile_positions(&profile);
+
+        assert!(!tiles.is_empty(), "the ravine needs ceiling rocks");
+        assert!(tiles[0].0 <= 220.0, "first tile at {}", tiles[0].0);
+        assert!(
+            tiles.last().unwrap().0 >= 450.0,
+            "last tile at {}",
+            tiles.last().unwrap().0
+        );
+        for pair in tiles.windows(2) {
+            assert!(
+                (pair[1].0 - pair[0].0 - CEILING_TILE_WIDTH).abs() < 1e-3,
+                "tiles must be contiguous: {:?}",
+                pair
+            );
+        }
+        for (x, y) in &tiles {
+            let ceiling = profile.ceiling_y(*x).expect("tile inside a span");
+            assert!(*y > ceiling, "tile at {x} must hang above the spline");
+        }
     }
 }

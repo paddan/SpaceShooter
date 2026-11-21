@@ -246,14 +246,15 @@ fn setup_enemy_assets(
     });
 }
 
-/// Yaw that turns a glb model's +X nose towards the enemy flight direction
-/// (−X). The models are Y-up, so up stays +Y.
-pub const ENEMY_MODEL_YAW: f32 = std::f32::consts::PI;
+/// Yaw applied to an enemy glb model. The models were authored nose-first
+/// along −X (see `art/previews/enemy_drone_side.png`), which is also the
+/// direction enemies travel, so no rotation is needed.
+pub const ENEMY_MODEL_YAW: f32 = 0.0;
 
 /// Local transform of an enemy's glb model child.
 ///
-/// Enemies always travel towards the player (to the left), while every glb
-/// nose points along +X, so the model is turned half a circle around Y.
+/// Enemies travel towards the player (to the left) and the glb noses already
+/// point along −X, so the model keeps its authored orientation.
 pub fn enemy_model_transform() -> Transform {
     Transform::from_rotation(Quat::from_rotation_y(ENEMY_MODEL_YAW))
 }
@@ -499,12 +500,12 @@ mod tests {
     }
 
     #[test]
-    fn enemy_model_faces_flight_direction() {
+    fn enemy_model_keeps_authored_orientation() {
         let rotation = enemy_model_transform().rotation;
-        let forward = rotation * Vec3::X;
+        let nose = rotation * Vec3::NEG_X;
         assert!(
-            (forward - Vec3::NEG_X).length() < 1e-5,
-            "the +X nose must map to -X, got {forward:?}"
+            (nose - Vec3::NEG_X).length() < 1e-5,
+            "the authored −X nose must stay −X, got {nose:?}"
         );
         assert!(
             (rotation * Vec3::Y - Vec3::Y).length() < 1e-5,

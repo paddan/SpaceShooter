@@ -18,7 +18,7 @@
             start: 0.0,
             sun_elevation_deg: 12.0,
             sun_color: (1.0, 0.70, 0.42),
-            fog_density: 0.010,
+            fog_density: 0.005,
             sandstorm: false,
         ),
         (
@@ -26,7 +26,7 @@
             start: 55.0,
             sun_elevation_deg: 20.0,
             sun_color: (1.0, 0.78, 0.52),
-            fog_density: 0.014,
+            fog_density: 0.007,
             sandstorm: false,
         ),
         (
@@ -34,7 +34,7 @@
             start: 115.0,
             sun_elevation_deg: 28.0,
             sun_color: (1.0, 0.84, 0.60),
-            fog_density: 0.012,
+            fog_density: 0.006,
             sandstorm: false,
         ),
         (
@@ -42,7 +42,7 @@
             start: 175.0,
             sun_elevation_deg: 8.0,
             sun_color: (0.95, 0.60, 0.36),
-            fog_density: 0.045,
+            fog_density: 0.035,
             sandstorm: true,
         ),
         (
@@ -50,7 +50,7 @@
             start: 225.0,
             sun_elevation_deg: 22.0,
             sun_color: (1.0, 0.76, 0.50),
-            fog_density: 0.020,
+            fog_density: 0.010,
             sandstorm: false,
         ),
     ],

@@ -16,7 +16,9 @@
 use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLight, GlobalAmbientLight};
+use bevy::light::{
+    Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLight, GlobalAmbientLight, SunDisk,
+};
 use bevy::pbr::{AtmosphereSettings, DistanceFog, FogFalloff};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
@@ -41,9 +43,13 @@ pub const MAX_TILT_DEG: f32 = 1.5;
 /// How long a section's sun/fog change takes to blend in.
 pub const LIGHTING_TRANSITION_SECS: f32 = 3.0;
 /// Fog density used before a level section provides one.
-pub const FALLBACK_FOG_DENSITY: f32 = 0.010;
+pub const FALLBACK_FOG_DENSITY: f32 = 0.005;
 /// Warm sunlight. The atmosphere supplies the ambient and reflection light.
-pub const SUN_ILLUMINANCE: f32 = 16_000.0;
+pub const SUN_ILLUMINANCE: f32 = 32_000.0;
+/// Weak warm ambient fill, on top of the atmosphere environment map.
+pub const AMBIENT_FILL_BRIGHTNESS: f32 = 22.0;
+/// Low, cool fill from the camera side. Separates silhouettes, no shadows.
+pub const FILL_ILLUMINANCE: f32 = 3_500.0;
 
 /// How quickly the tilt follows its target (per second).
 const PITCH_SMOOTH_RATE: f32 = 6.0;
@@ -226,17 +232,26 @@ pub fn smooth_pitch(current_deg: f32, target_deg: f32, dt: f32) -> f32 {
     current_deg + (target_deg - current_deg) * blend
 }
 
-/// The sun transform for a given elevation. The light travels from the upper
-/// left front towards the scene, so the sand faces the camera.
+/// The sun transform for a given elevation.
+///
+/// The light comes from the upper left, slightly behind the playfield, so it
+/// travels towards the camera and the long shadows fall across the sand in
+/// view rather than away from the lens.
 pub fn sun_transform(elevation_deg: f32) -> Transform {
     let elevation = elevation_deg.to_radians();
     let direction = Vec3::new(
-        -0.45 * elevation.cos(),
+        -0.65,
         elevation.sin().max(0.02),
-        0.89 * elevation.cos(),
+        -0.55,
     )
     .normalize();
     Transform::from_translation(direction * 120.0).looking_at(Vec3::ZERO, Vec3::Y)
+}
+
+/// A cool fill from above the camera, so ship and enemy silhouettes separate
+/// from the sand without washing out the sun's shadows.
+pub fn fill_transform() -> Transform {
+    Transform::from_xyz(0.0, 55.0, 120.0).looking_at(Vec3::ZERO, Vec3::Y)
 }
 
 /// Projects a world point through a camera transform into NDC.
@@ -316,11 +331,29 @@ fn setup_scene(
             shadow_maps_enabled: true,
             ..default()
         },
+        SunDisk::EARTH,
         sun_transform(12.0),
     ));
 
-    // The atmosphere environment map is the ambient light source.
-    commands.insert_resource(GlobalAmbientLight::NONE);
+    // A weak cool fill from the camera side lifts the shadowed faces of the
+    // ships and enemies. No shadows: it must not compete with the sun.
+    commands.spawn((
+        DirectionalLight {
+            color: Color::srgb(0.48, 0.62, 0.88),
+            illuminance: FILL_ILLUMINANCE,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        fill_transform(),
+    ));
+
+    // The atmosphere environment map is the main ambient source; this warm
+    // fill keeps the shadowed sand from going muddy brown.
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.85, 0.63, 0.44),
+        brightness: AMBIENT_FILL_BRIGHTNESS,
+        ..default()
+    });
 
     if let Some(media) = media.as_mut() {
         let medium = media.add(ScatteringMedium::earth(256, 256));
@@ -528,6 +561,5 @@ mod tests {
         let low = sun_transform(5.0);
         let high = sun_transform(45.0);
         assert!(high.translation.y > low.translation.y);
-        assert!(low.translation.z > 0.0 && high.translation.z > 0.0);
     }
 }

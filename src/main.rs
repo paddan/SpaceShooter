@@ -18,6 +18,8 @@ fn main() {
         // Level loading and timeline live outside `GamePlugin` so gameplay
         // unit tests do not read level files or spawn level content.
         .add_plugins(LevelPlugin)
+        // TEMPORARY: env-var-gated automated screenshots for visual checks.
+        .add_plugins(space_shooter::render::capture::CapturePlugin)
         .add_systems(Update, toggle_fullscreen)
         .run();
 }
