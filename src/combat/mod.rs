@@ -38,9 +38,9 @@ pub enum BulletKind {
     /// Standard magenta enemy orb.
     #[default]
     Orb,
-    /// Small, fast cyan dart, oriented along its velocity.
+    /// Small, fast cyan dart.
     Dart,
-    /// Slow, oriented enemy missile that homes in on the player.
+    /// Slow enemy missile that homes in on the player.
     Missile,
     /// Large, slow enemy shell.
     Shell,
@@ -87,11 +87,6 @@ impl BulletKind {
             BulletKind::Missile => 0.7,
             BulletKind::Shell => 0.75,
         }
-    }
-
-    /// Whether the sprite should point along the bullet's velocity.
-    pub const fn is_oriented(self) -> bool {
-        matches!(self, BulletKind::Dart | BulletKind::Missile)
     }
 
     /// Turn rate for a homing bullet, or `None` for kinds that fly straight.
@@ -143,58 +138,59 @@ pub struct BulletSpawn {
     pub kind: BulletKind,
 }
 
+/// Handles for one projectile kind: its glowing core and optional metal body.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectileHandles {
+    pub core_mesh: Handle<Mesh>,
+    pub core_material: Handle<StandardMaterial>,
+    /// Lit metal body (shells and missiles), drawn as a child entity.
+    pub body_mesh: Option<Handle<Mesh>>,
+    /// Soft additive glow around the core, drawn as a child entity.
+    pub glow_material: Handle<StandardMaterial>,
+    pub glow_transform: Transform,
+}
+
 /// Shared meshes and materials for every bullet kind.
 ///
 /// Bullets are spawned in the hundreds, so each kind references one shared mesh
 /// and material. Meshes use a unit collider convention: [`spawn_bullet`] scales
-/// them by the bullet's radius, so oriented shapes are modelled elongated along
-/// +x.
+/// them by the bullet's radius and rotates them along the velocity, so every
+/// shape is modelled elongated along +x (see [`crate::render::projectiles`]).
 ///
 /// The default value holds empty handles so headless tests can insert the
 /// resource without any asset plugins; [`setup_bullet_assets`] replaces it with
 /// real handles once `Assets<Mesh>` and `Assets<StandardMaterial>` exist.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct BulletAssets {
-    /// Unit sphere, scaled to player bullets.
-    pub player_mesh: Handle<Mesh>,
-    /// Warm, near-white player bullets.
-    pub player_material: Handle<StandardMaterial>,
-    /// Unit sphere for orbs.
-    pub orb_mesh: Handle<Mesh>,
-    /// Emissive magenta orbs (`#FF2BD6`).
-    pub orb_material: Handle<StandardMaterial>,
-    /// Elongated cuboid for darts.
-    pub dart_mesh: Handle<Mesh>,
-    /// Emissive cyan darts (`#29E6FF`).
-    pub dart_material: Handle<StandardMaterial>,
-    /// Elongated cuboid for missiles.
-    pub missile_mesh: Handle<Mesh>,
-    /// Emissive magenta missiles (`#FF2BD6`), told apart from orbs by shape.
-    pub missile_material: Handle<StandardMaterial>,
-    /// Unit sphere for shells.
-    pub shell_mesh: Handle<Mesh>,
-    /// Emissive cyan shells (`#29E6FF`), told apart from darts by size and shape.
-    pub shell_material: Handle<StandardMaterial>,
+    pub player: ProjectileHandles,
+    pub orb: ProjectileHandles,
+    pub dart: ProjectileHandles,
+    pub missile: ProjectileHandles,
+    pub shell: ProjectileHandles,
+    /// Gun-metal material shared by every body mesh.
+    pub body_material: Handle<StandardMaterial>,
+    /// Quad shared by every glow.
+    pub glow_mesh: Handle<Mesh>,
 }
 
 impl BulletAssets {
-    fn mesh(&self, kind: BulletKind) -> Handle<Mesh> {
+    fn handles(&self, kind: BulletKind) -> &ProjectileHandles {
         match kind {
-            BulletKind::Player => self.player_mesh.clone(),
-            BulletKind::Orb => self.orb_mesh.clone(),
-            BulletKind::Dart => self.dart_mesh.clone(),
-            BulletKind::Missile => self.missile_mesh.clone(),
-            BulletKind::Shell => self.shell_mesh.clone(),
+            BulletKind::Player => &self.player,
+            BulletKind::Orb => &self.orb,
+            BulletKind::Dart => &self.dart,
+            BulletKind::Missile => &self.missile,
+            BulletKind::Shell => &self.shell,
         }
     }
 
-    fn material(&self, kind: BulletKind) -> Handle<StandardMaterial> {
+    fn handles_mut(&mut self, kind: BulletKind) -> &mut ProjectileHandles {
         match kind {
-            BulletKind::Player => self.player_material.clone(),
-            BulletKind::Orb => self.orb_material.clone(),
-            BulletKind::Dart => self.dart_material.clone(),
-            BulletKind::Missile => self.missile_material.clone(),
-            BulletKind::Shell => self.shell_material.clone(),
+            BulletKind::Player => &mut self.player,
+            BulletKind::Orb => &mut self.orb,
+            BulletKind::Dart => &mut self.dart,
+            BulletKind::Missile => &mut self.missile,
+            BulletKind::Shell => &mut self.shell,
         }
     }
 }
@@ -215,6 +211,14 @@ pub struct Invulnerable {
 /// Marker for entities player bullets can damage: enemies and the boss head.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Hostile;
+
+/// An in-plane collider that absorbs player shots without taking damage.
+#[derive(Component)]
+pub struct ShotBlocker;
+
+/// A hostile that handles its own death sequence after its health reaches zero.
+#[derive(Component)]
+pub struct ScriptedDeath;
 
 /// Score awarded when this entity dies. Zero unless a definition supplies one.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -251,6 +255,8 @@ pub struct EnemyKilled {
     /// [`spawn_drops`](crate::mechanics::powerups) runs, so the swarm id has
     /// to travel on the message.
     pub swarm: Option<u32>,
+    /// Collider radius of the killed entity, so effects can scale with size.
+    pub radius: f32,
 }
 
 /// Sent when an enemy bullet hits the player.
@@ -268,37 +274,46 @@ pub struct Damaged {
 
 /// Spawns a bullet with all gameplay components and its kind's visuals.
 ///
-/// Oriented kinds start pointing along their velocity so they look right even
-/// before [`orient_shots`] first runs.
+/// Every projectile is elongated, so it starts pointing along its velocity and
+/// looks right even before [`orient_shots`] first runs.
 pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &BulletAssets) -> Entity {
-    let mut transform = Transform::from_xyz(spawn.pos.x, spawn.pos.y, 0.0)
-        .with_scale(Vec3::splat(spawn.radius));
-    if spawn.kind.is_oriented() {
-        transform.rotation = Quat::from_rotation_z(spawn.vel.to_angle());
-    }
+    let transform = Transform::from_xyz(spawn.pos.x, spawn.pos.y, 0.0)
+        .with_scale(Vec3::splat(spawn.radius))
+        .with_rotation(Quat::from_rotation_z(spawn.vel.to_angle()));
+    let handles = assets.handles(spawn.kind);
 
-    commands
-        .spawn((
-            Bullet {
-                faction: spawn.faction,
-                vel: spawn.vel,
-                damage: spawn.damage,
-            },
-            BulletVisual(spawn.kind),
-            PlanePos::new(spawn.pos),
-            Collider {
-                radius: spawn.radius,
-            },
-            Depth(0.0),
-            InPlane,
-            transform,
-            Mesh3d(assets.mesh(spawn.kind)),
-            MeshMaterial3d(assets.material(spawn.kind)),
-        ))
-        .id()
+    let mut bullet = commands.spawn((
+        Bullet {
+            faction: spawn.faction,
+            vel: spawn.vel,
+            damage: spawn.damage,
+        },
+        BulletVisual(spawn.kind),
+        PlanePos::new(spawn.pos),
+        Collider {
+            radius: spawn.radius,
+        },
+        Depth(0.0),
+        InPlane,
+        transform,
+        Mesh3d(handles.core_mesh.clone()),
+        MeshMaterial3d(handles.core_material.clone()),
+    ));
+    bullet.with_child((
+        Mesh3d(assets.glow_mesh.clone()),
+        MeshMaterial3d(handles.glow_material.clone()),
+        handles.glow_transform,
+    ));
+    if let Some(body) = &handles.body_mesh {
+        bullet.with_child((
+            Mesh3d(body.clone()),
+            MeshMaterial3d(assets.body_material.clone()),
+        ));
+    }
+    bullet.id()
 }
 
-/// Creates the shared bullet mesh and materials when asset resources exist.
+/// Creates the shared bullet meshes and materials when asset resources exist.
 ///
 /// Runs at startup in the real app. Headless test apps have no asset
 /// resources, so the default (empty handle) [`BulletAssets`] stays in place.
@@ -306,72 +321,36 @@ fn setup_bullet_assets(
     mut commands: Commands,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
-    let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_mut()) else {
+    use crate::render::particle_textures::{SPRITE_SIZE, spark_pixels, sprite_image};
+    use crate::render::projectiles::{
+        ALL_KINDS, body_material, body_mesh, core_material, core_mesh, glow_material, glow_mesh,
+        glow_transform,
+    };
+
+    let (Some(meshes), Some(materials), Some(images)) =
+        (meshes.as_mut(), materials.as_mut(), images.as_mut())
+    else {
         return;
     };
 
-    let player_mesh = meshes.add(Sphere::new(1.0));
-    let orb_mesh = meshes.add(Sphere::new(1.0));
-    // Elongated along +x so scaling by the radius keeps a dart's silhouette.
-    let dart_mesh = meshes.add(Cuboid::new(3.0, 0.6, 0.6));
-    let missile_mesh = meshes.add(Cuboid::new(2.4, 0.7, 0.7));
-    let shell_mesh = meshes.add(Sphere::new(1.0));
-
-    let player_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.94, 0.78),
-        emissive: LinearRgba::rgb(6.0, 4.5, 2.2),
-        metallic: 0.0,
-        perceptual_roughness: 0.3,
-        fog_enabled: false,
+    let glow_sprite = images.add(sprite_image(spark_pixels(SPRITE_SIZE)));
+    let mut assets = BulletAssets {
+        body_material: materials.add(body_material()),
+        glow_mesh: meshes.add(glow_mesh()),
         ..default()
-    });
-
-    let orb_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.17, 0.84),
-        emissive: LinearRgba::rgb(9.0, 0.5, 5.5),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    });
-
-    let dart_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.9, 1.0),
-        emissive: LinearRgba::rgb(0.7, 6.5, 9.0),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    });
-
-    let missile_material = materials.add(StandardMaterial {
-        // Spec palette: enemy fire is only magenta or cyan.
-        base_color: Color::srgb(1.0, 0.17, 0.84),
-        emissive: LinearRgba::rgb(8.0, 0.6, 5.0),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    });
-
-    let shell_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.9, 1.0),
-        emissive: LinearRgba::rgb(0.6, 5.5, 8.0),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    });
-
-    commands.insert_resource(BulletAssets {
-        player_mesh,
-        player_material,
-        orb_mesh,
-        orb_material,
-        dart_mesh,
-        dart_material,
-        missile_mesh,
-        missile_material,
-        shell_mesh,
-        shell_material,
-    });
+    };
+    for kind in ALL_KINDS {
+        *assets.handles_mut(kind) = ProjectileHandles {
+            core_mesh: meshes.add(core_mesh(kind)),
+            core_material: materials.add(core_material(kind)),
+            body_mesh: body_mesh(kind).map(|mesh| meshes.add(mesh)),
+            glow_material: materials.add(glow_material(kind, glow_sprite.clone())),
+            glow_transform: glow_transform(kind),
+        };
+    }
+    commands.insert_resource(assets);
 }
 
 /// Turns `vel` towards `target`, keeping its speed.
@@ -429,16 +408,14 @@ fn steer_homing(
     }
 }
 
-/// Points oriented shots (darts and missiles) along their velocity.
+/// Points every shot along its velocity.
 ///
 /// Runs after [`move_bullets`] so the rotation matches the step just taken.
 /// [`interpolate_transforms`](crate::core::interpolate_transforms) only writes
 /// translation, so these rotations survive to the render frame.
-fn orient_shots(mut shots: Query<(&BulletVisual, &Bullet, &mut Transform), With<Bullet>>) {
-    for (visual, bullet, mut transform) in &mut shots {
-        if visual.0.is_oriented() {
-            transform.rotation = Quat::from_rotation_z(bullet.vel.to_angle());
-        }
+fn orient_shots(mut shots: Query<(&Bullet, &mut Transform)>) {
+    for (bullet, mut transform) in &mut shots {
+        transform.rotation = Quat::from_rotation_z(bullet.vel.to_angle());
     }
 }
 
@@ -465,7 +442,7 @@ fn player_fire(
     if *cooldown > 0.0 {
         return;
     }
-    *cooldown = weapons::FIRE_INTERVAL;
+    *cooldown = level.fire_interval();
 
     // The nose of the ship, slightly ahead of its centre.
     let origin = pos.curr + Vec2::new(0.6, 0.0);
@@ -545,11 +522,6 @@ mod tests {
         assert_eq!(BulletKind::Dart.homing_turn_rate(), None);
         assert_eq!(BulletKind::Shell.homing_turn_rate(), None);
 
-        assert!(BulletKind::Dart.is_oriented());
-        assert!(BulletKind::Missile.is_oriented());
-        assert!(!BulletKind::Orb.is_oriented());
-        assert!(!BulletKind::Shell.is_oriented());
-        assert!(!BulletKind::Player.is_oriented());
 
         for kind in [
             BulletKind::Player,
@@ -559,6 +531,35 @@ mod tests {
             BulletKind::Shell,
         ] {
             assert_eq!(kind.damage(), 1, "{kind:?} should deal 1 damage");
+        }
+    }
+
+    #[test]
+    fn every_shot_spawns_pointing_along_its_velocity() {
+        // Every projectile is elongated, so every kind must face its flight.
+        let mut world = World::new();
+        let assets = BulletAssets::default();
+        for kind in crate::render::projectiles::ALL_KINDS {
+            let vel = Vec2::new(-3.0, 4.0);
+            let mut commands = world.commands();
+            let entity = spawn_bullet(
+                &mut commands,
+                &BulletSpawn {
+                    pos: Vec2::ZERO,
+                    vel,
+                    radius: 0.2,
+                    damage: 1,
+                    faction: Faction::Enemy,
+                    kind,
+                },
+                &assets,
+            );
+            world.flush();
+            let forward = world.get::<Transform>(entity).unwrap().rotation * Vec3::X;
+            assert!(
+                forward.truncate().angle_to(vel).abs() < 1e-4,
+                "{kind:?} faces {forward}"
+            );
         }
     }
 

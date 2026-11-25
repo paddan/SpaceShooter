@@ -26,6 +26,26 @@ pub fn swept_hit(p0: Vec2, p1: Vec2, r_moving: f32, center: Vec2, r: f32) -> boo
     circles_overlap(closest, r_moving, center, r)
 }
 
+/// Fraction of the sweep at which the two circles first touch.
+pub fn swept_contact(p0: Vec2, p1: Vec2, r_moving: f32, center: Vec2, r: f32) -> Option<f32> {
+    let offset = p0 - center;
+    let radius = r_moving + r;
+    let c = offset.length_squared() - radius * radius;
+    if c <= 0.0 {
+        return Some(0.0);
+    }
+
+    let delta = p1 - p0;
+    let a = delta.length_squared();
+    let b = offset.dot(delta);
+    let discriminant = b * b - a * c;
+    if a == 0.0 || b >= 0.0 || discriminant < 0.0 {
+        return None;
+    }
+    let entry = c / (-b + discriminant.sqrt());
+    (entry <= 1.0).then_some(entry)
+}
+
 /// Returns true when `p` is inside the playfield, expanded by `margin`.
 pub fn in_playfield(p: Vec2, margin: f32) -> bool {
     p.x.abs() <= PLAY_HALF_W + margin && p.y.abs() <= PLAY_HALF_H + margin

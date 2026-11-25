@@ -9,11 +9,12 @@
 
 use bevy::prelude::*;
 
+use crate::boss::BossHealth;
 use crate::combat::PlayerHit;
 use crate::combat::weapons::WeaponLevel;
-use crate::mechanics::graze::GrazeMeter;
+use crate::mechanics::graze::{GRAZE_GAIN, GRAZE_METER_MAX, GrazeEvent, GrazeMeter};
 use crate::mechanics::lives::{Lives, continue_game};
-use crate::mechanics::parry::PARRY_COST;
+use crate::mechanics::parry::{PARRY_COST, ParryFired, ParryState};
 use crate::mechanics::powerups::{GRAZE_POWERUP_GAIN, PowerupCollected, PowerupKind};
 use crate::mechanics::score::Score;
 use crate::mechanics::wingmen::{WingmanLost, WingmanRescued};
@@ -22,7 +23,8 @@ use crate::state::AppState;
 /// Sand accent used by the temporary menu, `#E8B46A`.
 const SAND: Color = Color::srgb_u8(0xE8, 0xB4, 0x6A);
 /// Dimmed text for information that is not currently actionable.
-const DIM: Color = Color::srgb_u8(0x8C, 0x8C, 0x8C);
+const DIM: Color = Color::srgb_u8(0xBD, 0xC9, 0xD3);
+const GRAZE_CYAN: Color = Color::srgb_u8(0x7E, 0xDF, 0xF2);
 
 /// How long an event toast stays on screen.
 const TOAST_SECS: f32 = 1.5;
@@ -36,15 +38,24 @@ struct HudStatus;
 /// The parry readout, coloured by readiness.
 #[derive(Component)]
 struct HudParry;
+#[derive(Component)]
+struct HudGrazeFill;
 /// The event toast line.
 #[derive(Component)]
 struct HudToast;
+/// Boss health meter container and fill.
+#[derive(Component)]
+struct HudBossMeter;
+#[derive(Component)]
+struct HudBossFill;
 /// Full-screen pause overlay root.
 #[derive(Component)]
 struct PauseOverlay;
 /// Full-screen game-over overlay root.
 #[derive(Component)]
 struct GameOverOverlay;
+#[derive(Component)]
+struct VictoryOverlay;
 
 /// Current toast text and how long it stays visible.
 #[derive(Resource, Default)]
@@ -71,23 +82,68 @@ fn spawn_hud(mut commands: Commands) {
                 top: Val::Px(14.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
+                width: Val::Px(585.0),
+                max_width: Val::Percent(94.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
                 ..default()
             },
+            BackgroundColor(Color::srgba(0.024, 0.035, 0.055, 0.82)),
         ))
         .with_children(|root| {
-            root.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(12.0),
-                ..default()
-            })
-            .with_children(|row| {
-                row.spawn((HudStatus, Text::new(""), text_font(20.0), TextColor(SAND)));
-                row.spawn((
-                    HudParry,
-                    Text::new("PARRY READY"),
-                    text_font(20.0),
-                    TextColor(DIM),
+            root.spawn((HudStatus, Text::new(""), text_font(18.0), TextColor(SAND)));
+            root.spawn((HudParry, Text::new(""), text_font(15.0), TextColor(DIM)));
+            root.spawn((
+                Node { width: Val::Percent(100.0), max_width: Val::Px(320.0), height: Val::Px(6.0), ..default() },
+                BackgroundColor(Color::srgb(0.15, 0.20, 0.25)),
+            )).with_children(|track| {
+                track.spawn((
+                    HudGrazeFill,
+                    Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
+                    BackgroundColor(GRAZE_CYAN),
                 ));
+                track.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(100.0 * PARRY_COST / GRAZE_METER_MAX),
+                        width: Val::Px(2.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::WHITE),
+                ));
+            });
+            root.spawn((
+                HudBossMeter,
+                Node {
+                    display: Display::None,
+                    width: Val::Px(320.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                },
+            ))
+            .with_children(|meter| {
+                meter.spawn((Text::new("SANDWORM"), text_font(16.0), TextColor(SAND)));
+                meter
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(7.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.05, 0.02, 0.01, 0.8)),
+                    ))
+                    .with_children(|track| {
+                        track.spawn((
+                            HudBossFill,
+                            Node {
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            BackgroundColor(SAND),
+                        ));
+                    });
             });
             root.spawn((
                 HudToast,
@@ -96,6 +152,29 @@ fn spawn_hud(mut commands: Commands) {
                 TextColor(Color::WHITE),
             ));
         });
+}
+
+fn update_boss_meter(
+    health: Option<Res<BossHealth>>,
+    mut meter: Query<&mut Node, With<HudBossMeter>>,
+    mut fill: Query<&mut Node, (With<HudBossFill>, Without<HudBossMeter>)>,
+) {
+    let display = if health.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if let Ok(mut meter) = meter.single_mut()
+        && meter.display != display
+    {
+        meter.display = display;
+    }
+    if let (Some(health), Ok(mut fill)) = (health, fill.single_mut()) {
+        let width = Val::Percent(health.frac * 100.0);
+        if fill.width != width {
+            fill.width = width;
+        }
+    }
 }
 
 fn despawn_hud(mut commands: Commands, hud: Query<Entity, With<HudRoot>>) {
@@ -110,15 +189,17 @@ fn update_hud(
     score: Res<Score>,
     weapon: Res<WeaponLevel>,
     graze: Res<GrazeMeter>,
+    parry_state: Res<ParryState>,
     mut status: Query<&mut Text, With<HudStatus>>,
     mut parry: Query<(&mut Text, &mut TextColor), (With<HudParry>, Without<HudStatus>)>,
+    mut fill: Query<&mut Node, With<HudGrazeFill>>,
 ) {
-    let ready = graze.value >= PARRY_COST;
+    let ready = graze.value >= PARRY_COST && parry_state.cooldown <= 0.0;
 
     if let Ok(mut text) = status.single_mut() {
         let line = format!(
-            "LIVES {}   SCORE {}   WEAPON {}   GRAZE {:.0}%   x{:.2}",
-            lives.0, score.points, weapon.0, graze.value, score.multiplier
+            "LIVES {}   SCORE {}   {} {}   x{:.2}",
+            lives.0, score.points, weapon.name(), weapon.clamped_level(), score.multiplier
         );
         if text.0 != line {
             text.0 = line;
@@ -126,12 +207,26 @@ fn update_hud(
     }
 
     if let Ok((mut text, mut color)) = parry.single_mut() {
-        let wanted = if ready { SAND } else { DIM };
+        let wanted = if ready { GRAZE_CYAN } else { DIM };
         if color.0 != wanted {
             color.0 = wanted;
         }
-        if text.0 != "PARRY READY" {
-            text.0 = "PARRY READY".to_string();
+        let help = if ready {
+            "Parry ready. Right-click near bullets to reflect them.\nKeyboard K / Gamepad B or Circle."
+        } else if parry_state.cooldown > 0.0 {
+            "Parry cooling down."
+        } else {
+            "Fly close to bullets to charge. Parry costs 50%.\nHold Left Shift or LB to see the graze ring."
+        };
+        let line = format!("GRAZE {:.0}%   {help}", graze.value.floor());
+        if text.0 != line {
+            text.0 = line;
+        }
+    }
+    if let Ok(mut fill) = fill.single_mut() {
+        let width = Val::Percent(graze.value / GRAZE_METER_MAX * 100.0);
+        if fill.width != width {
+            fill.width = width;
         }
     }
 }
@@ -140,19 +235,26 @@ fn update_hud(
 fn toast_events(
     mut toast: ResMut<Toast>,
     lives: Res<Lives>,
+    weapon: Res<WeaponLevel>,
+    mut grazes: MessageReader<GrazeEvent>,
+    mut parries: MessageReader<ParryFired>,
     mut hits: MessageReader<PlayerHit>,
     mut pickups: MessageReader<PowerupCollected>,
     mut rescued: MessageReader<WingmanRescued>,
     mut lost: MessageReader<WingmanLost>,
 ) {
-    let mut next: Option<String> = None;
+    let count = grazes.read().count();
+    let mut next = (count > 0).then(|| format!("GRAZE +{:.0}", count as f32 * GRAZE_GAIN));
+    if parries.read().count() > 0 {
+        next = Some(format!("PARRY -{PARRY_COST:.0}%"));
+    }
 
     for _ in hits.read() {
         next = Some(format!("HIT — {} LIVES LEFT", lives.0));
     }
     for event in pickups.read() {
         next = Some(match event.0 {
-            PowerupKind::Weapon => "WEAPON UP".to_string(),
+            PowerupKind::Weapon => format!("WEAPON   {}", weapon.name()),
             PowerupKind::Graze => format!("GRAZE +{GRAZE_POWERUP_GAIN:.0}"),
             PowerupKind::ExtraLife => "EXTRA LIFE".to_string(),
         });
@@ -227,9 +329,29 @@ fn despawn_pause_overlay(mut commands: Commands, overlay: Query<Entity, With<Pau
 
 fn spawn_game_over_overlay(mut commands: Commands, score: Res<Score>) {
     info!("Game over — final score {}", score.points);
+    spawn_end_overlay(
+        &mut commands,
+        GameOverOverlay,
+        "GAME OVER",
+        score.points,
+        Some("Press Enter to continue from this section"),
+    );
+}
+
+fn spawn_victory_overlay(mut commands: Commands, score: Res<Score>) {
+    spawn_end_overlay(&mut commands, VictoryOverlay, "VICTORY", score.points, None);
+}
+
+fn spawn_end_overlay(
+    commands: &mut Commands,
+    marker: impl Component,
+    title: &str,
+    score: u64,
+    prompt: Option<&str>,
+) {
     commands
         .spawn((
-            GameOverOverlay,
+            marker,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
@@ -245,17 +367,19 @@ fn spawn_game_over_overlay(mut commands: Commands, score: Res<Score>) {
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.65)),
         ))
         .with_children(|overlay| {
-            overlay.spawn((Text::new("GAME OVER"), text_font(52.0), TextColor(SAND)));
+            overlay.spawn((Text::new(title), text_font(52.0), TextColor(SAND)));
             overlay.spawn((
-                Text::new(format!("SCORE {}", score.points)),
+                Text::new(format!("SCORE {score}")),
                 text_font(26.0),
                 TextColor(Color::srgb(0.9, 0.9, 0.9)),
             ));
-            overlay.spawn((
-                Text::new("Press Enter to continue from this section"),
-                text_font(22.0),
-                TextColor(Color::srgb(0.85, 0.85, 0.85)),
-            ));
+            if let Some(prompt) = prompt {
+                overlay.spawn((
+                    Text::new(prompt),
+                    text_font(22.0),
+                    TextColor(Color::srgb(0.85, 0.85, 0.85)),
+                ));
+            }
         });
 }
 
@@ -294,12 +418,13 @@ impl Plugin for TempUiPlugin {
             .add_systems(OnExit(AppState::Playing), despawn_hud)
             .add_systems(
                 Update,
-                (update_hud, (toast_events, tick_toast).chain())
+                (update_hud, update_boss_meter, (toast_events, tick_toast).chain())
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(OnEnter(AppState::Paused), spawn_pause_overlay)
             .add_systems(OnExit(AppState::Paused), despawn_pause_overlay)
             .add_systems(OnEnter(AppState::GameOver), spawn_game_over_overlay)
+            .add_systems(OnEnter(AppState::Victory), spawn_victory_overlay)
             .add_systems(OnExit(AppState::GameOver), despawn_game_over_overlay)
             .add_systems(
                 Update,

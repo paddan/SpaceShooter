@@ -19,18 +19,17 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::asset::AssetId;
-use bevy::gltf::GltfAssetLabel;
+use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldInstanceReady};
 
-use crate::core::PLAY_HALF_H;
 use crate::level::terrain::TerrainProfile;
 use bevy::time::Fixed;
 
 use crate::level::timeline::{LevelClock, render_distance};
 
 use super::materials::GameplayMaterials;
-use super::terrain_mesh::{ceiling_spans, terrain_height};
+use super::terrain_mesh::terrain_height;
 
 /// Asset directory of the glTF models, relative to the asset root.
 pub const MODEL_DIR: &str = "models";
@@ -160,23 +159,6 @@ pub struct SceneryProp {
     pub level_x: f32,
 }
 
-/// One hanging ceiling rock tile in the ravine.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct CeilingRock {
-    /// Position on the level's x axis, independent of scroll distance.
-    pub level_x: f32,
-}
-
-/// Model used for the ravine ceiling.
-pub const CEILING_MODEL: &str = "cliff_ceiling";
-/// Horizontal step between ceiling tiles. The model is 10 wide, so 8 overlaps
-/// neighbouring tiles and hides the sky between them.
-pub const CEILING_TILE_WIDTH: f32 = 8.0;
-/// How far the ceiling model is lifted so its lowest point clears the spline.
-pub const CEILING_MODEL_LIFT: f32 = 4.5;
-/// Two overlapping depth rows make a thick roof instead of a single slab.
-pub const CEILING_MODEL_Z_ROWS: [f32; 2] = [-2.0, -7.0];
-
 /// One deterministic piece of environment scenery.
 #[derive(Debug, Clone, Copy)]
 pub struct ScenerySpec {
@@ -269,20 +251,6 @@ pub fn scenery_layout() -> Vec<ScenerySpec> {
         .collect()
 }
 
-/// Level positions and heights of the hanging ceiling rock tiles.
-pub fn ceiling_tile_positions(profile: &TerrainProfile) -> Vec<(f32, f32)> {
-    let mut tiles = Vec::new();
-    for (start, end) in ceiling_spans(profile) {
-        let mut x = start;
-        while x < end {
-            let y = profile.ceiling_y(x).unwrap_or(PLAY_HALF_H) + CEILING_MODEL_LIFT;
-            tiles.push((x, y));
-            x += CEILING_TILE_WIDTH;
-        }
-    }
-    tiles
-}
-
 /// Wraps a prop by [`SCENERY_RECYCLE`] once it has passed the left edge.
 pub fn recycle_level_x(level_x: f32, distance: f32) -> f32 {
     if level_x - distance < SCENERY_LEFT_EDGE {
@@ -348,7 +316,7 @@ fn disable_scene_fog(
     ready: On<WorldInstanceReady>,
     no_fog_roots: Query<(), With<NoFogScene>>,
     children: Query<&Children>,
-    materials: Query<&MeshMaterial3d<StandardMaterial>>,
+    materials: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
     mut lifted: ResMut<EmissiveLift>,
     mut assets: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
@@ -362,18 +330,23 @@ fn disable_scene_fog(
     for descendant in
         std::iter::once(ready.entity).chain(children.iter_descendants(ready.entity))
     {
-        let Ok(mesh_material) = materials.get(descendant) else {
+        let Ok((mesh_material, name)) = materials.get(descendant) else {
             continue;
         };
         let id = mesh_material.0.id();
         if let Some(mut material) = assets.get_mut(&mesh_material.0) {
             material.fog_enabled = false;
             if lifted.0.insert(id) {
-                material.emissive = LinearRgba::rgb(
-                    material.emissive.red + 0.10,
-                    material.emissive.green + 0.04,
-                    material.emissive.blue + 0.015,
-                );
+                material.emissive = if name.is_some_and(|name| name.0 == "M_Canopy") {
+                    // Talon's glass is a lit instrument panel in the dark.
+                    LinearRgba::rgb(0.12, 1.65, 3.2)
+                } else {
+                    LinearRgba::rgb(
+                        material.emissive.red + 0.10,
+                        material.emissive.green + 0.04,
+                        material.emissive.blue + 0.015,
+                    )
+                };
             }
         }
     }
@@ -400,10 +373,22 @@ fn attach_placeholder_visuals(
                 Mesh::from(Cuboid::new(2.0, 0.5, 0.4)),
                 materials.player.clone(),
             )
-        } else if placeholder.name.starts_with("enemy_")
-            || placeholder.name == "ground_tank"
-            || placeholder.name.starts_with("sandworm_")
-        {
+        } else if placeholder.name == "sandworm_head" {
+            (
+                Mesh::from(Cuboid::new(2.4, 1.9, 1.8)),
+                materials.enemy.clone(),
+            )
+        } else if placeholder.name == "sandworm_segment" {
+            (
+                Mesh::from(Cuboid::new(1.05, 1.15, 1.15)),
+                materials.enemy.clone(),
+            )
+        } else if placeholder.name == "sandworm_armor" {
+            (
+                Mesh::from(Cuboid::new(0.7, 0.25, 0.9)),
+                materials.player.clone(),
+            )
+        } else if placeholder.name.starts_with("enemy_") || placeholder.name == "ground_tank" {
             (
                 Mesh::from(Cuboid::new(1.2, 0.6, 0.6)),
                 materials.enemy.clone(),
@@ -470,61 +455,6 @@ fn follow_scenery(
     }
 }
 
-/// Spawns the sculpted ravine ceiling rocks along every ceiling span.
-///
-/// The procedural ceiling strip stays behind them as a dark backing; these
-/// tiles give the roof a rocky silhouette instead of a flat slab.
-fn spawn_ceiling_rocks(
-    mut commands: Commands,
-    models: Res<ModelLibrary>,
-    terrain: Option<Res<TerrainProfile>>,
-    clock: Option<Res<LevelClock>>,
-    existing: Query<(), With<CeilingRock>>,
-) {
-    if !existing.is_empty() {
-        return;
-    }
-    let Some(terrain) = terrain else {
-        return;
-    };
-    let distance = clock.map_or(0.0, |clock| clock.distance);
-    let mut index = 0usize;
-
-    for (level_x, base_y) in ceiling_tile_positions(&terrain) {
-        for &z in &CEILING_MODEL_Z_ROWS {
-            // Break up the repeated scan with small yaw/scale/height changes.
-            let yaw = ((index % 5) as f32 - 2.0) * 0.04;
-            let scale = 1.0 + (index % 3) as f32 * 0.05;
-            let y = base_y + (index % 4) as f32 * 0.15;
-
-            let entity = spawn_model_with_fog(&mut commands, &models, CEILING_MODEL);
-            commands.entity(entity).insert((
-                CeilingRock { level_x },
-                Transform::from_xyz(level_x - distance, y, z)
-                    .with_rotation(Quat::from_rotation_y(yaw))
-                    .with_scale(Vec3::splat(scale)),
-            ));
-            index += 1;
-        }
-    }
-}
-
-/// Scrolls the ravine ceiling rocks with the level.
-fn follow_ceiling_rocks(
-    clock: Option<Res<LevelClock>>,
-    fixed: Res<Time<Fixed>>,
-    mut rocks: Query<(&CeilingRock, &mut Transform)>,
-) {
-    let distance = render_distance(clock.as_deref(), &fixed);
-
-    for (rock, mut transform) in &mut rocks {
-        let x = rock.level_x - distance;
-        if (transform.translation.x - x).abs() > f32::EPSILON {
-            transform.translation.x = x;
-        }
-    }
-}
-
 /// Wires up the model library, scenery and placeholder fallbacks.
 pub struct ModelsPlugin;
 
@@ -538,8 +468,6 @@ impl Plugin for ModelsPlugin {
                 (
                     spawn_scenery.run_if(resource_exists::<TerrainProfile>),
                     follow_scenery,
-                    spawn_ceiling_rocks.run_if(resource_exists::<TerrainProfile>),
-                    follow_ceiling_rocks,
                     attach_placeholder_visuals,
                 ),
             )
@@ -630,34 +558,5 @@ mod tests {
             recycled - 200.1 > crate::core::PLAY_HALF_W,
             "a recycled prop returns off-screen on the right"
         );
-    }
-
-    #[test]
-    fn ceiling_tiles_cover_the_ravine() {
-        let data = crate::level::data::parse_level(include_str!(
-            "../../assets/levels/desert.ron"
-        ))
-        .expect("desert.ron should parse");
-        let profile = TerrainProfile::from_def(&data.terrain);
-        let tiles = ceiling_tile_positions(&profile);
-
-        assert!(!tiles.is_empty(), "the ravine needs ceiling rocks");
-        assert!(tiles[0].0 <= 220.0, "first tile at {}", tiles[0].0);
-        assert!(
-            tiles.last().unwrap().0 >= 450.0,
-            "last tile at {}",
-            tiles.last().unwrap().0
-        );
-        for pair in tiles.windows(2) {
-            assert!(
-                (pair[1].0 - pair[0].0 - CEILING_TILE_WIDTH).abs() < 1e-3,
-                "tiles must be contiguous: {:?}",
-                pair
-            );
-        }
-        for (x, y) in &tiles {
-            let ceiling = profile.ceiling_y(*x).expect("tile inside a span");
-            assert!(*y > ceiling, "tile at {x} must hang above the spline");
-        }
     }
 }

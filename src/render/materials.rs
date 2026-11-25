@@ -136,6 +136,7 @@ pub fn bullet_material(kind: BulletKind) -> StandardMaterial {
 pub struct GameplayMaterials {
     pub player: Handle<StandardMaterial>,
     pub hitbox: Handle<StandardMaterial>,
+    pub graze_ring: Handle<StandardMaterial>,
     pub enemy: Handle<StandardMaterial>,
     pub powerup_weapon: Handle<StandardMaterial>,
     pub powerup_graze: Handle<StandardMaterial>,
@@ -155,6 +156,14 @@ impl GameplayMaterials {
         Self {
             player: materials.add(player_material()),
             hitbox: materials.add(hitbox_material()),
+            graze_ring: materials.add(StandardMaterial {
+                base_color: Color::srgba(0.45, 0.92, 1.0, 0.66),
+                emissive: LinearRgba::rgb(0.10, 0.35, 0.45),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                fog_enabled: false,
+                ..default()
+            }),
             enemy: materials.add(enemy_material()),
             powerup_weapon: materials.add(powerup_material(PowerupKind::Weapon)),
             powerup_graze: materials.add(powerup_material(PowerupKind::Graze)),
@@ -170,10 +179,11 @@ impl GameplayMaterials {
     }
 
     /// Every handle in this resource, for validation and lane 12b wiring.
-    pub fn handles(&self) -> [Handle<StandardMaterial>; 13] {
+    pub fn handles(&self) -> [Handle<StandardMaterial>; 14] {
         [
             self.player.clone(),
             self.hitbox.clone(),
+            self.graze_ring.clone(),
             self.enemy.clone(),
             self.powerup_weapon.clone(),
             self.powerup_graze.clone(),

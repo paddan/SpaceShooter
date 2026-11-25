@@ -36,6 +36,8 @@ pub enum PathDef {
     Straight { vel: Vec2 },
     /// Constant velocity plus a vertical sine wobble.
     Sine { vel: Vec2, amp: f32, freq: f32 },
+    /// A weaving pass with independent horizontal and vertical excursions.
+    Weave { vel: Vec2, amplitude: Vec2, frequency: f32 },
     /// Descends from `start_z` into the plane over `arrive_secs`, then follows
     /// `then` (x and y stay at the spawn point while descending).
     FromDepth {
@@ -54,6 +56,11 @@ pub fn path_pos(path: &PathDef, spawn: Vec2, t: f32) -> (Vec2, f32) {
         PathDef::Sine { vel, amp, freq } => {
             let wobble = Vec2::Y * *amp * (TAU * *freq * t).sin();
             (spawn + *vel * t + wobble, 0.0)
+        }
+        PathDef::Weave { vel, amplitude, frequency } => {
+            let phase = TAU * frequency * t;
+            let offset = *amplitude * Vec2::new((phase * 2.0).sin(), phase.sin());
+            (spawn + *vel * t + offset, 0.0)
         }
         PathDef::FromDepth {
             start_z,
@@ -316,20 +323,39 @@ fn advance_enemies(
         &mut Depth,
         &Collider,
         Option<&InPlane>,
+        &mut Transform,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane) in &mut enemies {
+    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform) in
+        &mut enemies
+    {
         enemy.age += dt;
         let (mut next, z) = path_pos(&behaviour.path, enemy.spawn, enemy.age);
 
         // Ground enemies ride the terrain height (level x is
         // `distance + screen_x`). Without a level clock and profile, e.g. in
         // gameplay unit tests, they keep the raw path position.
-        if let PathDef::Ground { .. } = behaviour.path
-            && let (Some(terrain), Some(clock)) = (terrain.as_ref(), clock.as_ref()) {
+        let grounded = matches!(behaviour.path, PathDef::Ground { .. });
+        if let (Some(terrain), Some(clock)) = (&terrain, &clock) {
+            if grounded {
                 next.y = terrain.ground_y(clock.distance + next.x) + collider.radius;
+            } else if z.abs() < IN_PLANE_DEPTH {
+                let x = clock.distance + next.x;
+                let floor = terrain.ground_y(x).max(-PLAY_HALF_H) + collider.radius;
+                let roof = terrain.ceiling_y(x).unwrap_or(PLAY_HALF_H).min(PLAY_HALF_H) - collider.radius;
+                if floor < roof {
+                    next.y = next.y.clamp(floor, roof);
+                }
             }
+        }
+
+        if !grounded {
+            let movement = next - pos.curr;
+            let tilt = -movement.y.atan2((-movement.x).max(dt)).clamp(-0.55, 0.55);
+            let target = Quat::from_rotation_z(tilt) * Quat::from_rotation_x(tilt * 0.75);
+            transform.rotation = transform.rotation.slerp(target, 1.0 - (-9.0 * dt).exp());
+        }
 
         pos.set(next);
         depth.0 = z;
@@ -376,19 +402,30 @@ fn enemy_fire(
 
         // Aim at the player; without one, fire straight ahead.
         let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);
-        let kind = fire.bullet;
-        for mut shot in patterns::emit(&fire.pattern, pos.curr, target, enemy.shots) {
-            shot.kind = kind;
-            shot.radius = kind.radius();
-            shot.damage = kind.damage();
-            shot.vel *= kind.speed_multiplier();
-
-            let entity = spawn_bullet(&mut commands, &shot, &assets);
-            if let Some(turn_rate) = kind.homing_turn_rate() {
-                commands.entity(entity).insert(Homing { turn_rate });
-            }
-        }
+        fire_pattern(&mut commands, &assets, fire, pos.curr, target, enemy.shots);
         enemy.shots += 1;
+    }
+}
+
+pub(crate) fn fire_pattern(
+    commands: &mut Commands,
+    assets: &BulletAssets,
+    fire: &FireDef,
+    origin: Vec2,
+    target: Vec2,
+    shot_index: u32,
+) {
+    let kind = fire.bullet;
+    for mut shot in patterns::emit(&fire.pattern, origin, target, shot_index) {
+        shot.kind = kind;
+        shot.radius = kind.radius();
+        shot.damage = kind.damage();
+        shot.vel *= kind.speed_multiplier();
+
+        let entity = spawn_bullet(commands, &shot, assets);
+        if let Some(turn_rate) = kind.homing_turn_rate() {
+            commands.entity(entity).insert(Homing { turn_rate });
+        }
     }
 }
 
@@ -484,6 +521,22 @@ mod tests {
     use std::time::Duration;
 
     const STEP: f32 = 1.0 / 120.0;
+
+    #[test]
+    fn weave_exits_on_the_same_course_after_its_vertical_excursions() {
+        let spawn = Vec2::new(12.0, 2.0);
+        let vel = Vec2::new(-5.0, 0.0);
+        let path = PathDef::Weave {
+            vel,
+            amplitude: Vec2::new(0.6, 2.0),
+            frequency: 0.5,
+        };
+        assert_eq!(path_pos(&path, spawn, 0.0).0, spawn);
+        let (climbing, _) = path_pos(&path, spawn, 0.25);
+        assert!(climbing.y > spawn.y + 1.0 && climbing.x > spawn.x + vel.x * 0.25);
+        assert!(path_pos(&path, spawn, 1.5).0.y < spawn.y - 1.5);
+        assert!(path_pos(&path, spawn, 2.0).0.distance(spawn + vel * 2.0) < 1e-5);
+    }
 
     fn test_app() -> App {
         let mut app = App::new();

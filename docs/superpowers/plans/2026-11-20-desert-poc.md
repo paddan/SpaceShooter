@@ -446,6 +446,8 @@ Tester ligger i `#[cfg(test)] mod tests` i samma fil. Testkommandot är `cargo t
 
 ### Task 14: Bossen – mekanisk sandmask
 
+**Status:** Bossen startar vid 225 s. Stridens tre faser, pansarplåtarna, livsmätaren och vinstsekvensen är implementerade. Bossens checkpoint, träfflogik, fasbyten och vinstläge är testade. Entrén och fasbytena har kontrollerats visuellt i ett releasebygge.
+
 **Filer:** Skapa `src/boss/{mod,sandworm}.rs`. Ändra `src/level/data.rs` (`LevelData.boss: Option<BossDef>`) och lägg till bossens data (HP, mönster) i `desert.ron` under en ny nyckel `boss: BossDef`.
 
 **Gränssnitt:**

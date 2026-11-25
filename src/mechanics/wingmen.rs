@@ -562,6 +562,7 @@ mod tests {
                 drop: None,
                 captive: Some(kind),
                 swarm: None,
+                radius: 0.5,
             });
     }
 

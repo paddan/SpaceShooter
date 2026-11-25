@@ -4,13 +4,14 @@ use bevy::prelude::*;
 
 use super::{
     Bullet, CaptiveKind, Damaged, DropKind, EnemyKilled, Faction, Health, Hostile, Invulnerable,
-    PlayerHit, ScoreValue,
+    PlayerHit, ScoreValue, ScriptedDeath, ShotBlocker,
 };
 use crate::core::{Collider, InPlane, PlanePos, geom};
 use crate::enemies::SwarmMember;
 use crate::player::Player;
 
-/// Player bullets damage `Health + Hostile` targets that are in the plane.
+/// Player bullets damage in-plane hostiles and are absorbed by blockers or
+/// invulnerable hostiles.
 ///
 /// A bullet is removed on its first hit, and a target dies at most once per
 /// tick: several bullets landing in the same step only produce one
@@ -27,20 +28,45 @@ pub fn player_bullets_hit_hostiles(
             Option<&DropKind>,
             Option<&CaptiveKind>,
             Option<&SwarmMember>,
+            Has<Invulnerable>,
+            Has<ScriptedDeath>,
         ),
         (With<Hostile>, With<InPlane>),
     >,
+    blockers: Query<(&PlanePos, &Collider), (With<ShotBlocker>, With<InPlane>)>,
     scores: Query<&ScoreValue>,
     mut damaged: MessageWriter<Damaged>,
     mut killed: MessageWriter<EnemyKilled>,
 ) {
-    for (bullet_entity, bullet, pos, collider) in &bullets {
+    'shots: for (bullet_entity, bullet, pos, collider) in &bullets {
         if bullet.faction != Faction::Player {
             continue;
         }
 
-        for (target_entity, target_pos, target_collider, mut health, drop, captive, swarm) in
-            &mut targets
+        let first_block = blockers
+            .iter()
+            .filter_map(|(block_pos, block_collider)| {
+                geom::swept_contact(
+                    pos.prev,
+                    pos.curr,
+                    collider.radius,
+                    block_pos.curr,
+                    block_collider.radius,
+                )
+            })
+            .min_by(f32::total_cmp);
+
+        for (
+            target_entity,
+            target_pos,
+            target_collider,
+            mut health,
+            drop,
+            captive,
+            swarm,
+            invulnerable,
+            scripted,
+        ) in &mut targets
         {
             // Already killed by an earlier bullet in this same tick.
             if health.hp <= 0 {
@@ -54,14 +80,28 @@ pub fn player_bullets_hit_hostiles(
                 target_pos.curr,
                 target_collider.radius,
             ) {
+                if let Some(block) = first_block
+                    && !geom::swept_contact(
+                        pos.prev,
+                        pos.curr,
+                        collider.radius,
+                        target_pos.curr,
+                        target_collider.radius,
+                    )
+                    .is_some_and(|hit| hit <= block)
+                {
+                    continue;
+                }
+                commands.entity(bullet_entity).despawn();
+                if invulnerable {
+                    continue 'shots;
+                }
                 health.hp -= bullet.damage;
                 damaged.write(Damaged {
                     entity: target_entity,
                     amount: bullet.damage,
                 });
-                commands.entity(bullet_entity).despawn();
-
-                if health.hp <= 0 {
+                if health.hp <= 0 && !scripted {
                     let score = scores.get(target_entity).map_or(0, |value| value.0);
                     killed.write(EnemyKilled {
                         entity: target_entity,
@@ -70,13 +110,17 @@ pub fn player_bullets_hit_hostiles(
                         drop: drop.and_then(|drop| drop.0),
                         captive: captive.and_then(|captive| captive.0),
                         swarm: swarm.map(|member| member.0),
+                        radius: target_collider.radius,
                     });
                     commands.entity(target_entity).despawn();
                 }
 
                 // A bullet only ever hits one target.
-                break;
+                continue 'shots;
             }
+        }
+        if first_block.is_some() {
+            commands.entity(bullet_entity).despawn();
         }
     }
 }
@@ -238,6 +282,26 @@ mod tests {
 
         let health = app.world().entity(enemy).get::<Health>().unwrap();
         assert_eq!(health.hp, 2, "targets outside the plane take no damage");
+    }
+
+    #[test]
+    fn armor_only_blocks_targets_behind_it_along_the_sweep() {
+        let mut app = test_app();
+        let target = spawn_enemy(&mut app, Vec2::new(7.0, 0.0), 2, true);
+        app.world_mut().spawn((
+            ShotBlocker,
+            InPlane,
+            PlanePos::new(Vec2::new(5.0, 0.0)),
+            Collider { radius: 0.5 },
+        ));
+
+        for (start, direction, hp) in [(3.0, 1.0, 2), (9.0, -1.0, 1)] {
+            let shot = spawn_bullet_at(&mut app, Vec2::new(start, 0.0), Faction::Player, 1);
+            app.world_mut().get_mut::<Bullet>(shot).unwrap().vel = Vec2::X * direction * 6.0 / STEP;
+            tick(&mut app);
+            assert!(app.world().get_entity(shot).is_err());
+            assert_eq!(app.world().get::<Health>(target).unwrap().hp, hp);
+        }
     }
 
     #[test]

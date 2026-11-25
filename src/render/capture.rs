@@ -19,13 +19,23 @@ use crate::mechanics::lives::Lives;
 use crate::player::Player;
 use crate::state::AppState;
 
-/// Level times at which the three screenshots are taken.
+/// Default level times at which the screenshots are taken. Override with a
+/// comma-separated `SPACESHOOTER_CAPTURE_TIMES`, e.g. `8,60,183`.
 const CAPTURE_TIMES: [f32; 3] = [4.0, 60.0, 120.0];
+
+fn capture_times() -> Vec<f32> {
+    std::env::var("SPACESHOOTER_CAPTURE_TIMES")
+        .ok()
+        .map(|list| list.split(',').filter_map(|t| t.trim().parse().ok()).collect::<Vec<f32>>())
+        .filter(|times| !times.is_empty())
+        .unwrap_or_else(|| CAPTURE_TIMES.to_vec())
+}
 /// Seconds to wait after the last screenshot before exiting.
 const EXIT_DELAY: f32 = 3.0;
 
 #[derive(Resource, Default)]
 struct CaptureState {
+    times: Vec<f32>,
     taken: usize,
     exit_in: Option<f32>,
     player_ready: bool,
@@ -71,6 +81,69 @@ fn prepare_player(
     state.player_ready = true;
 }
 
+/// Seconds before each screenshot at which to set off test explosions, from
+/// `SPACESHOOTER_CAPTURE_BOOM`; unset means none.
+fn boom_lead() -> Option<f32> {
+    std::env::var("SPACESHOOTER_CAPTURE_BOOM").ok()?.parse().ok()
+}
+
+/// Sets off a small and a large explosion shortly before each screenshot so
+/// the particle effects can be checked visually.
+fn test_explosions(
+    mut commands: Commands,
+    vfx: Res<crate::render::vfx::VfxAssets>,
+    clock: Option<Res<LevelClock>>,
+    state: Res<CaptureState>,
+    mut fired: Local<usize>,
+) {
+    let (Some(lead), Some(clock)) = (boom_lead(), clock) else {
+        return;
+    };
+    if *fired >= state.times.len() || clock.t < state.times[*fired] - lead {
+        return;
+    }
+    *fired += 1;
+    crate::render::vfx::spawn_explosion(&mut commands, &vfx, Vec2::new(-3.0, 3.0), false);
+    crate::render::vfx::spawn_explosion(&mut commands, &vfx, Vec2::new(6.0, 1.0), true);
+}
+
+/// Spawns one slow projectile of every kind in a column shortly before each
+/// screenshot, when `SPACESHOOTER_CAPTURE_SHOTS` is set.
+fn test_shots(
+    mut commands: Commands,
+    assets: Res<crate::combat::BulletAssets>,
+    clock: Option<Res<LevelClock>>,
+    state: Res<CaptureState>,
+    mut fired: Local<usize>,
+) {
+    use crate::combat::{BulletSpawn, Faction, spawn_bullet};
+    if std::env::var_os("SPACESHOOTER_CAPTURE_SHOTS").is_none() {
+        return;
+    }
+    let Some(clock) = clock else {
+        return;
+    };
+    if *fired >= state.times.len() || clock.t < state.times[*fired] - 0.6 {
+        return;
+    }
+    *fired += 1;
+    for (i, kind) in crate::render::projectiles::ALL_KINDS.into_iter().enumerate() {
+        let y = 6.0 - i as f32 * 2.2;
+        spawn_bullet(
+            &mut commands,
+            &BulletSpawn {
+                pos: Vec2::new(4.0, y),
+                vel: Vec2::new(-4.0, 0.6),
+                radius: kind.radius(),
+                damage: 0,
+                faction: Faction::Enemy,
+                kind,
+            },
+            &assets,
+        );
+    }
+}
+
 fn take_screenshots(
     mut commands: Commands,
     clock: Option<Res<LevelClock>>,
@@ -89,7 +162,7 @@ fn take_screenshots(
     let Some(clock) = clock else {
         return;
     };
-    if state.taken >= CAPTURE_TIMES.len() || clock.t < CAPTURE_TIMES[state.taken] {
+    if state.taken >= state.times.len() || clock.t < state.times[state.taken] {
         return;
     }
 
@@ -100,7 +173,7 @@ fn take_screenshots(
         .observe(save_to_disk(path));
     state.taken += 1;
 
-    if state.taken >= CAPTURE_TIMES.len() {
+    if state.taken >= state.times.len() {
         state.exit_in = Some(EXIT_DELAY);
     }
 }
@@ -116,14 +189,17 @@ impl Plugin for CapturePlugin {
         }
 
         info!("SPACESHOOTER_CAPTURE set: automated screenshots enabled");
-        app.init_resource::<CaptureState>()
+        app.insert_resource(CaptureState {
+            times: capture_times(),
+            ..default()
+        })
             .add_systems(
                 Update,
                 (auto_start.run_if(in_state(AppState::Menu)), force_playing),
             )
             .add_systems(
                 Update,
-                (prepare_player, take_screenshots).run_if(in_state(AppState::Playing)),
+                (prepare_player, test_explosions, test_shots, take_screenshots).run_if(in_state(AppState::Playing)),
             );
     }
 }

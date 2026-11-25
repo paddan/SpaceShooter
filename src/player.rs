@@ -1,13 +1,15 @@
 //! The player: direct movement, focus mode and temporary visuals.
 
 use bevy::input::mouse::MouseMotion;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::time::Fixed;
-use bevy::window::PrimaryWindow;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use leafwing_input_manager::prelude::ActionState;
 
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::input::{Action, default_input_map};
+use crate::mechanics::graze::GRAZE_RADIUS;
 use crate::mechanics::lives::RespawnState;
 use crate::render::materials::{GameplayMaterials, HITBOX_DOT_RADIUS};
 use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
@@ -103,8 +105,6 @@ fn move_player(
 /// How far (in logical pixels) the mouse must travel before mouse control
 /// takes over, so a bumped desk does not move the ship.
 pub const MOUSE_ACTIVATION_PX: f32 = 40.0;
-/// How long mouse control stays active after the last mouse movement.
-pub const MOUSE_ACTIVE_SECS: f32 = 2.0;
 
 /// Moves the ship one fixed step towards a mouse `target`.
 ///
@@ -120,95 +120,110 @@ pub fn mouse_step(pos: Vec2, target: Vec2, focus: bool, dt: f32, cfg: &PlayerCon
     step_player(pos, input, focus, dt, cfg)
 }
 
-/// Mouse activation state for [`mouse_controls_player`].
-#[derive(Default)]
+/// Accumulates motion between render frames and fixed movement ticks.
+#[derive(Default, Resource)]
 struct MouseControl {
-    /// Seconds of mouse control left.
-    active: f32,
-    /// Mouse travel accumulated while inactive, in logical pixels.
-    travel: f32,
+    delta: Vec2,
+    travel_this_tick: f32,
+    activation_travel: f32,
+    active: bool,
+    target: Option<Vec2>,
 }
 
-/// Mouse control: once the mouse has clearly moved and no keyboard/gamepad
-/// direction is held, the ship steers towards the cursor at its normal speed.
-/// This is an addition to the keyboard and gamepad schemes, requested in
-/// playtesting; it stays inactive for keyboard-only and gamepad players.
+fn sample_mouse_motion(
+    mut motion: MessageReader<MouseMotion>,
+    app_state: Res<State<AppState>>,
+    mut mouse: ResMut<MouseControl>,
+) {
+    if *app_state.get() != AppState::Playing {
+        motion.clear();
+        return;
+    }
+    for event in motion.read() {
+        mouse.delta += event.delta;
+        mouse.travel_this_tick += event.delta.length();
+    }
+}
+
+fn reset_mouse_control(mut mouse: ResMut<MouseControl>) {
+    *mouse = MouseControl::default();
+}
+
+fn cursor_to_playfield(camera: &Camera, transform: &GlobalTransform, cursor: Vec2) -> Option<Vec2> {
+    let ray = camera.viewport_to_world(transform, cursor).ok()?;
+    let t = -ray.origin.z / ray.direction.z;
+    (t.is_finite() && t > 0.0).then(|| (ray.origin + ray.direction.as_vec3() * t).truncate())
+}
+
+/// Steers towards a virtual pointer driven by relative motion while locked.
+/// The target stays on the playfield so motion past the edge is discarded.
 fn mouse_controls_player(
     time: Res<Time<Fixed>>,
-    mut motion: MessageReader<MouseMotion>,
-    mut state: Local<MouseControl>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    mut state: ResMut<MouseControl>,
+    windows: Query<(&Window, &CursorOptions), With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     cfg: Res<PlayerConfig>,
     mut players: Query<(&ActionState<Action>, &mut PlanePos), With<Player>>,
 ) {
-    let dt = time.delta_secs();
-    let moved: f32 = motion.read().map(|m| m.delta.length()).sum();
+    let state = &mut *state;
+    let delta = std::mem::take(&mut state.delta);
+    let traveled = std::mem::take(&mut state.travel_this_tick);
+    let (Ok((window, cursor)), Ok((camera, transform)), Ok((actions, mut pos))) =
+        (windows.single(), cameras.single(), players.single_mut())
+    else {
+        *state = MouseControl::default();
+        return;
+    };
 
-    // A held keyboard/gamepad direction always hands control back.
-    let keyboard_held = players
-        .iter()
-        .any(|(actions, _)| actions.clamped_axis_pair(&Action::Move).length_squared() > 0.0);
-    if keyboard_held {
+    if !window.focused || actions.clamped_axis_pair(&Action::Move).length_squared() > 0.0 {
         *state = MouseControl::default();
         return;
     }
 
-    if moved > 0.0 {
-        if state.active > 0.0 {
-            state.active = MOUSE_ACTIVE_SECS;
+    let dt = time.delta_secs();
+    if !state.active {
+        let travel = if traveled > 0.0 {
+            traveled
         } else {
-            state.travel += moved;
-            if state.travel >= MOUSE_ACTIVATION_PX {
-                state.active = MOUSE_ACTIVE_SECS;
-                state.travel = 0.0;
-            }
+            -MOUSE_ACTIVATION_PX * dt
+        };
+        state.activation_travel = (state.activation_travel + travel).max(0.0);
+        state.active = state.activation_travel >= MOUSE_ACTIVATION_PX;
+        if state.activation_travel == 0.0 {
+            state.target = None;
+        }
+    }
+
+    let limit = Vec2::new(PLAY_HALF_W - cfg.edge_margin, PLAY_HALF_H - cfg.edge_margin);
+    let target = if cursor.grab_mode == CursorGrabMode::Locked {
+        let anchor = state.target.unwrap_or(pos.curr).clamp(-limit, limit);
+        if delta == Vec2::ZERO {
+            anchor
+        } else {
+            let (Some(bounds), Ok(viewport)) = (
+                camera.logical_viewport_rect(),
+                camera.world_to_viewport(transform, anchor.extend(0.0)),
+            ) else {
+                return;
+            };
+            let cursor = (viewport + delta).clamp(bounds.min, bounds.max);
+            cursor_to_playfield(camera, transform, cursor)
+                .map_or(anchor, |target| target.clamp(-limit, limit))
         }
     } else {
-        state.active = (state.active - dt).max(0.0);
-        if state.active <= 0.0 {
-            // Small bumps far apart never add up to an activation.
-            state.travel = (state.travel - MOUSE_ACTIVATION_PX * dt).max(0.0);
-        }
-    }
-    if state.active <= 0.0 {
-        return;
-    }
-
-    let Some(window) = windows.iter().next() else {
-        return;
+        let Some(target) = window
+            .cursor_position()
+            .and_then(|cursor| cursor_to_playfield(camera, transform, cursor))
+        else {
+            return;
+        };
+        target.clamp(-limit, limit)
     };
-    let Some(cursor) = window.cursor_position() else {
-        return;
-    };
-    let Some((camera, camera_transform)) = cameras.iter().next() else {
-        return;
-    };
+    state.target = Some(target);
 
-    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
-        return;
-    };
-    if ray.direction.z.abs() < f32::EPSILON {
-        return;
-    }
-    let t = -ray.origin.z / ray.direction.z;
-    if t <= 0.0 {
-        return;
-    }
-    let world = ray.origin + ray.direction.as_vec3() * t;
-
-    let limit = Vec2::new(
-        PLAY_HALF_W - cfg.edge_margin,
-        PLAY_HALF_H - cfg.edge_margin,
-    );
-    let target = Vec2::new(world.x, world.y).clamp(-limit, limit);
-
-    for (actions, mut pos) in &mut players {
-        let focus = actions.pressed(&Action::Focus);
-        let next = mouse_step(pos.curr, target, focus, dt, &cfg);
-        // `move_player` already stepped this tick with no input, so keep its
-        // `prev` (the position before this tick) for interpolation.
-        pos.curr = next;
+    if state.active {
+        // Keep `prev` from `move_player` for render interpolation.
+        pos.curr = mouse_step(pos.curr, target, actions.pressed(&Action::Focus), dt, &cfg);
     }
 }
 
@@ -276,21 +291,28 @@ fn attach_player_visuals(
         }
 
         if let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_ref()) {
-            let hitbox = commands
-                .spawn((
+            commands.entity(entity).with_children(|player| {
+                player.spawn((
                     PlayerHitbox,
                     Mesh3d(meshes.add(Sphere::new(HITBOX_DOT_RADIUS))),
                     MeshMaterial3d(materials.hitbox.clone()),
-                    Transform::from_xyz(0.0, 0.0, 0.1),
+                    Transform::from_xyz(0.0, 0.0, 0.28),
                     Visibility::Hidden,
-                ))
-                .id();
-            commands.entity(entity).add_child(hitbox);
+                    NotShadowCaster,
+                )).with_children(|focus| {
+                    focus.spawn((
+                        Mesh3d(meshes.add(Annulus::new(GRAZE_RADIUS - 0.034, GRAZE_RADIUS))),
+                        MeshMaterial3d(materials.graze_ring.clone()),
+                        Transform::from_xyz(0.0, 0.0, 0.1),
+                        NotShadowCaster,
+                    ));
+                });
+            });
         }
     }
 }
 
-/// Shows the white hitbox dot only while focus mode is held.
+/// Shows the white hitbox dot and outer graze ring while focus is held.
 fn update_hitbox_visibility(
     focus: Res<FocusActive>,
     mut hitboxes: Query<&mut Visibility, With<PlayerHitbox>>,
@@ -314,6 +336,12 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerConfig>()
             .init_resource::<FocusActive>()
+            .init_resource::<MouseControl>()
+            .add_systems(
+                PreUpdate,
+                sample_mouse_motion.after(bevy::input::InputSystems),
+            )
+            .add_systems(OnExit(AppState::Playing), reset_mouse_control)
             .add_systems(OnEnter(AppState::Playing), ensure_player)
             .add_systems(
                 Update,
@@ -392,6 +420,67 @@ mod tests {
         let target = Vec2::new(0.01, -0.02);
         let next = mouse_step(Vec2::ZERO, target, false, 1.0 / 120.0, &c);
         assert!((next - target).length() < 1e-5, "{next:?}");
+    }
+
+    #[test]
+    fn locked_cursor_keeps_steering_without_a_native_position() {
+        use bevy::camera::{CameraProjection, RenderTargetInfo};
+        use std::time::Duration;
+
+        let mut world = World::new();
+        world.init_resource::<PlayerConfig>();
+        world.init_resource::<Time<Fixed>>();
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs(2));
+        world.insert_resource(MouseControl {
+            delta: Vec2::new(10_000.0, 0.0),
+            travel_this_tick: 10_000.0,
+            ..default()
+        });
+        world.spawn((
+            Window {
+                focused: true,
+                ..default()
+            },
+            PrimaryWindow,
+            CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                ..default()
+            },
+        ));
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1920, 1080),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view = PerspectiveProjection {
+            fov: 30.0_f32.to_radians(),
+            aspect_ratio: 16.0 / 9.0,
+            ..default()
+        }
+        .get_clip_from_view();
+        world.spawn((
+            Camera3d::default(),
+            camera,
+            GlobalTransform::from_xyz(0.0, 0.0, 36.0),
+        ));
+        let player = world
+            .spawn((
+                ActionState::<Action>::default(),
+                PlanePos::new(Vec2::ZERO),
+                Player,
+            ))
+            .id();
+
+        world.run_system_once(mouse_controls_player).unwrap();
+        assert_eq!(world.get::<PlanePos>(player).unwrap().curr.x, 15.5);
+
+        let mut mouse = world.resource_mut::<MouseControl>();
+        mouse.delta = Vec2::new(-50.0, 0.0);
+        mouse.travel_this_tick = 50.0;
+        world.run_system_once(mouse_controls_player).unwrap();
+        assert!(world.get::<PlanePos>(player).unwrap().curr.x < 15.5);
     }
 
     #[test]

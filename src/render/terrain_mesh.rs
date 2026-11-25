@@ -7,9 +7,8 @@
 //! Behind the plane the surface gains fBm dune detail whose amplitude grows
 //! with depth.
 //!
-//! The ravine roof itself is built from sculpted `cliff_ceiling` glb tiles in
-//! `render::models`; this module only exposes [`ceiling_spans`] for their
-//! placement.
+//! The ravine's roof and rear wall form one continuous rock surface. Its lip
+//! at z = 0 follows the same ceiling profile used by collision.
 //!
 //! Chunks are spawned once per profile change and then moved by
 //! `-LevelClock.distance`; 1200 units of level need only 38 chunks, so no
@@ -17,6 +16,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
+use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
@@ -38,6 +38,13 @@ const TERRAIN_SEED: u32 = 7;
 const DUNE_AMPLITUDE: f32 = 2.6;
 const DUNE_FREQUENCY: f64 = 0.045;
 const UV_SCALE: f32 = 8.0;
+const CAVE_MOUTH_LIGHT_REACH: f32 = 24.0;
+const CAVE_LIP_ROW: usize = 3;
+const CRYSTAL_COLORS: [Color; 3] = [
+    Color::linear_rgb(0.13, 0.80, 1.35),
+    Color::linear_rgb(0.48, 0.36, 1.18),
+    Color::linear_rgb(0.19, 0.95, 0.65),
+];
 
 /// Rows of the sand grid, from in front of the gameplay plane back into the
 /// distance. The foreground rows (positive `z`) are flat at `ground_y`, which
@@ -48,7 +55,7 @@ const Z_ROWS: [f32; 17] = [
     -64.0, -80.0,
 ];
 
-/// Shared sand and cliff materials.
+/// Shared terrain and cave crystal materials.
 ///
 /// The default holds empty handles so headless tests need no asset plugins;
 /// [`setup_terrain_materials`] fills it at startup.
@@ -56,6 +63,7 @@ const Z_ROWS: [f32; 17] = [
 pub struct TerrainMaterials {
     pub sand: Handle<StandardMaterial>,
     pub cliff: Handle<StandardMaterial>,
+    pub crystals: [Handle<StandardMaterial>; CRYSTAL_COLORS.len()],
 }
 
 /// Marks one terrain mesh piece and remembers its level-x origin.
@@ -95,28 +103,152 @@ pub fn terrain_vertices(profile: &TerrainProfile, start_x: f32) -> Vec<[f32; 3]>
     vertices
 }
 
-/// Contiguous level-x ranges where the profile defines a ceiling.
-pub fn ceiling_spans(profile: &TerrainProfile) -> Vec<(f32, f32)> {
-    let mut spans = Vec::new();
-    let mut start: Option<f32> = None;
-    let mut x = 0.0;
-
-    while x <= TERRAIN_LENGTH {
-        match (profile.ceiling_y(x).is_some(), start) {
-            (true, None) => start = Some(x),
-            (false, Some(span_start)) => {
-                spans.push((span_start, x));
-                start = None;
-            }
-            _ => {}
+fn cave_vertices(profile: &TerrainProfile, start: f32, end: f32, cols: usize) -> Vec<[f32; 3]> {
+    let noise = Fbm::<Perlin>::new(19);
+    let mut vertices = Vec::with_capacity(cols * 9);
+    for row in 0..9 {
+        for col in 0..cols {
+            let fraction = col as f32 / (cols - 1) as f32;
+            let x = if col == cols - 1 { end } else { start.lerp(end, fraction) };
+            let ceiling = profile.ceiling_y(x).expect("column inside ceiling span");
+            let floor = profile.ground_y(x);
+            let rim = noise.get([x as f64 * 0.26, 2.0]) as f32;
+            let rock = noise.get([x as f64 * 0.16, row as f64 * 0.43]) as f32;
+            let mouth = ((x - start).min(end - x) / 34.0).clamp(0.0, 1.0);
+            let back = -65.0 + 46.0 * (mouth * mouth * (3.0 - 2.0 * mouth)) + rock * 3.5;
+            let (y, z) = match row {
+                0 => (ceiling + 27.0, 2.0),
+                1 => (ceiling + 6.0 + rim * 2.2, 5.5 + rim * 1.5),
+                2 => (ceiling + 0.8 + rim * 0.45, 2.5 + rim),
+                CAVE_LIP_ROW => (ceiling, 0.0),
+                4 => (ceiling + 0.9 + rock * 1.9, back * 0.29),
+                5 => (ceiling - 0.35 + rock * 2.5, back * 0.65),
+                6 => (ceiling - 1.6 + rock * 2.0, back),
+                7 => (ceiling.lerp(floor, 0.60) + rock * 2.0, back + 1.0),
+                _ => (floor - 4.0, back + 2.5),
+            };
+            vertices.push([x - start, y, z]);
         }
-        x += 1.0;
     }
+    vertices
+}
 
-    if let Some(span_start) = start {
-        spans.push((span_start, TERRAIN_LENGTH));
+/// Bakes gradual occlusion into the cave rock and the sand under its roof.
+fn cave_shading(
+    positions: &[[f32; 3]],
+    origin: f32,
+    spans: &[(f32, f32)],
+    rock: bool,
+) -> Vec<[f32; 4]> {
+    positions
+        .iter()
+        .map(|&[x, _, z]| {
+            let level_x = origin + x;
+            let depth = spans.iter().fold(0.0_f32, |deepest, &(start, end)| {
+                deepest.max((level_x - start).min(end - level_x))
+            });
+            let t = (depth / CAVE_MOUTH_LIGHT_REACH).clamp(0.0, 1.0);
+            let shade = t * t * (3.0 - 2.0 * t);
+            let interior = if rock {
+                let rear = ((2.5 - z) / 18.0).clamp(0.0, 1.0);
+                Vec3::new(0.30, 0.33, 0.39).lerp(Vec3::new(0.07, 0.10, 0.15), rear)
+            } else {
+                Vec3::new(0.10, 0.13, 0.18)
+            };
+            Vec3::ONE.lerp(interior, shade).extend(1.0).to_array()
+        })
+        .collect()
+}
+
+/// A tapered hexagonal crystal with colour varying across its facets.
+fn crystal_mesh() -> Mesh {
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let corner = |i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 6.0);
+    let ring_vertex = |corner: Vec2, radius, y| [corner.x * radius, y, corner.y * radius];
+    for (side, shade) in [1.0, 0.69, 0.48, 0.59, 0.84, 1.13].into_iter().enumerate() {
+        let a = corner(side);
+        let b = corner(side + 1);
+        let upper_a = ring_vertex(a, 0.14, 0.09);
+        let upper_b = ring_vertex(b, 0.14, 0.09);
+        let lower_a = ring_vertex(a, 0.19, -0.66);
+        let lower_b = ring_vertex(b, 0.19, -0.66);
+        positions.extend([
+            upper_a, upper_b, lower_a,
+            upper_b, lower_b, lower_a,
+            lower_a, lower_b, [0.035, -1.0, 0.025],
+        ]);
+        colors.extend([[shade, shade, shade, 1.0]; 6]);
+        colors.extend([[shade * 1.3, shade * 1.3, shade * 1.3, 1.0]; 3]);
     }
-    spans
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_computed_flat_normals()
+}
+
+fn hang_crystals(
+    roof: &mut ChildSpawnerCommands,
+    lip: &[[f32; 3]],
+    mesh: &Handle<Mesh>,
+    materials: &[Handle<StandardMaterial>; CRYSTAL_COLORS.len()],
+) {
+    // Offsets, tilt, width and length for each shard in a cluster.
+    const SHAPES: [&[(f32, f32, f32, f32)]; 5] = [
+        &[(0.00, -0.18, 1.05, 1.13)],
+        &[(-0.15, -0.40, 0.72, 0.71), (0.08, 0.10, 0.81, 1.24)],
+        &[
+            (-0.27, -0.72, 0.63, 0.57),
+            (-0.10, -0.24, 0.84, 1.20),
+            (0.12, 0.23, 0.92, 0.87),
+            (0.31, 0.66, 0.63, 0.58),
+        ],
+        &[(0.03, 0.29, 1.25, 0.73), (-0.21, -0.58, 0.70, 0.49)],
+        &[
+            (-0.29, -0.46, 0.72, 0.82),
+            (0.02, -0.10, 0.71, 1.41),
+            (0.21, 0.57, 0.69, 0.67),
+        ],
+    ];
+    const SPACING: [f32; 7] = [4.2, 8.8, 3.1, 6.5, 5.3, 9.4, 4.7];
+    const PALETTE: [usize; 7] = [0, 2, 0, 1, 2, 1, 0];
+    let mut next_x = 8.0;
+    let mut cluster = 0;
+    let end = lip.last().map_or(0.0, |vertex| vertex[0]);
+    for &[x, y, _] in lip {
+        if x < next_x || x > end - 7.0 {
+            continue;
+        }
+        let turn = (cluster as f32 * 0.71).sin();
+        let size = 0.40 + 0.30 * (cluster as f32 * 1.31).sin().abs();
+        let hue = PALETTE[cluster % PALETTE.len()];
+        for (i, &(dx, tilt, width, length)) in SHAPES[cluster % SHAPES.len()].iter().enumerate() {
+            let depth = -0.19 - 0.08 * (i % 2) as f32;
+            roof.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(materials[hue].clone()),
+                Transform::from_xyz(x + dx, y + 0.045, depth)
+                    .with_rotation(
+                        Quat::from_rotation_z(tilt + turn * 0.26) * Quat::from_rotation_y(turn),
+                    )
+                    .with_scale(Vec3::new(width, length, width) * size),
+                NotShadowCaster,
+            ));
+        }
+        roof.spawn((
+            PointLight {
+                color: CRYSTAL_COLORS[hue],
+                intensity: 5_200.0 * size,
+                range: 3.2,
+                radius: 0.22,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(x, y - 0.75, -0.40),
+        ));
+        next_x = x + SPACING[cluster % SPACING.len()];
+        cluster += 1;
+    }
 }
 
 fn column_count(width: f32, step: f32) -> usize {
@@ -237,14 +369,29 @@ pub fn setup_terrain_materials(
         Color::srgb(0.80, 0.66, 0.46),
         0.92,
     ));
-    let cliff = materials.add(terrain_material(
+    let mut cave_material = terrain_material(
         &asset_server,
         "textures/desert/cliff_side",
         Color::srgb(0.62, 0.50, 0.38),
         0.85,
-    ));
+    );
+    // The warm distance fog would lift the rear wall out of shadow indoors.
+    cave_material.fog_enabled = false;
+    let cliff = materials.add(cave_material);
+    let crystals = CRYSTAL_COLORS.map(|base_color| {
+        materials.add(StandardMaterial {
+            base_color,
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        })
+    });
 
-    commands.insert_resource(TerrainMaterials { sand, cliff });
+    commands.insert_resource(TerrainMaterials {
+        sand,
+        cliff,
+        crystals,
+    });
 }
 
 fn terrain_material(
@@ -314,11 +461,17 @@ pub fn spawn_terrain_chunks(
     }
 
     let offset = clock.map_or(0.0, |clock| clock.distance);
+    let spans = profile
+        .ceiling_ranges()
+        .filter(|(start, end)| end > start)
+        .collect::<Vec<_>>();
 
     let mut start_x = 0.0;
     while start_x < TERRAIN_LENGTH {
         let positions = terrain_vertices(&profile, start_x);
-        let mesh = grid_mesh(positions, column_count(CHUNK_WIDTH, X_STEP), start_x, false, false);
+        let colors = cave_shading(&positions, start_x, &spans, false);
+        let mesh = grid_mesh(positions, column_count(CHUNK_WIDTH, X_STEP), start_x, false, false)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         commands.spawn((
             TerrainChunk { start_x },
             Mesh3d(meshes.add(mesh)),
@@ -326,6 +479,26 @@ pub fn spawn_terrain_chunks(
             Transform::from_xyz(start_x - offset, 0.0, 0.0),
         ));
         start_x += CHUNK_WIDTH;
+    }
+    if spans.is_empty() {
+        return;
+    }
+    let crystal = meshes.add(crystal_mesh());
+    for &(start, end) in &spans {
+        let cols = ((end - start) / X_STEP).ceil() as usize + 1;
+        let positions = cave_vertices(&profile, start, end, cols);
+        let colors = cave_shading(&positions, start, &[(start, end)], true);
+        let lip = positions[CAVE_LIP_ROW * cols..(CAVE_LIP_ROW + 1) * cols].to_vec();
+        let mesh = grid_mesh(positions, cols, start, true, true)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        commands
+            .spawn((
+                TerrainChunk { start_x: start },
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(materials.cliff.clone()),
+                Transform::from_xyz(start - offset, 0.0, 0.0),
+            ))
+            .with_children(|roof| hang_crystals(roof, &lip, &crystal, &materials.crystals));
     }
 }
 
@@ -403,13 +576,22 @@ mod tests {
     }
 
     #[test]
-    fn ceiling_spans_follow_the_profile() {
+    fn cave_connects_the_collision_ceiling_to_the_ground() {
         let data = parse_level(DESERT).expect("desert.ron should parse");
         let profile = TerrainProfile::from_def(&data.terrain);
-        let spans = ceiling_spans(&profile);
+        let spans = profile.ceiling_ranges().collect::<Vec<_>>();
 
         assert_eq!(spans.len(), 1, "the desert has one ravine ceiling");
         let (start, end) = spans[0];
         assert!(start <= 220.0 && end >= 460.0, "span {start}..{end}");
+        let cols = 121;
+        let vertices = cave_vertices(&profile, start, end, cols);
+        for c in 0..cols {
+            let [x, y, z] = vertices[CAVE_LIP_ROW * cols + c];
+            assert_eq!(z, 0.0);
+            assert!((y - profile.ceiling_y(start + x).unwrap()).abs() < 1e-4);
+            let [_, bottom, depth] = vertices[8 * cols + c];
+            assert!(bottom < profile.ground_y(start + x) && depth < -10.0);
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent};
 use bevy::prelude::*;
-use bevy::window::{CursorOptions, PrimaryWindow, WindowFocused};
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused};
 use leafwing_input_manager::prelude::ActionState;
 
 use crate::input::Action;
@@ -82,72 +82,73 @@ pub fn temporary_start_on_key(
     }
 }
 
-/// Hides the mouse cursor while playing.
-///
-/// The cursor is only hidden, never grabbed or confined, so the window keeps
-/// behaving normally if the player alt-tabs away. Headless test apps have no
-/// primary window, so the query is simply empty there.
-pub fn hide_cursor(mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
-    for (_, mut cursor) in &mut windows {
+/// Locks the native cursor inside the focused game window.
+pub fn capture_cursor(mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
+    for (mut window, mut cursor) in &mut windows {
+        if !window.focused {
+            continue;
+        }
+        // macOS freezes the pointer at its current position. If the run was
+        // started with Enter from outside the window, move it in before
+        // winit applies the lock.
+        if window.cursor_position().is_none() {
+            let center = Vec2::new(window.width(), window.height()) * 0.5;
+            window.set_cursor_position(Some(center));
+        }
+        cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;
     }
 }
 
-/// Shows the mouse cursor again when gameplay is left.
-pub fn show_cursor(mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
-    for (_, mut cursor) in &mut windows {
+/// Gives the pointer back to the desktop whenever gameplay is left.
+pub fn release_cursor(mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+    for mut cursor in &mut windows {
+        cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
     }
 }
 
-/// Pauses gameplay when the window loses focus, so the ship never drifts
-/// through bullets while the game is not being watched.
-pub fn pause_on_focus_lost(
-    mut focused: MessageReader<WindowFocused>,
-    state: Res<State<AppState>>,
-    mut next: ResMut<NextState<AppState>>,
-) {
-    let playing = matches!(*state.get(), AppState::Playing);
-    for event in focused.read() {
-        if playing && !event.focused {
-            next.set(AppState::Paused);
-        }
-    }
-}
-
-/// Pauses gameplay when a gamepad is unplugged mid-run.
-pub fn pause_on_gamepad_disconnect(
-    mut connections: MessageReader<GamepadConnectionEvent>,
-    state: Res<State<AppState>>,
-    mut next: ResMut<NextState<AppState>>,
-) {
-    let playing = matches!(*state.get(), AppState::Playing);
-    for event in connections.read() {
-        if playing && matches!(event.connection, GamepadConnection::Disconnected) {
-            next.set(AppState::Paused);
-        }
-    }
-}
-
-/// Toggles between playing and paused on the Pause action.
-///
-/// Uses an explicit edge detector instead of `just_pressed` so it behaves the
-/// same whether the action state is driven by leafwing or by tests.
-pub fn pause_action_toggles(
+/// Resolves pause input and automatic pauses before the fixed simulation.
+pub fn update_pause(
+    keyboard: Res<ButtonInput<KeyCode>>,
     players: Query<&ActionState<Action>, With<Player>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut focused: MessageReader<WindowFocused>,
+    mut connections: MessageReader<GamepadConnectionEvent>,
     mut was_pressed: Local<bool>,
     state: Res<State<AppState>>,
     mut next: ResMut<NextState<AppState>>,
 ) {
-    let pressed = players.iter().any(|state| state.pressed(&Action::Pause));
-    if pressed && !*was_pressed {
-        match state.get() {
-            AppState::Playing => next.set(AppState::Paused),
-            AppState::Paused => next.set(AppState::Playing),
-            _ => {}
-        }
-    }
+    let pressed = keyboard.pressed(KeyCode::Escape)
+        || players.iter().any(|state| state.pressed(&Action::Pause));
+    let toggled = keyboard.just_pressed(KeyCode::Escape) || (pressed && !*was_pressed);
     *was_pressed = pressed;
+
+    let lost_focus = focused.read().filter(|event| !event.focused).count() > 0;
+    let disconnected = connections
+        .read()
+        .filter(|event| matches!(event.connection, GamepadConnection::Disconnected))
+        .count()
+        > 0;
+
+    let can_play = !lost_focus && windows.iter().all(|window| window.focused);
+    if matches!(
+        *next,
+        NextState::Pending(AppState::Playing) | NextState::PendingIfDifferent(AppState::Playing)
+    ) && !can_play
+    {
+        next.set_if_different(AppState::Paused);
+        return;
+    }
+    if !matches!(*next, NextState::Unchanged) {
+        return;
+    }
+
+    match state.get() {
+        AppState::Playing if toggled || !can_play || disconnected => next.set(AppState::Paused),
+        AppState::Paused if toggled && can_play => next.set(AppState::Playing),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +177,88 @@ mod tests {
     }
 
     #[test]
+    fn escape_pauses_and_releases_the_cursor_even_without_a_ship() {
+        let mut app = test_app();
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    ..default()
+                },
+                PrimaryWindow,
+                CursorOptions::default(),
+            ))
+            .id();
+        enter(&mut app, AppState::Playing);
+        let ship = app
+            .world_mut()
+            .query_filtered::<Entity, With<Player>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().despawn(ship);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::Locked);
+        assert!(!cursor.visible);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert_eq!(current(&app), AppState::Paused);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+
+        app.update();
+        assert_eq!(
+            current(&app),
+            AppState::Paused,
+            "holding Escape keeps the game paused"
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Escape);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert_eq!(current(&app), AppState::Playing);
+        assert_eq!(
+            app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+            CursorGrabMode::Locked
+        );
+    }
+
+    #[test]
+    fn terminal_states_release_the_cursor() {
+        let mut app = test_app();
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    ..default()
+                },
+                PrimaryWindow,
+                CursorOptions::default(),
+            ))
+            .id();
+        for outcome in [AppState::GameOver, AppState::Victory] {
+            enter(&mut app, AppState::Playing);
+            assert_eq!(
+                app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+                CursorGrabMode::Locked
+            );
+            enter(&mut app, outcome);
+            let cursor = app.world().get::<CursorOptions>(window).unwrap();
+            assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+            assert!(cursor.visible);
+        }
+    }
+
+    #[test]
     fn focus_lost_pauses() {
         let mut app = test_app();
         enter(&mut app, AppState::Playing);
@@ -191,6 +274,39 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(current(&app), AppState::Paused);
+    }
+
+    #[test]
+    fn focus_loss_blocks_a_pending_start_or_resume() {
+        for before in [AppState::Menu, AppState::Paused] {
+            let mut app = test_app();
+            enter(&mut app, before);
+            let world = app.world_mut();
+            let window = world
+                .spawn((
+                    Window {
+                        focused: false,
+                        ..default()
+                    },
+                    PrimaryWindow,
+                    CursorOptions::default(),
+                ))
+                .id();
+            world
+                .resource_mut::<NextState<AppState>>()
+                .set(AppState::Playing);
+            world.write_message(WindowFocused {
+                window,
+                focused: false,
+            });
+
+            app.update();
+
+            assert_eq!(current(&app), AppState::Paused);
+            let cursor = app.world().get::<CursorOptions>(window).unwrap();
+            assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+            assert!(cursor.visible);
+        }
     }
 
     #[test]

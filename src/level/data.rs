@@ -11,6 +11,7 @@ use std::path::Path;
 use bevy::prelude::*;
 use serde::Deserialize;
 
+use crate::boss::sandworm::BossDef;
 use crate::enemies::EnemyDef;
 use crate::mechanics::powerups::PowerupKind;
 
@@ -30,6 +31,8 @@ pub struct LevelData {
     pub terrain: TerrainDef,
     /// Enemy definitions keyed by the ids the timeline references.
     pub enemies: HashMap<String, EnemyDef>,
+    #[serde(default)]
+    pub boss: Option<BossDef>,
 }
 
 /// One timed atmosphere section (sun, fog, sandstorm).

@@ -15,9 +15,11 @@ pub mod timeline;
 
 use bevy::prelude::*;
 
+use crate::boss::sandworm::{Sandworm, spawn_sandworm};
 use crate::core::GameSet;
 use crate::enemies::{SwarmMember, SwarmRegistry, spawn_enemy};
 use crate::mechanics::powerups::{PowerupAssets, spawn_powerup};
+use crate::render::models::ModelLibrary;
 use crate::state::AppState;
 
 use data::{EventKind, LevelData, load_level};
@@ -85,16 +87,28 @@ fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppSta
 /// Turns due timeline events into queued spawns or immediate powerups.
 ///
 /// Enemy spawns are queued so `count`/`interval` groups stagger over time;
-/// powerups spawn at once. The boss event is logged only until Task 14.
+/// powerups and the boss spawn at once.
 fn enqueue_level_events(
     level: Res<LevelData>,
     clock: Res<LevelClock>,
     mut pending: ResMut<PendingSpawns>,
     mut swarms: ResMut<SwarmRegistry>,
     assets: Res<PowerupAssets>,
+    terrain: Option<Res<TerrainProfile>>,
+    models: Option<Res<ModelLibrary>>,
+    bosses: Query<(), With<Sandworm>>,
     mut commands: Commands,
 ) {
-    for event in due_events(&level.events, clock.prev_t, clock.t) {
+    // A boss on the checkpoint boundary must return when that checkpoint is
+    // restarted. Regular events keep their half-open interval semantics.
+    let checkpoint_boss = level.events.iter().filter(|event| {
+        clock.t != 0.0
+            && clock.prev_t == clock.t
+            && event.t == clock.t
+            && matches!(event.kind, EventKind::Boss)
+    });
+    let mut boss_spawned = !bosses.is_empty();
+    for event in due_events(&level.events, clock.prev_t, clock.t).chain(checkpoint_boss) {
         match &event.kind {
             EventKind::Spawn {
                 enemy,
@@ -119,10 +133,15 @@ fn enqueue_level_events(
             EventKind::Powerup { kind, at } => {
                 spawn_powerup(&mut commands, *kind, *at, &assets);
             }
-            EventKind::Boss => {
-                // TODO(Task 14): spawn the sandworm boss.
-                info!("Boss event at t={} (spawning arrives in Task 14)", event.t);
+            EventKind::Boss if !boss_spawned => {
+                if let (Some(def), Some(terrain), Some(models)) =
+                    (&level.boss, &terrain, &models)
+                {
+                    spawn_sandworm(&mut commands, def, terrain, &clock, models);
+                    boss_spawned = true;
+                }
             }
+            EventKind::Boss => {}
         }
     }
 }

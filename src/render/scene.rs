@@ -17,7 +17,8 @@ use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{
-    Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLight, GlobalAmbientLight, SunDisk,
+    AmbientLight, Atmosphere, AtmosphereEnvironmentMapLight, DirectionalLight,
+    GeneratedEnvironmentMapLight, SunDisk,
 };
 use bevy::pbr::{AtmosphereSettings, DistanceFog, FogFalloff};
 use bevy::post_process::bloom::Bloom;
@@ -29,9 +30,12 @@ use crate::core::PLAY_HALF_H;
 use crate::core::camera_fit::camera_distance;
 use crate::level::data::{LevelData, SectionDef};
 use crate::level::terrain::TerrainProfile;
-use crate::level::timeline::{CurrentSection, SectionChanged};
+use crate::level::timeline::{CurrentSection, LevelClock, SectionChanged, render_distance};
 
+use super::heat_haze::{CAMERA_NEAR, HeatHaze};
+use super::desert_sky::DesertSkyPlugin;
 use super::materials::{GameplayMaterials, setup_gameplay_materials};
+use super::vfx::ScreenShake;
 use super::terrain_mesh::{
     follow_terrain_chunks, setup_terrain_materials, spawn_terrain_chunks,
 };
@@ -44,6 +48,10 @@ pub const MAX_TILT_DEG: f32 = 1.5;
 pub const LIGHTING_TRANSITION_SECS: f32 = 3.0;
 /// Fog density used before a level section provides one.
 pub const FALLBACK_FOG_DENSITY: f32 = 0.005;
+/// Fog density a sandstorm section ramps up to.
+pub const SANDSTORM_FOG_DENSITY: f32 = 0.05;
+/// How long the ramp into (or out of) a sandstorm takes.
+pub const SANDSTORM_TRANSITION_SECS: f32 = 4.0;
 /// Warm sunlight. The atmosphere supplies the ambient and reflection light.
 pub const SUN_ILLUMINANCE: f32 = 32_000.0;
 /// Weak warm ambient fill, on top of the atmosphere environment map.
@@ -55,6 +63,9 @@ pub const FILL_ILLUMINANCE: f32 = 3_500.0;
 const PITCH_SMOOTH_RATE: f32 = 6.0;
 /// Aspect used until a window reports its size.
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
+/// Distance from the mouth at which the camera is entirely under cover.
+const CAVE_DAYLIGHT_REACH: f32 = 42.0;
+const CAVE_DAYLIGHT: f32 = 0.025;
 
 /// Marker for the scene camera entity.
 #[derive(Component, Debug, Clone, Copy)]
@@ -64,9 +75,17 @@ pub struct SceneCamera;
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SunLight;
 
+#[derive(Component)]
+pub(super) struct FillLight;
+
 /// The warm sand colour of the distance fog.
 pub fn fog_color() -> Color {
     Color::srgb(0.80, 0.62, 0.42)
+}
+
+/// The orange-brown dust colour of the sandstorm fog.
+pub fn sandstorm_fog_color() -> Color {
+    Color::srgb(0.72, 0.45, 0.24)
 }
 
 /// Camera fit values, refreshed when the window is resized.
@@ -121,6 +140,9 @@ pub struct LightingState {
     pub sun_color: Color,
     pub sun_elevation_deg: f32,
     pub fog_density: f32,
+    pub fog_color: Color,
+    /// Whether the section is a sandstorm; it also sets the blend time.
+    pub sandstorm: bool,
 }
 
 impl Default for LightingState {
@@ -131,32 +153,60 @@ impl Default for LightingState {
             sun_color: Color::srgb(1.0, 0.70, 0.42),
             sun_elevation_deg: 12.0,
             fog_density: FALLBACK_FOG_DENSITY,
+            fog_color: fog_color(),
+            sandstorm: false,
         }
     }
 }
 
 impl LightingState {
-    /// Reads a section's atmosphere values.
+    /// Reads a section's atmosphere values. A sandstorm section always
+    /// thickens the fog to [`SANDSTORM_FOG_DENSITY`] with dust-coloured fog.
     pub fn from_section(section: &SectionDef) -> Self {
+        let (fog_density, fog_color) = if section.sandstorm {
+            (SANDSTORM_FOG_DENSITY, sandstorm_fog_color())
+        } else {
+            (section.fog_density.max(0.0), fog_color())
+        };
         Self {
             sun_color: Color::srgb(section.sun_color[0], section.sun_color[1], section.sun_color[2]),
             sun_elevation_deg: section.sun_elevation_deg,
-            fog_density: section.fog_density.max(0.0),
+            fog_density,
+            fog_color,
+            sandstorm: section.sandstorm,
+        }
+    }
+
+    /// Blend time from `self` to `target`: a sandstorm coming or going takes
+    /// [`SANDSTORM_TRANSITION_SECS`], every other change
+    /// [`LIGHTING_TRANSITION_SECS`].
+    fn transition_secs(&self, target: &Self) -> f32 {
+        if self.sandstorm != target.sandstorm {
+            SANDSTORM_TRANSITION_SECS
+        } else {
+            LIGHTING_TRANSITION_SECS
         }
     }
 
     fn lerp(self, other: Self, t: f32) -> Self {
-        let from = self.sun_color.to_linear();
-        let to = other.sun_color.to_linear();
         let channel = |a: f32, b: f32| a + (b - a) * t;
+        let mix = |a: Color, b: Color| {
+            if t >= 1.0 {
+                return b;
+            }
+            let (a, b) = (a.to_linear(), b.to_linear());
+            Color::LinearRgba(LinearRgba::rgb(
+                channel(a.red, b.red),
+                channel(a.green, b.green),
+                channel(a.blue, b.blue),
+            ))
+        };
         Self {
-            sun_color: Color::LinearRgba(LinearRgba::rgb(
-                channel(from.red, to.red),
-                channel(from.green, to.green),
-                channel(from.blue, to.blue),
-            )),
+            sun_color: mix(self.sun_color, other.sun_color),
             sun_elevation_deg: channel(self.sun_elevation_deg, other.sun_elevation_deg),
             fog_density: channel(self.fog_density, other.fog_density),
+            fog_color: mix(self.fog_color, other.fog_color),
+            sandstorm: other.sandstorm,
         }
     }
 }
@@ -168,6 +218,7 @@ pub struct SceneLighting {
     to: LightingState,
     current: LightingState,
     progress: f32,
+    duration: f32,
     transitioning: bool,
     initialised: bool,
 }
@@ -180,6 +231,7 @@ impl Default for SceneLighting {
             to: default,
             current: default,
             progress: 1.0,
+            duration: LIGHTING_TRANSITION_SECS,
             transitioning: false,
             initialised: false,
         }
@@ -189,6 +241,7 @@ impl Default for SceneLighting {
 impl SceneLighting {
     /// Starts a blend from the current state to `target`.
     fn begin(&mut self, target: LightingState) {
+        self.duration = self.current.transition_secs(&target);
         self.from = self.current;
         self.to = target;
         self.progress = 0.0;
@@ -203,6 +256,23 @@ impl SceneLighting {
         self.progress = 1.0;
         self.transitioning = false;
         self.initialised = true;
+    }
+
+    /// Advances an active blend by `dt` seconds.
+    fn step(&mut self, dt: f32) {
+        if !self.transitioning {
+            return;
+        }
+        self.progress = (self.progress + dt / self.duration.max(1e-3)).min(1.0);
+        self.current = self.from.lerp(self.to, smoothstep(self.progress));
+        if self.progress >= 1.0 {
+            self.transitioning = false;
+        }
+    }
+
+    /// The blended lighting this frame.
+    pub fn current(&self) -> LightingState {
+        self.current
     }
 }
 
@@ -302,7 +372,7 @@ fn setup_scene(
         Projection::Perspective(PerspectiveProjection {
             fov: rig.fov,
             aspect_ratio: rig.aspect,
-            near: 0.1,
+            near: CAMERA_NEAR,
             far: 2000.0,
             ..default()
         }),
@@ -321,6 +391,12 @@ fn setup_scene(
         },
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
+        AmbientLight {
+            color: Color::srgb(0.85, 0.63, 0.44),
+            brightness: AMBIENT_FILL_BRIGHTNESS,
+            ..default()
+        },
+        HeatHaze::default(),
     ));
 
     commands.spawn((
@@ -338,6 +414,7 @@ fn setup_scene(
     // A weak cool fill from the camera side lifts the shadowed faces of the
     // ships and enemies. No shadows: it must not compete with the sun.
     commands.spawn((
+        FillLight,
         DirectionalLight {
             color: Color::srgb(0.48, 0.62, 0.88),
             illuminance: FILL_ILLUMINANCE,
@@ -346,14 +423,6 @@ fn setup_scene(
         },
         fill_transform(),
     ));
-
-    // The atmosphere environment map is the main ambient source; this warm
-    // fill keeps the shadowed sand from going muddy brown.
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.85, 0.63, 0.44),
-        brightness: AMBIENT_FILL_BRIGHTNESS,
-        ..default()
-    });
 
     if let Some(media) = media.as_mut() {
         let medium = media.add(ScatteringMedium::earth(256, 256));
@@ -390,6 +459,7 @@ fn apply_camera_tilt(
     time: Res<Time>,
     rig: Res<CameraRig>,
     mut tilt: ResMut<CameraTilt>,
+    shake: Option<Res<ScreenShake>>,
     mut cameras: Query<&mut Transform, With<SceneCamera>>,
 ) {
     tilt.current_pitch_deg = smooth_pitch(
@@ -398,7 +468,10 @@ fn apply_camera_tilt(
         time.delta_secs(),
     );
     let pitch = tilt.current_pitch_deg.to_radians();
-    let transform = tilted_transform(rig.base_distance, pitch);
+    let mut transform = tilted_transform(rig.base_distance, pitch);
+    if let Some(shake) = shake {
+        transform.translation += shake.offset(time.elapsed_secs()).extend(0.0);
+    }
     for mut camera_transform in &mut cameras {
         *camera_transform = transform;
     }
@@ -426,31 +499,63 @@ fn update_lighting_targets(
     }
 }
 
-/// Blends the scene lighting and applies it to the sun and the distance fog.
-fn advance_scene_lighting(
+fn cave_daylight(terrain: &TerrainProfile, x: f32) -> f32 {
+    let depth = terrain
+        .ceiling_ranges()
+        .map(|(start, end)| (x - start).min(end - x))
+        .fold(0.0, f32::max);
+    let cover = smoothstep(depth / CAVE_DAYLIGHT_REACH);
+    1.0 + (CAVE_DAYLIGHT - 1.0) * cover
+}
+
+/// Blends section lighting and attenuates daylight under the cave roof.
+pub(super) fn advance_scene_lighting(
     time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    terrain: Option<Res<TerrainProfile>>,
+    clock: Option<Res<LevelClock>>,
     mut lighting: ResMut<SceneLighting>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), With<SunLight>>,
-    mut cameras: Query<&mut DistanceFog, With<SceneCamera>>,
+    mut fills: Query<&mut DirectionalLight, (With<FillLight>, Without<SunLight>)>,
+    mut cameras: Query<
+        (&mut DistanceFog, &mut AmbientLight, Option<&mut GeneratedEnvironmentMapLight>),
+        With<SceneCamera>,
+    >,
 ) {
-    if lighting.transitioning {
-        lighting.progress =
-            (lighting.progress + time.delta_secs() / LIGHTING_TRANSITION_SECS).min(1.0);
-        let t = smoothstep(lighting.progress);
-        lighting.current = lighting.from.lerp(lighting.to, t);
-        if lighting.progress >= 1.0 {
-            lighting.transitioning = false;
-        }
-    }
+    lighting.step(time.delta_secs());
 
     let state = lighting.current;
+    let x = render_distance(clock.as_deref(), &fixed);
+    let daylight = terrain
+        .as_deref()
+        .map_or(1.0, |terrain| cave_daylight(terrain, x));
     for (mut sun, mut transform) in &mut suns {
         sun.color = state.sun_color;
-        sun.illuminance = SUN_ILLUMINANCE;
+        sun.illuminance = SUN_ILLUMINANCE * daylight;
         *transform = sun_transform(state.sun_elevation_deg);
     }
 
-    for mut fog in &mut cameras {
+    for mut fill in &mut fills {
+        fill.illuminance = FILL_ILLUMINANCE * daylight;
+    }
+    for (mut fog, mut ambient, environment) in &mut cameras {
+        let color = state.fog_color.to_linear();
+        let sun_glow = fog.directional_light_color.to_linear();
+        fog.color = Color::linear_rgb(
+            color.red * daylight,
+            color.green * daylight,
+            color.blue * daylight,
+        );
+        fog.directional_light_color = Color::LinearRgba(LinearRgba {
+            alpha: 0.35 * daylight,
+            ..sun_glow
+        });
+        ambient.brightness = AMBIENT_FILL_BRIGHTNESS * daylight;
+        if let Some(mut environment) = environment
+            && environment.intensity != daylight
+        {
+            environment.intensity = daylight;
+        }
         match &mut fog.falloff {
             FogFalloff::ExponentialSquared { density } => *density = state.fog_density,
             other => *other = FogFalloff::ExponentialSquared { density: state.fog_density },
@@ -479,7 +584,8 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CameraRig>()
+        app.add_plugins(DesertSkyPlugin)
+            .init_resource::<CameraRig>()
             .init_resource::<CameraTilt>()
             .init_resource::<SceneLighting>()
             .init_resource::<GameplayMaterials>()
@@ -553,6 +659,61 @@ mod tests {
         let naive = base / pitch.cos();
         let compensated = tilt_distance(base, pitch);
         assert!(compensated >= naive, "compensation should cover the tilt");
+    }
+
+    fn section(fog_density: f32, sandstorm: bool) -> SectionDef {
+        SectionDef {
+            name: "test".into(),
+            start: 0.0,
+            sun_elevation_deg: 20.0,
+            sun_color: [1.0, 0.8, 0.6],
+            fog_density,
+            sandstorm,
+        }
+    }
+
+    #[test]
+    fn cave_light_fades_in_and_out_at_the_roof_edges() {
+        let level = crate::level::data::parse_level(include_str!("../../assets/levels/desert.ron"))
+            .expect("desert.ron should parse");
+        let terrain = TerrainProfile::from_def(&level.terrain);
+        let (start, end) = terrain.ceiling_ranges().next().expect("desert cave");
+        let middle = (start + end) / 2.0;
+        assert_eq!(cave_daylight(&terrain, start - 1.0), 1.0);
+        assert_eq!(cave_daylight(&terrain, end + 1.0), 1.0);
+        let inside = cave_daylight(&terrain, middle);
+        let entering = cave_daylight(&terrain, start + CAVE_DAYLIGHT_REACH / 2.0);
+        let leaving = cave_daylight(&terrain, end - CAVE_DAYLIGHT_REACH / 2.0);
+        assert!(inside <= 0.03 && entering > inside && entering < 1.0);
+        assert!((entering - leaving).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sandstorm_fog_ramps_to_target_over_four_seconds() {
+        let mut lighting = SceneLighting::default();
+        lighting.snap(LightingState::from_section(&section(0.004, false)));
+        lighting.begin(LightingState::from_section(&section(0.004, true)));
+
+        lighting.step(2.0);
+        let mid = lighting.current.fog_density;
+        assert!(mid > 0.004 && mid < SANDSTORM_FOG_DENSITY, "mid-ramp density {mid}");
+
+        lighting.step(1.9);
+        assert!(lighting.current.fog_density < SANDSTORM_FOG_DENSITY, "still ramping at 3.9 s");
+
+        lighting.step(0.2);
+        assert!((lighting.current.fog_density - SANDSTORM_FOG_DENSITY).abs() < 1e-6);
+        assert_eq!(lighting.current.fog_color, sandstorm_fog_color());
+    }
+
+    #[test]
+    fn calm_sections_keep_three_second_blend() {
+        let mut lighting = SceneLighting::default();
+        lighting.snap(LightingState::from_section(&section(0.004, false)));
+        lighting.begin(LightingState::from_section(&section(0.010, false)));
+        lighting.step(3.01);
+        assert!((lighting.current.fog_density - 0.010).abs() < 1e-6);
+        assert_eq!(lighting.current.fog_color, fog_color());
     }
 
     #[test]

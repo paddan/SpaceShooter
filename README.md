@@ -39,13 +39,18 @@ The game finds `assets/` through `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (s
 |---|---|---|---|
 | Move | WASD / arrow keys | Left stick, D-pad | The ship flies towards the cursor at normal speed once the mouse has clearly moved. A held direction on the keyboard or gamepad always takes over. |
 | Fire | Space / J | South (A / Cross) | Left button |
-| Parry (costs 50 % of the graze meter) | K / Right Shift | East (B / Circle), RB | – |
-| Focus (slower, shows the hitbox) | Left Shift | LB / LT | – |
+| Parry (costs 50 % of the graze meter) | K / Right Shift | East (B / Circle), RB | Right button |
+| Focus (slower, shows the hitbox and graze ring) | Left Shift | LB / LT | – |
 | Pause | Esc | Start | – |
 | Start the game from the menu | Enter | – | – |
 | Fullscreen | Cmd+F | – | – |
 
 The game pauses automatically when the window loses focus or a gamepad is disconnected.
+The pointer is captured during play. Escape pauses and releases it, and pressing Escape again resumes and captures it. Victory and game over also release the pointer.
+
+**Graze and parry.** Fly close to an enemy bullet to earn graze charge. Focus shows the white hitbox and the cyan graze ring. At 50% charge, wait until enemy bullets are near the ship and press Parry to send them back. A lightning pickup adds 25% charge.
+
+**Pickups.** The double chevrons upgrade the weapon, the lightning bolt charges graze, and the plus sign grants an extra life. The six weapons are Pulse, Trident, Fan, Twin Lance, Crossfire and Storm.
 
 ## Development
 

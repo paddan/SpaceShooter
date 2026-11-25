@@ -40,6 +40,13 @@ pub struct TerrainProfile {
 }
 
 impl TerrainProfile {
+    /// Level-coordinate extents of the overhead rock spans.
+    pub(crate) fn ceiling_ranges(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.ceilings.iter().filter_map(|points| {
+            Some((points.first()?.0, points.last()?.0))
+        })
+    }
+
     /// Builds a profile from the level's terrain definition.
     pub fn from_def(def: &TerrainDef) -> Self {
         Self {

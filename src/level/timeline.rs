@@ -6,6 +6,7 @@
 
 use bevy::prelude::*;
 
+use crate::boss::{BossHealth, sandworm::BossPart};
 use crate::combat::Bullet;
 use crate::enemies::{Enemy, SwarmRegistry};
 use crate::mechanics::powerups::Powerup;
@@ -106,7 +107,7 @@ pub fn section_at(sections: &[SectionDef], t: f32) -> usize {
 
 /// Rewinds the level to the start of section `idx`.
 ///
-/// Despawns every enemy, bullet and powerup, drops queued spawns, moves the
+/// Despawns enemies, bullets, powerups and boss parts, drops queued spawns, moves the
 /// clock to the section start and publishes [`SectionChanged`]. The caller is
 /// responsible for anything else that should reset (score, player state).
 pub fn restart_from_section(world: &mut World, idx: usize) {
@@ -121,13 +122,16 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
     };
 
     let doomed: Vec<Entity> = {
-        let mut query =
-            world.query_filtered::<Entity, Or<(With<Enemy>, With<Bullet>, With<Powerup>)>>();
+        let mut query = world.query_filtered::<
+            Entity,
+            Or<(With<Enemy>, With<Bullet>, With<Powerup>, With<BossPart>)>,
+        >();
         query.iter(world).collect()
     };
     for entity in doomed {
         world.despawn(entity);
     }
+    world.remove_resource::<BossHealth>();
 
     if let Some(mut pending) = world.get_resource_mut::<PendingSpawns>() {
         pending.0.clear();

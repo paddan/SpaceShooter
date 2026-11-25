@@ -22,12 +22,13 @@ pub enum Action {
 pub fn default_input_map() -> InputMap<Action> {
     let mut map = InputMap::default();
 
-    // Keyboard (and left mouse button for the mouse-control scheme).
+    // Keyboard and mouse.
     map.insert(Action::Fire, KeyCode::Space)
         .insert(Action::Fire, KeyCode::KeyJ)
         .insert(Action::Fire, MouseButton::Left)
         .insert(Action::Parry, KeyCode::KeyK)
         .insert(Action::Parry, KeyCode::ShiftRight)
+        .insert(Action::Parry, MouseButton::Right)
         .insert(Action::Focus, KeyCode::ShiftLeft)
         .insert(Action::Pause, KeyCode::Escape);
 
@@ -69,6 +70,13 @@ mod tests {
         let dual_axes = map.get_dual_axislike(&Action::Move).unwrap();
         // WASD, arrow keys, D-pad and left stick.
         assert_eq!(dual_axes.len(), 4);
+    }
+
+    #[test]
+    fn right_mouse_button_is_bound_to_parry() {
+        let map = default_input_map();
+        let right_click: Box<dyn Buttonlike> = Box::new(MouseButton::Right);
+        assert!(map.get_buttonlike(&Action::Parry).unwrap().contains(&right_click));
     }
 
     #[test]

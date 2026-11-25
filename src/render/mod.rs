@@ -6,10 +6,15 @@
 //! missing, which is the case in the `MinimalPlugins` test apps.
 
 pub mod capture;
+mod desert_sky;
+pub mod heat_haze;
 pub mod materials;
 pub mod models;
+pub mod particle_textures;
+pub mod projectiles;
 pub mod scene;
 pub mod terrain_mesh;
+pub mod vfx;
 
 pub use materials::GameplayMaterials;
 pub use models::{ModelLibrary, ModelsPlugin, NoFogScene, PlaceholderModel};

@@ -6,6 +6,9 @@
 //! player's ship centre (not the smaller hitbox). Their effect is applied
 //! through [`apply_powerup`].
 
+use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::time::Fixed;
 use serde::Deserialize;
@@ -19,6 +22,7 @@ use crate::mechanics::graze::{GRAZE_METER_MAX, GrazeMeter};
 use crate::mechanics::lives::Lives;
 use crate::mechanics::score::{Score, add_score};
 use crate::player::Player;
+use crate::render::materials::powerup_material;
 
 /// What a dropped powerup grants when collected.
 #[derive(Deserialize, Clone, Copy, Debug, Component, PartialEq, Eq)]
@@ -50,36 +54,13 @@ pub const WEAPON_FULL_SCORE: u32 = 1000;
 /// Drift speed used when no level data is loaded (matches the desert level).
 pub const FALLBACK_SCROLL_SPEED: f32 = 4.0;
 
-/// Render scale of the placeholder pickup.
-const PICKUP_SCALE: f32 = 0.45;
-
-/// Shared placeholder visuals for powerups.
-///
-/// Mirrors [`BulletAssets`](crate::combat::BulletAssets): the default holds
-/// empty handles so headless test apps need no asset resources.
-/// [`setup_powerup_assets`] fills in real handles at startup. Task 12 replaces
-/// the placeholders with real models.
+/// Shared badge, outline and icons for the world-space powerups.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct PowerupAssets {
-    /// Unit sphere, scaled per pickup.
-    pub mesh: Handle<Mesh>,
-    /// Weapon powerup, warm gold.
-    pub weapon_material: Handle<StandardMaterial>,
-    /// Graze powerup, cyan.
-    pub graze_material: Handle<StandardMaterial>,
-    /// Extra-life powerup, green.
-    pub life_material: Handle<StandardMaterial>,
-}
-
-impl PowerupAssets {
-    /// The material for `kind`.
-    fn material(&self, kind: PowerupKind) -> Handle<StandardMaterial> {
-        match kind {
-            PowerupKind::Weapon => self.weapon_material.clone(),
-            PowerupKind::Graze => self.graze_material.clone(),
-            PowerupKind::ExtraLife => self.life_material.clone(),
-        }
-    }
+    plate: Handle<Mesh>,
+    rim: Handle<Mesh>,
+    backdrop: Handle<StandardMaterial>,
+    icons: [(Handle<Mesh>, Handle<StandardMaterial>); 3],
 }
 
 /// Spawns a powerup of `kind` at `at` with all gameplay components and visuals.
@@ -89,16 +70,37 @@ pub fn spawn_powerup(
     at: Vec2,
     assets: &PowerupAssets,
 ) -> Entity {
-    commands
-        .spawn((
-            Powerup(kind),
-            PlanePos::new(at),
-            Depth(0.0),
-            Transform::from_xyz(at.x, at.y, 0.0).with_scale(Vec3::splat(PICKUP_SCALE)),
-            Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.material(kind)),
-        ))
-        .id()
+    let mut pickup = commands.spawn((
+        Powerup(kind),
+        PlanePos::new(at),
+        Depth(0.0),
+        Transform::from_xyz(at.x, at.y, 0.0),
+        Visibility::default(),
+    ));
+    if assets.plate != Handle::default() {
+        let (icon, ink) = &assets.icons[match kind {
+            PowerupKind::Weapon => 0,
+            PowerupKind::Graze => 1,
+            PowerupKind::ExtraLife => 2,
+        }];
+        pickup.with_children(|badge| {
+            badge.spawn((
+                Mesh3d(assets.plate.clone()),
+                MeshMaterial3d(assets.backdrop.clone()),
+                Transform::from_xyz(0.0, 0.0, 0.12),
+                NotShadowCaster,
+            ));
+            for mesh in [&assets.rim, icon] {
+                badge.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(ink.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.14),
+                    NotShadowCaster,
+                ));
+            }
+        });
+    }
+    pickup.id()
 }
 
 /// Grants the effect of a collected powerup.
@@ -130,7 +132,29 @@ pub fn apply_powerup(
     }
 }
 
-/// Creates the shared placeholder pickup mesh and materials.
+/// Draws thick polyline strokes in the camera-facing XY plane.
+fn icon_mesh(strokes: &[&[[f32; 2]]]) -> Mesh {
+    let mut vertices = Vec::new();
+    for stroke in strokes {
+        for edge in stroke.windows(2) {
+            let a = Vec2::from_array(edge[0]);
+            let b = Vec2::from_array(edge[1]);
+            let along = (b - a).normalize() * 0.043;
+            let half = along.perp();
+            let start = a - along;
+            let end = b + along;
+            vertices.extend(
+                [start - half, end - half, end + half, start - half, end + half, start + half]
+                    .map(|point| point.extend(0.0).to_array()),
+            );
+        }
+    }
+    let normals = vec![Vec3::Z.to_array(); vertices.len()];
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+}
+
 fn setup_powerup_assets(
     mut commands: Commands,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
@@ -140,37 +164,29 @@ fn setup_powerup_assets(
         return;
     };
 
-    let mesh = meshes.add(Sphere::new(1.0));
-
-    let weapon_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.82, 0.25),
-        emissive: LinearRgba::rgb(8.0, 5.0, 0.6),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
+    let designs: [(PowerupKind, &[&[[f32; 2]]]); 3] = [
+        (PowerupKind::Weapon, &[
+            &[[-0.29, -0.11], [0.0, 0.14], [0.29, -0.11]],
+            &[[-0.29, 0.11], [0.0, 0.36], [0.29, 0.11]],
+        ]),
+        (PowerupKind::Graze, &[&[[0.11, 0.34], [-0.19, 0.02], [0.16, 0.02], [-0.12, -0.33]]]),
+        (PowerupKind::ExtraLife, &[&[[-0.28, 0.0], [0.28, 0.0]], &[[0.0, -0.28], [0.0, 0.28]]]),
+    ];
+    let icons = designs.map(|(kind, strokes)| {
+        let mut ink = powerup_material(kind);
+        ink.emissive *= 0.17; // Bloom leaves the symbols' edges distinct.
+        (meshes.add(icon_mesh(strokes)), materials.add(ink))
     });
-
-    let graze_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.9, 1.0),
-        emissive: LinearRgba::rgb(0.7, 6.5, 9.0),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    });
-
-    let life_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.35, 1.0, 0.45),
-        emissive: LinearRgba::rgb(0.8, 7.0, 1.2),
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    });
-
     commands.insert_resource(PowerupAssets {
-        mesh,
-        weapon_material,
-        graze_material,
-        life_material,
+        plate: meshes.add(Circle::new(0.58)),
+        rim: meshes.add(Annulus::new(0.51, 0.58)),
+        backdrop: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.07, 0.065, 0.09),
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        }),
+        icons,
     });
 }
 
@@ -356,7 +372,7 @@ mod tests {
 
     #[test]
     fn weapon_powerup_levels_up_and_caps_with_score() {
-        let mut weapon = WeaponLevel(2);
+        let mut weapon = WeaponLevel(MAX_WEAPON_LEVEL - 1);
         let mut graze = GrazeMeter::default();
         let mut lives = Lives(3);
         let mut score = Score {
@@ -371,7 +387,7 @@ mod tests {
             &mut lives,
             &mut score,
         );
-        assert_eq!(weapon.0, 3, "level 2 becomes level 3");
+        assert_eq!(weapon.0, MAX_WEAPON_LEVEL);
         assert_eq!(score.points, 0, "no score while the weapon can still grow");
 
         apply_powerup(
@@ -381,7 +397,7 @@ mod tests {
             &mut lives,
             &mut score,
         );
-        assert_eq!(weapon.0, 3, "the weapon level stays capped at 3");
+        assert_eq!(weapon.0, MAX_WEAPON_LEVEL);
         assert_eq!(
             score.points, 2000,
             "a weapon powerup at max level awards 1000 times the multiplier"
