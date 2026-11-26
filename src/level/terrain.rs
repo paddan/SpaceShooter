@@ -30,11 +30,31 @@ pub const TERRAIN_CRASH_RADIUS: f32 = 0.5;
 /// Minimum knot distance, so duplicate samples cannot divide by zero.
 const MIN_KNOT: f32 = 1e-4;
 
+/// Asks the terrain mesh to rebuild every chunk from level x `from_x` on.
+///
+/// A freshly loaded profile rebuilds everything ([`TerrainRebuild::ALL`]). A
+/// level handoff rebuilds only chunks far enough ahead to be off screen, so
+/// the next level's ground and biome appear soon without anything visible
+/// changing.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct TerrainRebuild {
+    pub from_x: f32,
+}
+
+impl TerrainRebuild {
+    /// Rebuild every chunk.
+    pub const ALL: TerrainRebuild = TerrainRebuild { from_x: f32::NEG_INFINITY };
+}
+
 /// A level's terrain, sampled and ready for collision and spawn queries.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct TerrainProfile {
     /// Ground samples `(x, y)`, ordered by x. May be empty.
     ground: Vec<(f32, f32)>,
+    /// Ground of following levels, each a spline that takes over from its
+    /// first sample's x. Kept apart so splicing a level on never bends the
+    /// spline the player has already flown over.
+    later_ground: Vec<Vec<(f32, f32)>>,
     /// Overhead spans, each ordered by x. May be empty.
     ceilings: Vec<Vec<(f32, f32)>>,
 }
@@ -47,10 +67,38 @@ impl TerrainProfile {
         })
     }
 
+    /// Splices a following level's terrain onto this profile at `origin`.
+    ///
+    /// From `origin` on, the ground follows `def`, shifted
+    /// right by `origin` and vertically so its first ground sample meets this
+    /// profile's height at `origin`. Old ceilings that start at or past
+    /// `origin` are dropped; the new ones move by the same offset. An
+    /// empty ground definition leaves the profile untouched.
+    pub fn append(&mut self, def: &TerrainDef, origin: f32) {
+        let Some(&(_, first_y)) = def.ground.first() else {
+            return;
+        };
+        let join_y = self.ground_y(origin);
+        let dy = join_y - first_y;
+        let shift = |&(x, y): &(f32, f32)| (x + origin, y + dy);
+        self.later_ground
+            .retain(|points| points.first().is_some_and(|&(x, _)| x < origin));
+        self.later_ground.push(def.ground.iter().map(shift).collect());
+        // Roofs the old level had not reached yet belong to its future.
+        self.ceilings
+            .retain(|points| points.first().is_some_and(|&(x, _)| x < origin));
+        self.ceilings.extend(
+            def.ceiling
+                .iter()
+                .map(|span| span.points.iter().map(shift).collect()),
+        );
+    }
+
     /// Builds a profile from the level's terrain definition.
     pub fn from_def(def: &TerrainDef) -> Self {
         Self {
             ground: def.ground.clone(),
+            later_ground: Vec::new(),
             ceilings: def
                 .ceiling
                 .iter()
@@ -64,7 +112,13 @@ impl TerrainProfile {
     /// Outside the sampled range the nearest end sample is used. A profile
     /// without ground reports the bottom of the playfield, i.e. no ground.
     pub fn ground_y(&self, x: f32) -> f32 {
-        spline_y(&self.ground, x).unwrap_or(-PLAY_HALF_H)
+        let piece = self
+            .later_ground
+            .iter()
+            .rev()
+            .find(|points| points.first().is_some_and(|&(start, _)| start <= x))
+            .unwrap_or(&self.ground);
+        spline_y(piece, x).unwrap_or(-PLAY_HALF_H)
     }
 
     /// Ceiling height at level x, or `None` outside every overhead span.
@@ -208,6 +262,47 @@ mod tests {
                     points: points.to_vec(),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn append_is_continuous_at_origin() {
+        let desert = def(&[(0.0, -5.0), (100.0, -4.0)], &[]);
+        let mut p = TerrainProfile::from_def(&desert);
+        p.append(&def(&[(0.0, -2.0), (300.0, -2.0), (400.0, -3.0)], &[]), 150.0);
+        assert!((p.ground_y(150.0) - -4.0).abs() < 1e-4);
+        assert!((p.ground_y(450.0) - -4.0).abs() < 1e-4, "{}", p.ground_y(450.0));
+        assert!((p.ground_y(550.0) - -5.0).abs() < 1e-4, "{}", p.ground_y(550.0));
+        let before = TerrainProfile::from_def(&desert);
+        assert!((p.ground_y(50.0) - before.ground_y(50.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn append_shifts_ceilings_with_the_ground() {
+        let mut p = TerrainProfile::from_def(&def(&[(0.0, -5.0)], &[]));
+        p.append(&def(&[(0.0, -2.0)], &[&[(10.0, 4.0), (20.0, 4.0)]]), 100.0);
+        assert_eq!(p.ceiling_ranges().collect::<Vec<_>>(), vec![(110.0, 120.0)]);
+        assert!((p.ceiling_y(115.0).unwrap() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn append_drops_old_ceilings_past_origin() {
+        let mut p = TerrainProfile::from_def(&def(
+            &[(0.0, -5.0)],
+            &[&[(10.0, 4.0), (40.0, 4.0)], &[(220.0, 4.0), (300.0, 4.0)]],
+        ));
+        p.append(&def(&[(0.0, -5.0)], &[]), 100.0);
+        assert_eq!(p.ceiling_ranges().collect::<Vec<_>>(), vec![(10.0, 40.0)]);
+        assert!(p.ceiling_y(250.0).is_none());
+    }
+
+    #[test]
+    fn append_empty_def_is_noop() {
+        let original = TerrainProfile::from_def(&def(&[(0.0, -5.0), (100.0, -4.0)], &[]));
+        let mut p = original.clone();
+        p.append(&TerrainDef::default(), 50.0);
+        for x in [-10.0, 0.0, 50.0, 75.0, 200.0] {
+            assert_eq!(p.ground_y(x), original.ground_y(x));
         }
     }
 

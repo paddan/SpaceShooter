@@ -1,6 +1,7 @@
 //! Sand kicked up under anything that flies low, and dust trails behind
 //! ground vehicles.
 
+use crate::level::biome::BiomeMap;
 use bevy::prelude::*;
 
 use crate::core::{Collider, FIXED_HZ, InPlane, PlanePos};
@@ -65,6 +66,11 @@ pub fn dust_amount(height_above_ground: f32, speed: f32) -> f32 {
     near * near * (0.6 + 0.4 * (speed / FULL_SPEED).min(1.0))
 }
 
+/// Dust left over ground that is `savanna` parts grass: none on full savanna.
+pub fn over_biome(amount: f32, savanna: f32) -> f32 {
+    amount * (1.0 - savanna)
+}
+
 /// Height of `y` above the ground at level x. Cave roofs do not count: the
 /// sand comes from the floor.
 pub fn height_above_ground(terrain: &TerrainProfile, level_x: f32, y: f32) -> f32 {
@@ -79,6 +85,7 @@ fn kick_up_dust(
     clock: Option<Res<LevelClock>>,
     terrain: Option<Res<TerrainProfile>>,
     vfx: Option<Res<VfxAssets>>,
+    biome: Option<Res<BiomeMap>>,
     mut dusters: Query<(&mut KicksUpDust, &PlanePos, Option<&Collider>), With<InPlane>>,
 ) {
     let (Some(clock), Some(terrain), Some(vfx)) = (clock, terrain, vfx) else {
@@ -98,6 +105,8 @@ fn kick_up_dust(
             // Ground vehicles drive left, so their dust trails at +x.
             DustMode::Trail => (TRAIL_DUST, pos.curr.x + radius * 0.8),
         };
+        let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
+        let amount = over_biome(amount, biome.savanna_amount(clock.distance + x));
         if amount <= 0.0 || duster.cooldown > 0.0 || !on_screen(x) {
             continue;
         }
@@ -124,6 +133,13 @@ impl Plugin for GroundDustPlugin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_dust_over_savanna() {
+        assert_eq!(over_biome(0.8, 1.0), 0.0);
+        assert!((over_biome(0.8, 0.25) - 0.6).abs() < 1e-6);
+        assert_eq!(over_biome(0.8, 0.0), 0.8);
+    }
+
     use super::*;
     use crate::level::data::parse_level;
     use crate::level::terrain::TerrainProfile;

@@ -39,6 +39,34 @@ struct CaptureState {
     taken: usize,
     exit_in: Option<f32>,
     player_ready: bool,
+    /// Desert time at which to end the level and fly into the next one, from
+    /// `SPACESHOOTER_CAPTURE_HANDOFF`; capture times then count in that level.
+    handoff: Option<f32>,
+    handed_off: bool,
+    /// The next level's clock has started.
+    in_next: bool,
+}
+
+/// Ends the first level at the configured time so the captures show the next.
+fn capture_handoff(
+    mut state: ResMut<CaptureState>,
+    clock: Option<Res<LevelClock>>,
+    mut done: MessageWriter<crate::level::campaign::LevelComplete>,
+) {
+    let (Some(at), Some(clock)) = (state.handoff, clock) else {
+        return;
+    };
+    if state.handed_off {
+        if clock.t < at {
+            state.in_next = true;
+        }
+        return;
+    }
+    if clock.t >= at {
+        info!("capture: ending the level at t={:.1}", clock.t);
+        done.write(crate::level::campaign::LevelComplete);
+        state.handed_off = true;
+    }
 }
 
 fn capture_path(index: usize) -> PathBuf {
@@ -162,6 +190,9 @@ fn take_screenshots(
     let Some(clock) = clock else {
         return;
     };
+    if state.handoff.is_some() && !state.in_next {
+        return;
+    }
     if state.taken >= state.times.len() || clock.t < state.times[state.taken] {
         return;
     }
@@ -191,6 +222,7 @@ impl Plugin for CapturePlugin {
         info!("SPACESHOOTER_CAPTURE set: automated screenshots enabled");
         app.insert_resource(CaptureState {
             times: capture_times(),
+            handoff: std::env::var("SPACESHOOTER_CAPTURE_HANDOFF").ok().and_then(|t| t.parse().ok()),
             ..default()
         })
             .add_systems(
@@ -199,7 +231,9 @@ impl Plugin for CapturePlugin {
             )
             .add_systems(
                 Update,
-                (prepare_player, test_explosions, test_shots, take_screenshots).run_if(in_state(AppState::Playing)),
+                (prepare_player, test_explosions, test_shots, capture_handoff, take_screenshots)
+                    .chain()
+                    .run_if(in_state(AppState::Playing)),
             );
     }
 }

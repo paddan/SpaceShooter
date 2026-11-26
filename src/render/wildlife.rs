@@ -6,6 +6,7 @@
 //! deterministic, scrolls with the level like the other scenery and keeps
 //! behind the gameplay plane.
 
+use crate::level::biome::BiomeMap;
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
@@ -236,10 +237,10 @@ fn spawn_wildlife(
         let scale = Vec3::splat(spec.scale);
         match spec.kind {
             Wild::Reed | Wild::Skitterer => {
-                let ground = terrain_height(&terrain, spec.level_x, spec.z);
+                let ground = terrain_height(&terrain, BiomeMap::empty(), spec.level_x, spec.z);
                 let transform =
                     Transform::from_xyz(spec.level_x - distance, ground, spec.z).with_scale(scale);
-                commands.entity(entity).insert((SceneryProp { level_x: spec.level_x }, transform));
+                commands.entity(entity).insert((SceneryProp { level_x: spec.level_x, y_offset: 0.0 }, transform));
                 if spec.kind == Wild::Reed {
                     commands.entity(entity).insert(Reed { phase: spec.phase, push: 0.0 });
                 } else {
@@ -327,6 +328,7 @@ fn sway_reeds(
 fn move_skitterers(
     time: Res<Time>,
     terrain: Option<Res<TerrainProfile>>,
+    biome: Option<Res<BiomeMap>>,
     players: Query<&PlanePos, With<Player>>,
     mut critters: Query<(&mut Skitterer, &mut SceneryProp, &mut Transform, Option<&WildRig>)>,
     mut parts: Query<&mut Transform, Without<Skitterer>>,
@@ -353,7 +355,7 @@ fn move_skitterers(
         };
         prop.level_x += speed * dt;
         critter.gait += TAU * speed.abs() * dt / 0.5;
-        transform.translation.y = terrain_height(&terrain, prop.level_x, critter.z);
+        transform.translation.y = terrain_height(&terrain, biome.as_deref().unwrap_or(BiomeMap::empty()), prop.level_x, critter.z);
         // Face the way it runs (the model's nose points along −x).
         transform.rotation = Quat::from_rotation_y(if speed > 0.0 { std::f32::consts::PI } else { 0.0 });
         let Some(rig) = rig else {

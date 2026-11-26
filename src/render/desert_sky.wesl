@@ -4,6 +4,7 @@ struct Sky {
     sun_color: vec4<f32>,
     weather: vec4<f32>,
     clock: vec4<f32>,
+    palette: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sky: Sky;
@@ -35,11 +36,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy / 470.0;
     let t = sky.clock.x;
     let elevation = sky.weather.x;
-    let dust = sky.weather.y;
+    // Over the savanna the daytime sky is clearer and bluer and the dust
+    // haze thins out; dawn and dusk keep their warm colours.
+    let savanna = sky.palette.x;
+    let dust = sky.weather.y * (1.0 - 0.8 * savanna);
     let day = smoothstep(9.0, 29.0, elevation);
     let height = smoothstep(0.005, 0.285, p.y);
-    let horizon = mix(vec3<f32>(0.96, 0.47, 0.21), vec3<f32>(0.53, 0.68, 0.76), day);
-    let zenith = mix(vec3<f32>(0.07, 0.20, 0.40), vec3<f32>(0.045, 0.30, 0.67), day);
+    let day_horizon = mix(vec3<f32>(0.53, 0.68, 0.76), vec3<f32>(0.604, 0.716, 0.787), savanna);
+    let day_zenith = mix(vec3<f32>(0.045, 0.30, 0.67), vec3<f32>(0.084, 0.263, 0.716), savanna);
+    let horizon = mix(vec3<f32>(0.96, 0.47, 0.21), day_horizon, day);
+    let zenith = mix(vec3<f32>(0.07, 0.20, 0.40), day_zenith, day);
     var color = mix(horizon, zenith, height);
     color = mix(color, mix(vec3<f32>(0.75, 0.35, 0.13), vec3<f32>(0.30, 0.20, 0.15), height), dust);
 

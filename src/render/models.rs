@@ -16,6 +16,7 @@
 //! [`LevelClock::distance`] and wrap by [`SCENERY_RECYCLE`] once they pass
 //! [`SCENERY_LEFT_EDGE`], so a level of any length needs exactly one spawn.
 
+use crate::level::biome::BiomeMap;
 use std::collections::{HashMap, HashSet};
 
 use bevy::asset::AssetId;
@@ -168,6 +169,9 @@ pub struct EnvironmentScenery;
 pub struct SceneryProp {
     /// Position on the level's x axis, independent of scroll distance.
     pub level_x: f32,
+    /// Height above the ground surface at the prop's depth, kept when the
+    /// prop wraps to a new x.
+    pub y_offset: f32,
 }
 
 /// One deterministic piece of environment scenery.
@@ -262,13 +266,17 @@ pub fn scenery_layout() -> Vec<ScenerySpec> {
         .collect()
 }
 
-/// Wraps a prop by [`SCENERY_RECYCLE`] once it has passed the left edge.
+/// Wraps a prop by [`SCENERY_RECYCLE`] into the stretch from
+/// [`SCENERY_LEFT_EDGE`] to one recycle length ahead of the camera.
+///
+/// Wrapping works both ways, so props flown far ahead return when the
+/// distance rewinds for a new run.
 pub fn recycle_level_x(level_x: f32, distance: f32) -> f32 {
-    if level_x - distance < SCENERY_LEFT_EDGE {
-        level_x + SCENERY_RECYCLE
-    } else {
-        level_x
+    let relative = level_x - distance - SCENERY_LEFT_EDGE;
+    if (0.0..SCENERY_RECYCLE).contains(&relative) {
+        return level_x;
     }
+    distance + SCENERY_LEFT_EDGE + relative.rem_euclid(SCENERY_RECYCLE)
 }
 
 /// Loads the model library at startup when an asset server is available.
@@ -433,11 +441,12 @@ fn spawn_scenery(
     for spec in scenery_layout() {
         let ground = terrain
             .as_ref()
-            .map_or(-6.0, |terrain| terrain_height(terrain, spec.level_x, spec.z));
+            .map_or(-6.0, |terrain| terrain_height(terrain, BiomeMap::empty(), spec.level_x, spec.z));
         let entity = spawn_model_with_fog(&mut commands, &models, spec.name);
         commands.entity(entity).insert((
             SceneryProp {
                 level_x: spec.level_x,
+                y_offset: spec.y_offset,
             },
             EnvironmentScenery,
             Transform::from_xyz(spec.level_x - distance, ground + spec.y_offset, spec.z)
@@ -447,17 +456,52 @@ fn spawn_scenery(
     }
 }
 
+/// Desert props stay hidden over ground that is mostly savanna.
+pub fn prop_visibility(biome: &BiomeMap, level_x: f32) -> Visibility {
+    if biome.savanna_amount(level_x) > 0.5 {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    }
+}
+
+/// Hides desert scenery and wildlife wherever the ground has turned to savanna.
+///
+/// The map only changes ahead of the camera, so a prop never vanishes on screen.
+fn hide_props_by_biome(
+    biome: Option<Res<BiomeMap>>,
+    mut props: Query<(&SceneryProp, &mut Visibility)>,
+) {
+    let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
+    for (prop, mut visibility) in &mut props {
+        let wanted = prop_visibility(biome, prop.level_x);
+        if *visibility != wanted {
+            *visibility = wanted;
+        }
+    }
+}
+
 /// Scrolls scenery props with the level and wraps them by
 /// [`SCENERY_RECYCLE`] at the left edge.
 fn follow_scenery(
     clock: Option<Res<LevelClock>>,
     fixed: Res<Time<Fixed>>,
+    terrain: Option<Res<TerrainProfile>>,
+    biome: Option<Res<BiomeMap>>,
     mut props: Query<(&mut SceneryProp, &mut Transform)>,
 ) {
     let distance = render_distance(clock.as_deref(), &fixed);
+    let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
 
     for (mut prop, mut transform) in &mut props {
         let level_x = recycle_level_x(prop.level_x, distance);
+        if level_x != prop.level_x
+            && let Some(terrain) = terrain.as_deref()
+        {
+            // Rest on the ground where the prop lands, not where it started.
+            transform.translation.y =
+                terrain_height(terrain, biome, level_x, transform.translation.z) + prop.y_offset;
+        }
         prop.level_x = level_x;
 
         let x = level_x - distance;
@@ -479,7 +523,7 @@ impl Plugin for ModelsPlugin {
                 Update,
                 (
                     spawn_scenery.run_if(resource_exists::<TerrainProfile>),
-                    follow_scenery,
+                    (follow_scenery, hide_props_by_biome).chain(),
                     attach_placeholder_visuals,
                 ),
             )
@@ -489,6 +533,17 @@ impl Plugin for ModelsPlugin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desert_props_hide_when_recycled_into_savanna() {
+        use crate::level::biome::{Biome, BiomeMap};
+        let mut map = BiomeMap::default();
+        map.push(1000.0, Biome::Savanna);
+        assert_eq!(prop_visibility(&map, 900.0), Visibility::Inherited);
+        assert_eq!(prop_visibility(&map, 1040.0), Visibility::Inherited);
+        assert_eq!(prop_visibility(&map, 1060.0), Visibility::Hidden);
+        assert_eq!(prop_visibility(BiomeMap::empty(), 5000.0), Visibility::Inherited);
+    }
+
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
@@ -500,7 +555,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, ModelsPlugin))
             .insert_resource(crate::level::terrain::TerrainProfile::from_def(&data.terrain));
         // A reed or sand runner scrolls as a scenery prop too.
-        app.world_mut().spawn(SceneryProp { level_x: 5.0 });
+        app.world_mut().spawn(SceneryProp { level_x: 5.0, y_offset: 0.0 });
         app.update();
         let world = app.world_mut();
         let scenery = world
@@ -573,6 +628,45 @@ mod tests {
             assert_eq!(a.level_x, b.level_x);
             assert_eq!(a.z, b.z);
         }
+    }
+
+    #[test]
+    fn scenery_wraps_back_after_a_rewind() {
+        // A new run after the savanna rewinds the distance to 0: props far
+        // ahead come back into the stretch the camera will cross.
+        assert_eq!(recycle_level_x(1500.0, 0.0), 300.0);
+        assert_eq!(recycle_level_x(2570.0, 0.0), 170.0);
+        assert_eq!(recycle_level_x(1099.0, 0.0), 1099.0);
+    }
+
+    #[test]
+    fn wrapped_prop_rests_on_the_ground_at_its_new_x() {
+        use crate::level::terrain::TerrainProfile;
+        use crate::level::data::TerrainDef;
+        let profile = TerrainProfile::from_def(&TerrainDef {
+            ground: vec![(0.0, -6.0), (1300.0, -3.0)],
+            ceiling: vec![],
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(profile.clone())
+            .insert_resource(LevelClock { distance: 150.0, prev_distance: 150.0, ..default() })
+            .add_systems(Update, follow_scenery);
+        let prop = app
+            .world_mut()
+            .spawn((
+                SceneryProp { level_x: 0.0, y_offset: -0.5 },
+                Transform::from_xyz(0.0, -6.5, -10.0),
+            ))
+            .id();
+        app.update();
+        let (x, y) = {
+            let p = app.world().get::<SceneryProp>(prop).unwrap();
+            (p.level_x, app.world().get::<Transform>(prop).unwrap().translation.y)
+        };
+        assert_eq!(x, 1200.0);
+        let expected = terrain_height(&profile, BiomeMap::empty(), 1200.0, -10.0) - 0.5;
+        assert!((y - expected).abs() < 1e-4, "{y} vs {expected}");
     }
 
     #[test]

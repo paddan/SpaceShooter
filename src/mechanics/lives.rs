@@ -191,7 +191,7 @@ pub fn continue_game(world: &mut World) {
 /// resource, including the weapon level. The ship is spawned again when
 /// gameplay starts.
 pub fn reset_run(world: &mut World) {
-    restart_from_section(world, 0);
+    crate::level::campaign::restart_campaign(world);
     let leftovers: Vec<Entity> = world
         .query_filtered::<Entity, Or<(With<Player>, With<Wingman>)>>()
         .iter(world)
@@ -334,6 +334,7 @@ mod tests {
             distance: 40.0,
             prev_t: 10.0,
             prev_distance: 40.0,
+            speed: 4.0,
         });
 
         for i in 0..5 {
@@ -396,6 +397,7 @@ mod tests {
             distance: 800.0,
             prev_t: 200.0,
             prev_distance: 800.0,
+            speed: 4.0,
         });
         app.insert_resource(CurrentSection(3));
 

@@ -1,6 +1,6 @@
 # SpaceShooter
 
-A horizontally scrolling 2.5D shoot'em'up for macOS, written in Rust with [Bevy](https://bevyengine.org/) 0.20. The proof of concept is one level (the desert), and the main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
+A horizontally scrolling 2.5D shoot'em'up for macOS, written in Rust with [Bevy](https://bevyengine.org/) 0.20. The campaign flies through the desert and, once the sandworm is beaten, straight on into the savanna without a loading break. The main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
 
 - Design: [docs/superpowers/specs/2026-11-20-desert-poc-design.md](docs/superpowers/specs/2026-11-20-desert-poc-design.md)
 - Implementation plan and status: [docs/superpowers/plans/2026-11-20-desert-poc.md](docs/superpowers/plans/2026-11-20-desert-poc.md)
@@ -76,7 +76,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-- **Level data:** `assets/levels/desert.ron` holds the timeline, enemy definitions, terrain profile and lighting per section. **F5** (debug builds only) reloads the file and restarts from the current section, without recompiling.
+- **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. The next level is then handed over mid-flight: its clock starts at 0, its ground and `biome` are spliced in on the first terrain chunk boundary at least 96 units ahead, just out of sight. Checkpoints and Continue stay in the current level; the title screen always starts in the desert. **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** (debug builds only) ends the current level at once, to try the handoff.
 - **Automated screenshots** (debug builds only): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits.
 - **Graphics:** the source files are in `art/blender/` and the exported GLB models in `assets/models/`. A model is replaced by exporting a new `assets/models/<name>.glb`, with no code changes needed. Third-party assets are credited in [assets/CREDITS.md](assets/CREDITS.md).
 
@@ -87,7 +87,7 @@ cargo clippy --all-targets
 | `src/core` | Shared types (`PlanePos`, `Collider`), geometry, camera fit |
 | `src/combat` | Bullets, weapons, bullet patterns, hit detection |
 | `src/mechanics` | Lives, score, graze, parry, powerups, wingmen |
-| `src/level` | Level data, timeline and checkpoints, terrain profile |
+| `src/level` | Level data, timeline and checkpoints, terrain profile, biome map, campaign handoff |
 | `src/render` | Scene, lighting, models, terrain mesh |
 | `src/audio.rs` | Sound effects triggered by gameplay events |
 | `src/ui` | Title screen (`menu.rs`) and the temporary HUD and overlays (`temp.rs`, replaced in Task 16) |

@@ -37,7 +37,7 @@ use super::desert_sky::DesertSkyPlugin;
 use super::materials::{GameplayMaterials, setup_gameplay_materials};
 use super::vfx::ScreenShake;
 use super::terrain_mesh::{
-    follow_terrain_chunks, setup_terrain_materials, spawn_terrain_chunks,
+    follow_terrain_chunks, setup_terrain_materials, stream_terrain_chunks,
 };
 
 /// Vertical field of view of the scene camera.
@@ -170,7 +170,10 @@ impl LightingState {
         let (fog_density, fog_color) = if section.sandstorm {
             (SANDSTORM_FOG_DENSITY, sandstorm_fog_color())
         } else {
-            (section.fog_density.max(0.0), fog_color())
+            let color = section
+                .fog_color
+                .map_or_else(fog_color, |[r, g, b]| Color::srgb(r, g, b));
+            (section.fog_density.max(0.0), color)
         };
         Self {
             sun_color: Color::srgb(section.sun_color[0], section.sun_color[1], section.sun_color[2]),
@@ -608,6 +611,7 @@ impl Plugin for ScenePlugin {
             // idempotent and make `ScenePlugin` usable on its own.
             .add_message::<WindowResized>()
             .add_message::<SectionChanged>()
+            .add_message::<crate::level::terrain::TerrainRebuild>()
             .add_systems(
                 Startup,
                 (
@@ -623,7 +627,7 @@ impl Plugin for ScenePlugin {
                     advance_scene_lighting,
                     update_lighting_targets.run_if(resource_exists::<LevelData>),
                     tilt_on_section.run_if(resource_exists::<LevelData>),
-                    spawn_terrain_chunks.run_if(resource_changed_or_removed::<TerrainProfile>),
+                    stream_terrain_chunks,
                     follow_terrain_chunks,
                 ),
             );
@@ -683,7 +687,20 @@ mod tests {
             sun_color: [1.0, 0.8, 0.6],
             fog_density,
             sandstorm,
+            fog_color: None,
         }
+    }
+
+    #[test]
+    fn section_fog_color_overrides_default() {
+        let mut grass = section(0.003, false);
+        grass.fog_color = Some([0.78, 0.80, 0.74]);
+        let state = LightingState::from_section(&grass);
+        assert_eq!(state.fog_color, Color::srgb(0.78, 0.80, 0.74));
+        assert_eq!(LightingState::from_section(&section(0.003, false)).fog_color, fog_color());
+        let mut storm = section(0.02, true);
+        storm.fog_color = Some([0.78, 0.80, 0.74]);
+        assert_eq!(LightingState::from_section(&storm).fog_color, sandstorm_fog_color());
     }
 
     #[test]

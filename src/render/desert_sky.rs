@@ -8,6 +8,8 @@ use bevy::shader::ShaderRef;
 
 use super::scene::{SceneLighting, advance_scene_lighting};
 use super::weather::Storm;
+use crate::level::biome::BiomeMap;
+use crate::level::timeline::{LevelClock, render_distance};
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct SkyMaterial {
@@ -18,6 +20,9 @@ struct SkyMaterial {
     /// x: weather clock in seconds (frozen while paused).
     #[uniform(0)]
     clock: Vec4,
+    /// x: how much of the savanna's clearer sky shows, 0..1.
+    #[uniform(0)]
+    palette: Vec4,
 }
 
 impl Material for SkyMaterial {
@@ -54,6 +59,16 @@ fn sky_weather(sun_elevation_deg: f32, storm: &Storm, drift: f32) -> Vec4 {
     Vec4::new(sun_elevation_deg, storm.intensity, storm.wind, drift)
 }
 
+/// The sky's palette uniform: x is the savanna amount.
+fn sky_palette(savanna: f32) -> Vec4 {
+    Vec4::new(savanna, 0.0, 0.0, 0.0)
+}
+
+/// Savanna amount under the camera, which sits over level x `distance`.
+fn sky_savanna(biome: &BiomeMap, distance: f32) -> f32 {
+    biome.savanna_amount(distance)
+}
+
 fn spawn_sky(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -63,6 +78,7 @@ fn spawn_sky(
         sun_color: LinearRgba::WHITE,
         weather: Vec4::ZERO,
         clock: Vec4::ZERO,
+        palette: Vec4::ZERO,
     });
     commands.spawn((
         Mesh3d(meshes.add(Rectangle::new(2400.0, 1200.0))),
@@ -79,8 +95,13 @@ fn update_sky(
     storm: Res<Storm>,
     mut drift: ResMut<CloudDrift>,
     sky: Res<SkyHandle>,
+    biome: Option<Res<BiomeMap>>,
+    clock: Option<Res<LevelClock>>,
+    fixed: Res<Time<Fixed>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
+    let distance = render_distance(clock.as_deref(), &fixed);
+    let palette = sky_palette(sky_savanna(biome.as_deref().unwrap_or(BiomeMap::empty()), distance));
     let state = lighting.current();
     drift.0 += cloud_drift_step(storm.wind, time.delta_secs());
     let weather = sky_weather(state.sun_elevation_deg, &storm, drift.0);
@@ -88,12 +109,15 @@ fn update_sky(
     let sun_color = state.sun_color.to_linear();
     if materials
         .get(&sky.0)
-        .is_some_and(|m| m.sun_color != sun_color || m.weather != weather || m.clock != clock)
+        .is_some_and(|m| {
+            m.sun_color != sun_color || m.weather != weather || m.clock != clock || m.palette != palette
+        })
         && let Some(mut material) = materials.get_mut(&sky.0)
     {
         material.sun_color = sun_color;
         material.weather = weather;
         material.clock = clock;
+        material.palette = palette;
     }
 }
 
@@ -123,6 +147,21 @@ impl Plugin for DesertSkyPlugin {
 mod tests {
     use super::*;
     use crate::render::weather::Storm;
+
+    #[test]
+    fn sky_palette_carries_savanna_amount() {
+        assert_eq!(sky_palette(0.4).x, 0.4);
+        assert_eq!(sky_palette(0.0), Vec4::ZERO);
+    }
+
+    #[test]
+    fn sky_follows_camera_biome() {
+        use crate::level::biome::{Biome, BiomeMap};
+        let mut map = BiomeMap::default();
+        map.push(1000.0, Biome::Savanna);
+        assert_eq!(sky_savanna(&map, 900.0), 0.0);
+        assert!((sky_savanna(&map, 1300.0) - 1.0).abs() < 1e-5);
+    }
 
     #[test]
     fn sky_weather_carries_wind() {

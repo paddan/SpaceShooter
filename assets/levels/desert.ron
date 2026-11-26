@@ -12,6 +12,8 @@
 (
     name: "Desert",
     scroll_speed: 4.0,
+    // The savanna follows once the sandworm is beaten.
+    next: Some("savanna"),
     sections: [
         (
             name: "Approach",

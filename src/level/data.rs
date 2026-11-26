@@ -33,6 +33,23 @@ pub struct LevelData {
     pub enemies: HashMap<String, EnemyDef>,
     #[serde(default)]
     pub boss: Option<BossDef>,
+    /// Id of the level that follows this one (`assets/levels/<id>.ron`).
+    #[serde(default)]
+    pub next: Option<String>,
+    /// The landscape the level is set in.
+    #[serde(default)]
+    pub biome: super::biome::Biome,
+    /// Ramps the scroll speed up from the previous level's pace.
+    #[serde(default)]
+    pub speed_ramp: Option<SpeedRamp>,
+}
+
+/// A linear scroll-speed ramp from `from` to the level's `scroll_speed`
+/// over the first `secs` seconds of the level.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SpeedRamp {
+    pub from: f32,
+    pub secs: f32,
 }
 
 /// One timed atmosphere section (sun, fog, sandstorm).
@@ -45,6 +62,9 @@ pub struct SectionDef {
     pub sun_color: [f32; 3],
     pub fog_density: f32,
     pub sandstorm: bool,
+    /// Fog colour (sRGB); the desert's warm haze when omitted.
+    #[serde(default)]
+    pub fog_color: Option<[f32; 3]>,
 }
 
 /// One thing that happens at level time `t`.
@@ -69,6 +89,8 @@ pub enum EventKind {
     Boss,
     /// Drop a powerup (Task 10).
     Powerup { kind: PowerupKind, at: Vec2 },
+    /// The level is complete: the campaign moves on to `next` or to Victory.
+    End,
 }
 
 /// Preliminary terrain profile in level coordinates.
@@ -142,6 +164,20 @@ mod tests {
     use crate::level::timeline::section_at;
 
     const DESERT: &str = include_str!("../../assets/levels/desert.ron");
+
+    #[test]
+    fn level_parses_next_ramp_and_end() {
+        let data = parse_level(
+            r#"(name: "S", scroll_speed: 5.4, next: Some("x"),
+                speed_ramp: Some((from: 4.0, secs: 8.0)), sections: [],
+                events: [(t: 60.0, kind: End)], terrain: (), enemies: {})"#,
+        )
+        .expect("level with next, ramp and End parses");
+        assert_eq!(data.next.as_deref(), Some("x"));
+        let ramp = data.speed_ramp.expect("ramp");
+        assert_eq!((ramp.from, ramp.secs), (4.0, 8.0));
+        assert!(matches!(data.events[0].kind, EventKind::End));
+    }
 
     #[test]
     fn desert_ron_parses() {

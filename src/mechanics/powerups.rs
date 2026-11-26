@@ -17,7 +17,7 @@ use crate::combat::weapons::{MAX_WEAPON_LEVEL, WeaponLevel};
 use crate::combat::EnemyKilled;
 use crate::core::{Depth, GameSet, PLAY_HALF_W, PlanePos};
 use crate::enemies::SwarmRegistry;
-use crate::level::data::LevelData;
+use crate::level::timeline::LevelClock;
 use crate::mechanics::graze::{GRAZE_METER_MAX, GrazeMeter};
 use crate::mechanics::lives::Lives;
 use crate::mechanics::score::{Score, add_score};
@@ -193,10 +193,13 @@ fn setup_powerup_assets(
 /// Drifts every powerup left with the level scroll.
 fn drift_powerups(
     time: Res<Time<Fixed>>,
-    level: Option<Res<LevelData>>,
+    clock: Option<Res<LevelClock>>,
     mut powerups: Query<&mut PlanePos, With<Powerup>>,
 ) {
-    let speed = level.map_or(FALLBACK_SCROLL_SPEED, |level| level.scroll_speed);
+    let speed = clock
+        .map(|clock| clock.speed)
+        .filter(|speed| *speed > 0.0)
+        .unwrap_or(FALLBACK_SCROLL_SPEED);
     let step = speed * time.delta_secs();
 
     for mut pos in &mut powerups {
@@ -332,6 +335,25 @@ mod tests {
     use crate::state::AppState;
     use bevy::ecs::system::RunSystemOnce;
     use bevy::state::app::StatesPlugin;
+
+    #[test]
+    fn powerups_drift_with_current_scroll_speed() {
+        use crate::level::timeline::LevelClock;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(LevelClock { speed: 5.4, ..default() })
+            .insert_resource(Time::<Fixed>::from_hz(crate::core::FIXED_HZ));
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0));
+        let id = app
+            .world_mut()
+            .spawn((Powerup(PowerupKind::Weapon), PlanePos::new(Vec2::ZERO)))
+            .id();
+        app.world_mut().run_system_once(drift_powerups).expect("drift runs");
+        let x = app.world().get::<PlanePos>(id).unwrap().curr.x;
+        assert!((x + 5.4).abs() < 1e-3, "{x}");
+    }
     use std::time::Duration;
 
     const STEP: f32 = 1.0 / 120.0;

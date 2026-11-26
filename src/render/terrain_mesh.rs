@@ -10,9 +10,10 @@
 //! The ravine's roof and rear wall form one continuous rock surface. Its lip
 //! at z = 0 follows the same ceiling profile used by collision.
 //!
-//! Chunks are spawned once per profile change and then moved by
-//! `-LevelClock.distance`; 1200 units of level need only 38 chunks, so no
-//! recycling is necessary.
+//! Chunks are streamed in a window of [`TERRAIN_BEHIND`] to [`TERRAIN_AHEAD`]
+//! around `LevelClock.distance` and moved by `-distance`. Extending the
+//! profile for the next level never rebuilds chunks that already exist, so a
+//! level handoff cannot change ground the player can already see.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
@@ -21,15 +22,31 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
 
-use crate::level::terrain::TerrainProfile;
+use crate::level::biome::BiomeMap;
+use crate::level::terrain::{TerrainProfile, TerrainRebuild};
 use bevy::time::Fixed;
 
 use crate::level::timeline::{LevelClock, render_distance};
 
 /// Width of one terrain chunk in world units.
 pub const CHUNK_WIDTH: f32 = 32.0;
-/// Level distance covered by the terrain chunks.
-pub const TERRAIN_LENGTH: f32 = 1200.0;
+/// How far behind the scroll position terrain chunks are kept.
+pub const TERRAIN_BEHIND: f32 = 160.0;
+/// How far ahead of the scroll position terrain chunks are built.
+pub const TERRAIN_AHEAD: f32 = 192.0;
+/// How far ahead of the camera a level handoff may change the ground. Chunks
+/// nearer than this may be on screen and keep their mesh; the rear terrain
+/// rows reach about 75 units ahead even on a 21:9 window.
+pub const HANDOFF_LEAD: f32 = 96.0;
+
+/// Where a handoff at scroll `distance` splices in the next level's ground
+/// and biome: the first chunk boundary at least [`HANDOFF_LEAD`] ahead. Every
+/// chunk before it keeps its mesh and still matches the collision ground;
+/// every chunk from it on is rebuilt.
+pub fn handoff_splice_x(distance: f32) -> f32 {
+    let k = ((distance + HANDOFF_LEAD - TERRAIN_START) / CHUNK_WIDTH).ceil();
+    TERRAIN_START + k * CHUNK_WIDTH
+}
 /// Extends sand behind the opening camera, including the title screen.
 const TERRAIN_START: f32 = -3.0 * CHUNK_WIDTH;
 /// How deep the sand mesh reaches behind the gameplay plane.
@@ -79,16 +96,45 @@ pub struct TerrainChunk {
 /// Scenery props use this so they rest on the dunes at their own depth instead
 /// of on the flat gameplay-plane height, which would leave them floating where
 /// the sand dips.
-pub fn terrain_height(profile: &TerrainProfile, level_x: f32, z: f32) -> f32 {
+pub fn terrain_height(profile: &TerrainProfile, biome: &BiomeMap, level_x: f32, z: f32) -> f32 {
     let noise = Fbm::<Perlin>::new(TERRAIN_SEED);
-    profile.ground_y(level_x) + dune_offset(&noise, level_x, z)
+    profile.ground_y(level_x) + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x)
+}
+
+/// Colour the savanna grass multiplies into the sand texture.
+pub const SAVANNA_TINT: Color = Color::srgb(0.66, 0.76, 0.34);
+/// How much of the desert's dune height is left on the savanna.
+const SAVANNA_DUNE_SCALE: f32 = 0.3;
+
+/// Dune height factor at level x: full in the desert, low on the savanna.
+fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
+    1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
+}
+
+/// Vertex colours of a ground chunk: cave-mouth shading times the biome tint.
+fn ground_colors(
+    positions: &[[f32; 3]],
+    start_x: f32,
+    spans: &[(f32, f32)],
+    biome: &BiomeMap,
+) -> Vec<[f32; 4]> {
+    let tint = SAVANNA_TINT.to_linear();
+    let tint = Vec3::new(tint.red, tint.green, tint.blue);
+    cave_shading(positions, start_x, spans, false)
+        .into_iter()
+        .zip(positions)
+        .map(|(shade, &[x, _, _])| {
+            let k = Vec3::ONE.lerp(tint, biome.savanna_amount(start_x + x));
+            [shade[0] * k.x, shade[1] * k.y, shade[2] * k.z, shade[3]]
+        })
+        .collect()
 }
 
 /// Vertices of one sand chunk, in chunk-local x.
 ///
 /// Local x runs from 0 to [`CHUNK_WIDTH`]; level x is `start_x + local x`.
 /// Vertices with `|z| <= 1` equal `ground_y(level_x)` exactly.
-pub fn terrain_vertices(profile: &TerrainProfile, start_x: f32) -> Vec<[f32; 3]> {
+pub fn terrain_vertices(profile: &TerrainProfile, biome: &BiomeMap, start_x: f32) -> Vec<[f32; 3]> {
     let noise = Fbm::<Perlin>::new(TERRAIN_SEED);
     let cols = column_count(CHUNK_WIDTH, X_STEP);
     let mut vertices = Vec::with_capacity(cols * Z_ROWS.len());
@@ -97,7 +143,8 @@ pub fn terrain_vertices(profile: &TerrainProfile, start_x: f32) -> Vec<[f32; 3]>
         for col in 0..cols {
             let local_x = col as f32 * X_STEP;
             let level_x = start_x + local_x;
-            let y = profile.ground_y(level_x) + dune_offset(&noise, level_x, z);
+            let y = profile.ground_y(level_x)
+                + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x);
             vertices.push([local_x, y, z]);
         }
     }
@@ -442,51 +489,115 @@ fn repeat_sampler() -> ImageSampler {
     })
 }
 
-/// Spawns every terrain chunk when the profile first appears or is reloaded.
-pub fn spawn_terrain_chunks(
+/// Marks a ravine roof piece, which spans a whole ceiling instead of a chunk.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct CaveChunk;
+
+/// Level x of ground chunk `index` on the fixed chunk grid.
+fn chunk_start(index: i32) -> f32 {
+    TERRAIN_START + index as f32 * CHUNK_WIDTH
+}
+
+/// Ground chunk indices that overlap the streaming window around `distance`.
+fn window_indices(distance: f32) -> std::ops::RangeInclusive<i32> {
+    let lo = distance - TERRAIN_BEHIND;
+    let hi = distance + TERRAIN_AHEAD;
+    let first = ((lo - TERRAIN_START) / CHUNK_WIDTH).floor() as i32;
+    let last = ((hi - TERRAIN_START) / CHUNK_WIDTH).ceil() as i32 - 1;
+    first..=last
+}
+
+/// Keeps terrain chunks spawned in a window around the camera.
+///
+/// Chunks leaving the window are despawned and missing ones are built from
+/// the current profile. Changing the profile does not rebuild chunks that
+/// already exist; a freshly inserted profile or [`TerrainRebuild`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_terrain_chunks(
     mut commands: Commands,
     profile: Option<Res<TerrainProfile>>,
     materials: Option<Res<TerrainMaterials>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     clock: Option<Res<LevelClock>>,
-    existing: Query<Entity, With<TerrainChunk>>,
+    biome: Option<Res<BiomeMap>>,
+    mut rebuild: MessageReader<TerrainRebuild>,
+    chunks: Query<(Entity, &TerrainChunk, Has<CaveChunk>)>,
 ) {
+    let rebuild_from = rebuild
+        .read()
+        .map(|message| message.from_x)
+        .reduce(f32::min);
     let (Some(profile), Some(materials), Some(meshes)) = (profile, materials, meshes.as_mut()) else {
         return;
     };
     if materials.sand == Handle::default() {
         return;
     }
-
-    for entity in &existing {
-        commands.entity(entity).despawn();
-    }
-
-    let offset = clock.map_or(0.0, |clock| clock.distance);
+    let distance = clock.map_or(0.0, |clock| clock.distance);
+    let rebuild_from = if profile.is_added() {
+        Some(f32::NEG_INFINITY)
+    } else {
+        rebuild_from
+    };
+    let lo = distance - TERRAIN_BEHIND;
+    let hi = distance + TERRAIN_AHEAD;
+    let wanted = window_indices(distance);
     let spans = profile
         .ceiling_ranges()
-        .filter(|(start, end)| end > start)
+        .filter(|(start, end)| end > start && *end > lo && *start < hi)
         .collect::<Vec<_>>();
 
-    let mut start_x = TERRAIN_START;
-    while start_x < TERRAIN_LENGTH {
-        let positions = terrain_vertices(&profile, start_x);
-        let colors = cave_shading(&positions, start_x, &spans, false);
+    let mut have_ground = std::collections::HashSet::new();
+    let mut have_caves = Vec::new();
+    for (entity, chunk, cave) in &chunks {
+        let keep = rebuild_from.is_none_or(|from| chunk.start_x < from)
+            && if cave {
+                spans.iter().any(|(start, _)| (start - chunk.start_x).abs() < 1e-3)
+            } else {
+                let index = ((chunk.start_x - TERRAIN_START) / CHUNK_WIDTH).round() as i32;
+                wanted.contains(&index)
+            };
+        if !keep {
+            commands.entity(entity).despawn();
+        } else if cave {
+            have_caves.push(chunk.start_x);
+        } else {
+            have_ground.insert(((chunk.start_x - TERRAIN_START) / CHUNK_WIDTH).round() as i32);
+        }
+    }
+
+    for index in wanted {
+        if have_ground.contains(&index) {
+            continue;
+        }
+        let start_x = chunk_start(index);
+        let all_spans = profile
+            .ceiling_ranges()
+            .filter(|(start, end)| end > start)
+            .collect::<Vec<_>>();
+        let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
+        let positions = terrain_vertices(&profile, biome, start_x);
+        let colors = ground_colors(&positions, start_x, &all_spans, biome);
         let mesh = grid_mesh(positions, column_count(CHUNK_WIDTH, X_STEP), start_x, false, false)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         commands.spawn((
             TerrainChunk { start_x },
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.sand.clone()),
-            Transform::from_xyz(start_x - offset, 0.0, 0.0),
+            Transform::from_xyz(start_x - distance, 0.0, 0.0),
         ));
-        start_x += CHUNK_WIDTH;
     }
-    if spans.is_empty() {
+
+    let missing: Vec<_> = spans
+        .iter()
+        .filter(|(start, _)| !have_caves.iter().any(|x| (x - start).abs() < 1e-3))
+        .copied()
+        .collect();
+    if missing.is_empty() {
         return;
     }
     let crystal = meshes.add(crystal_mesh());
-    for &(start, end) in &spans {
+    for (start, end) in missing {
         let cols = ((end - start) / X_STEP).ceil() as usize + 1;
         let positions = cave_vertices(&profile, start, end, cols);
         let colors = cave_shading(&positions, start, &[(start, end)], true);
@@ -496,9 +607,10 @@ pub fn spawn_terrain_chunks(
         commands
             .spawn((
                 TerrainChunk { start_x: start },
+                CaveChunk,
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(materials.cliff.clone()),
-                Transform::from_xyz(start - offset, 0.0, 0.0),
+                Transform::from_xyz(start - distance, 0.0, 0.0),
             ))
             .with_children(|roof| hang_crystals(roof, &lip, &crystal, &materials.crystals));
     }
@@ -527,13 +639,157 @@ mod tests {
 
     const DESERT: &str = include_str!("../../assets/levels/desert.ron");
 
+    fn stream_app(distance: f32) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_message::<TerrainRebuild>()
+            .insert_resource(LevelClock { distance, prev_distance: distance, ..default() })
+            .insert_resource(TerrainProfile::from_def(&parse_level(DESERT).unwrap().terrain))
+            .add_systems(Update, stream_terrain_chunks);
+        let sand = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        app.insert_resource(TerrainMaterials { cliff: sand.clone(), sand, ..default() });
+        app
+    }
+
+    fn ground_chunks(app: &mut App) -> Vec<(Entity, f32)> {
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(Entity, &TerrainChunk), Without<CaveChunk>>();
+        let mut chunks: Vec<_> = query.iter(app.world()).map(|(e, c)| (e, c.start_x)).collect();
+        chunks.sort_by(|a, b| a.1.total_cmp(&b.1));
+        chunks
+    }
+
+    #[test]
+    fn chunks_cover_window_far_past_old_terrain_end() {
+        let mut app = stream_app(5000.0);
+        app.update();
+        let chunks = ground_chunks(&mut app);
+        assert!(!chunks.is_empty());
+        assert!(chunks[0].1 <= 5000.0 - TERRAIN_BEHIND, "first {}", chunks[0].1);
+        assert!(chunks.last().unwrap().1 + CHUNK_WIDTH >= 5000.0 + TERRAIN_AHEAD);
+        for pair in chunks.windows(2) {
+            assert!((pair[1].1 - pair[0].1 - CHUNK_WIDTH).abs() < 1e-3, "gap at {}", pair[0].1);
+        }
+        for (_, x) in &chunks {
+            assert!(x + CHUNK_WIDTH > 5000.0 - TERRAIN_BEHIND && *x < 5000.0 + TERRAIN_AHEAD, "{x} outside");
+        }
+    }
+
+    #[test]
+    fn chunks_follow_the_clock() {
+        let mut app = stream_app(0.0);
+        app.update();
+        app.world_mut().resource_mut::<LevelClock>().distance = 400.0;
+        app.update();
+        let chunks = ground_chunks(&mut app);
+        assert!(chunks.iter().all(|(_, x)| x + CHUNK_WIDTH > 400.0 - TERRAIN_BEHIND));
+        assert!(chunks.last().unwrap().1 + CHUNK_WIDTH >= 400.0 + TERRAIN_AHEAD);
+    }
+
+    #[test]
+    fn streaming_keeps_existing_chunks_when_profile_appended() {
+        let mut app = stream_app(900.0);
+        app.update();
+        let before = ground_chunks(&mut app);
+        app.world_mut()
+            .resource_mut::<TerrainProfile>()
+            .append(&parse_level(DESERT).unwrap().terrain, 1000.0);
+        app.update();
+        assert_eq!(ground_chunks(&mut app), before);
+    }
+
+    #[test]
+    fn handoff_splice_is_chunk_aligned_past_lead() {
+        for distance in [0.0, 80.0, 913.7, 1100.0] {
+            let splice = handoff_splice_x(distance);
+            assert!(splice >= distance + HANDOFF_LEAD, "{splice} too close to {distance}");
+            assert!(splice < distance + HANDOFF_LEAD + CHUNK_WIDTH);
+            let k = (splice - TERRAIN_START) / CHUNK_WIDTH;
+            assert!((k - k.round()).abs() < 1e-4, "{splice} is not on the chunk grid");
+        }
+    }
+
+    #[test]
+    fn handoff_rebuilds_only_chunks_ahead() {
+        let mut app = stream_app(900.0);
+        app.update();
+        let before = ground_chunks(&mut app);
+        let from = handoff_splice_x(900.0);
+        app.world_mut().write_message(TerrainRebuild { from_x: from });
+        app.update();
+        let after = ground_chunks(&mut app);
+        assert_eq!(before.len(), after.len());
+        for (entity, x) in &before {
+            let kept = after.contains(&(*entity, *x));
+            assert_eq!(kept, *x < from, "chunk at {x} kept {kept}");
+        }
+    }
+
+    #[test]
+    fn rebuild_message_replaces_chunks() {
+        let mut app = stream_app(100.0);
+        app.update();
+        let before: Vec<Entity> = ground_chunks(&mut app).into_iter().map(|c| c.0).collect();
+        app.world_mut().write_message(TerrainRebuild::ALL);
+        app.update();
+        let after: Vec<Entity> = ground_chunks(&mut app).into_iter().map(|c| c.0).collect();
+        assert_eq!(before.len(), after.len());
+        assert!(before.iter().all(|e| !after.contains(e)));
+    }
+
+    #[test]
+    fn cave_streams_in_and_out_with_its_span() {
+        let mut app = stream_app(0.0);
+        app.update();
+        let caves = |app: &mut App| {
+            app.world_mut().query_filtered::<(), With<CaveChunk>>().iter(app.world()).count()
+        };
+        assert_eq!(caves(&mut app), 0, "the ravine is out of reach at the start");
+        app.world_mut().resource_mut::<LevelClock>().distance = 300.0;
+        app.update();
+        assert_eq!(caves(&mut app), 1);
+        app.world_mut().resource_mut::<LevelClock>().distance = 2000.0;
+        app.update();
+        assert_eq!(caves(&mut app), 0);
+    }
+
+    #[test]
+    fn savanna_flattens_dunes_and_tints_ground() {
+        use crate::level::biome::{Biome, BiomeMap};
+        let profile = TerrainProfile::from_def(&parse_level(DESERT).unwrap().terrain);
+        let mut savanna = BiomeMap::default();
+        savanna.push(1000.0, Biome::Savanna);
+        let desert = terrain_vertices(&profile, BiomeMap::empty(), 1280.0);
+        let grass = terrain_vertices(&profile, &savanna, 1280.0);
+        let swing = |vertices: &[[f32; 3]]| {
+            vertices
+                .iter()
+                .filter(|v| v[2] <= -48.0)
+                .map(|v| (v[1] - profile.ground_y(1280.0 + v[0])).abs())
+                .fold(0.0_f32, f32::max)
+        };
+        assert!(swing(&grass) <= 0.35 * swing(&desert) + 1e-4, "{} vs {}", swing(&grass), swing(&desert));
+        for v in grass.iter().filter(|v| v[2].abs() <= 1.0) {
+            assert!((v[1] - profile.ground_y(1280.0 + v[0])).abs() < 1e-4, "plane rows follow collision");
+        }
+        let tint = SAVANNA_TINT.to_linear();
+        let colors = ground_colors(&grass, 1280.0, &[], &savanna);
+        let c = colors[colors.len() / 2];
+        assert!((c[0] - tint.red).abs() < 1e-3 && (c[1] - tint.green).abs() < 1e-3, "{c:?}");
+        let plain = ground_colors(&desert, 1280.0, &[], BiomeMap::empty());
+        assert_eq!(plain[plain.len() / 2], [1.0, 1.0, 1.0, 1.0]);
+    }
+
     #[test]
     fn terrain_mesh_matches_profile_in_plane() {
         let data = parse_level(DESERT).expect("desert.ron should parse");
         let profile = TerrainProfile::from_def(&data.terrain);
 
         for start_x in [TERRAIN_START, 0.0, CHUNK_WIDTH, 4.0 * CHUNK_WIDTH, 30.0 * CHUNK_WIDTH] {
-            let vertices = terrain_vertices(&profile, start_x);
+            let vertices = terrain_vertices(&profile, crate::level::biome::BiomeMap::empty(), start_x);
             assert!(
                 !vertices.is_empty(),
                 "chunk at {start_x} produced no vertices"
@@ -556,7 +812,7 @@ mod tests {
     fn dune_detail_grows_with_depth() {
         let data = parse_level(DESERT).expect("desert.ron should parse");
         let profile = TerrainProfile::from_def(&data.terrain);
-        let vertices = terrain_vertices(&profile, 0.0);
+        let vertices = terrain_vertices(&profile, crate::level::biome::BiomeMap::empty(), 0.0);
         let cols = column_count(CHUNK_WIDTH, X_STEP);
 
         // No displacement in the two plane rows.

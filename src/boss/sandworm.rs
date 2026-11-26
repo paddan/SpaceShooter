@@ -12,7 +12,7 @@ use crate::combat::{
 };
 use crate::core::{Collider, Depth, GameSet, InPlane, PlanePos};
 use crate::enemies::{FireDef, fire_pattern};
-use crate::level::{terrain::TerrainProfile, timeline::LevelClock};
+use crate::level::{campaign::LevelComplete, terrain::TerrainProfile, timeline::LevelClock};
 use crate::mechanics::{
     lives::Lives,
     score::{Score, add_score},
@@ -22,7 +22,6 @@ use crate::render::{
     models::{ModelLibrary, spawn_model},
     vfx::{self, ScreenShake, VfxAssets},
 };
-use crate::state::AppState;
 
 const CYCLE_SECS: f32 = 12.0;
 const RISE_SECS: f32 = 2.0;
@@ -358,7 +357,7 @@ fn resolve_worm(
     mut shake: ResMut<ScreenShake>,
     mut score: ResMut<Score>,
     lives: Res<Lives>,
-    mut next: ResMut<NextState<AppState>>,
+    mut done: MessageWriter<LevelComplete>,
     mut sound: MessageWriter<SoundCue>,
 ) {
     let Ok((head, mut worm, health, pos)) = heads.single_mut() else {
@@ -393,7 +392,7 @@ fn resolve_worm(
             commands.entity(head).despawn();
             commands.remove_resource::<BossHealth>();
             add_score(&mut score, 10_000);
-            next.set(AppState::Victory);
+            done.write(LevelComplete);
         }
         return;
     }
@@ -469,7 +468,7 @@ pub struct BossPlugin;
 
 impl Plugin for BossPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_message::<LevelComplete>().add_systems(
             FixedUpdate,
             (
                 move_worm
@@ -489,6 +488,7 @@ impl Plugin for BossPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::AppState;
     use bevy::state::app::StatesPlugin;
     use leafwing_input_manager::prelude::ActionState;
 
@@ -645,13 +645,8 @@ mod tests {
     }
 
     #[test]
-    fn boss_death_leads_to_victory() {
+    fn boss_death_completes_level() {
         let (mut app, head) = encounter();
-        let score_path = std::env::temp_dir().join(format!(
-            "spaceshooter-boss-score-{}.ron",
-            std::process::id()
-        ));
-        app.insert_resource(crate::mechanics::score::HighScorePath(score_path.clone()));
         tick(&mut app, 250);
         let pos = app.world().get::<PlanePos>(head).unwrap().curr;
         app.world_mut().get_mut::<Health>(head).unwrap().hp = 1;
@@ -664,19 +659,17 @@ mod tests {
         tick(&mut app, 359);
         assert!(app.world().get_entity(head).is_ok());
         tick(&mut app, 1);
+        app.update();
         app.world_mut().run_schedule(StateTransition);
         assert_eq!(
             *app.world().resource::<State<AppState>>().get(),
-            AppState::Victory
+            AppState::Playing,
+            "the desert flies on into the savanna"
         );
+        assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Savanna");
         assert!(app.world().get_entity(head).is_err());
         assert!(!app.world().contains_resource::<BossHealth>());
         assert!(app.world().resource::<Score>().points >= 10_000);
-        assert_eq!(
-            crate::mechanics::score::load_high_score(&score_path),
-            app.world().resource::<Score>().points
-        );
-        std::fs::remove_file(score_path).unwrap();
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //! and on F5 in debug builds. This keeps the loader testable without an
 //! `AssetServer` and avoids an async round trip for a single document.
 
+pub mod biome;
+pub mod campaign;
 pub mod data;
 pub mod terrain;
 pub mod timeline;
@@ -25,12 +27,12 @@ use crate::state::AppState;
 use data::{EventKind, LevelData, load_level};
 use terrain::TerrainProfile;
 use timeline::{
-    CurrentSection, LevelClock, PendingSpawns, PlannedSpawn, SectionChanged, advance_clock,
+    CurrentLevel, CurrentSection, LevelClock, PendingSpawns, PlannedSpawn, SectionChanged, advance_clock,
     due_events, track_section,
 };
 
-/// The level loaded at startup and reloaded with F5 in debug builds.
-pub const LEVEL_PATH: &str = "assets/levels/desert.ron";
+/// Id of the level a new run starts in. Each level names the next with `next`.
+pub const FIRST_LEVEL: &str = "desert";
 
 /// Directory that relative asset paths are resolved against.
 ///
@@ -57,16 +59,16 @@ pub fn asset_base_dir() -> std::path::PathBuf {
     }
 }
 
-/// Absolute path of [`LEVEL_PATH`].
-pub fn level_file() -> std::path::PathBuf {
-    asset_base_dir().join(LEVEL_PATH)
+/// Absolute path of the level file with id `id` (`assets/levels/<id>.ron`).
+pub fn level_file_for(id: &str) -> std::path::PathBuf {
+    asset_base_dir().join(format!("assets/levels/{id}.ron"))
 }
 
 /// Loads the level when the app enters [`AppState::Loading`], then goes to the
 /// menu even if loading failed (so the app stays usable and the error is
 /// visible in the log).
 fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
-    match load_level(level_file()) {
+    match load_level(level_file_for(FIRST_LEVEL)) {
         Ok(data) => {
             info!(
                 "Loaded level '{}' ({} sections, {} events)",
@@ -75,11 +77,12 @@ fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppSta
                 data.events.len()
             );
             commands.insert_resource(LevelClock::default());
+            commands.insert_resource(CurrentLevel::default());
             commands.insert_resource(CurrentSection(0));
             commands.insert_resource(TerrainProfile::from_def(&data.terrain));
             commands.insert_resource(data);
         }
-        Err(err) => error!("Failed to load level {LEVEL_PATH}: {err}"),
+        Err(err) => error!("Failed to load level {FIRST_LEVEL}: {err}"),
     }
     next.set(AppState::Menu);
 }
@@ -97,6 +100,7 @@ fn enqueue_level_events(
     terrain: Option<Res<TerrainProfile>>,
     models: Option<Res<ModelLibrary>>,
     bosses: Query<(), With<Sandworm>>,
+    mut done: MessageWriter<campaign::LevelComplete>,
     mut commands: Commands,
 ) {
     // A boss on the checkpoint boundary must return when that checkpoint is
@@ -142,6 +146,9 @@ fn enqueue_level_events(
                 }
             }
             EventKind::Boss => {}
+            EventKind::End => {
+                done.write(campaign::LevelComplete);
+            }
         }
     }
 }
@@ -192,18 +199,24 @@ fn reload_level_on_f5(world: &mut World) {
         .map(|current| current.0)
         .unwrap_or(0);
 
-    match load_level(level_file()) {
+    let level = world.get_resource::<CurrentLevel>().cloned().unwrap_or_default();
+    match load_level(level_file_for(&level.id)) {
         Ok(data) => {
             let index = current.min(data.sections.len().saturating_sub(1));
             info!(
                 "Reloaded level '{}', restarting from section {index}",
                 data.name
             );
-            world.insert_resource(TerrainProfile::from_def(&data.terrain));
+            // A later level's ground is spliced onto the earlier ones, so only
+            // the first level's terrain can be rebuilt from its own file.
+            if level.origin == 0.0 {
+                world.insert_resource(TerrainProfile::from_def(&data.terrain));
+                world.write_message(terrain::TerrainRebuild::ALL);
+            }
             world.insert_resource(data);
             timeline::restart_from_section(world, index);
         }
-        Err(err) => error!("Failed to reload level {LEVEL_PATH}: {err}"),
+        Err(err) => error!("Failed to reload level {}: {err}", level.id),
     }
 }
 
@@ -215,6 +228,9 @@ pub struct LevelPlugin;
 impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SectionChanged>()
+            .add_message::<terrain::TerrainRebuild>()
+            .init_resource::<biome::BiomeMap>()
+            .init_resource::<CurrentLevel>()
             .init_resource::<PendingSpawns>()
             .add_systems(OnEnter(AppState::Loading), load_level_on_enter)
             .add_systems(
@@ -234,6 +250,8 @@ impl Plugin for LevelPlugin {
                     .run_if(resource_exists::<LevelData>),
             );
 
+        campaign::build(app);
+
         #[cfg(debug_assertions)]
         app.add_systems(
             Update,
@@ -249,10 +267,38 @@ mod tests {
 
     #[test]
     fn level_file_found_outside_working_directory() {
-        assert!(level_file().exists(), "{:?} should exist", level_file());
+        let file = level_file_for(FIRST_LEVEL);
+        assert!(file.exists(), "{file:?} should exist");
     }
 
     const DESERT: &str = include_str!("../../assets/levels/desert.ron");
+
+    #[test]
+    fn end_event_completes_level() {
+        let mut level = data::parse_level(DESERT).expect("desert.ron should parse");
+        level.events = vec![data::LevelEvent { t: 1.0, kind: EventKind::End }];
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(level)
+            .insert_resource(LevelClock { t: 1.0, prev_t: 0.9, ..default() })
+            .init_resource::<PendingSpawns>()
+            .init_resource::<SwarmRegistry>()
+            .init_resource::<PowerupAssets>()
+            .add_message::<campaign::LevelComplete>();
+        app.world_mut()
+            .run_system_once(enqueue_level_events)
+            .expect("enqueue runs");
+        assert_eq!(app.world().resource::<Messages<campaign::LevelComplete>>().len(), 1);
+        app.insert_resource(LevelClock { t: 1.1, prev_t: 1.0, ..default() });
+        app.world_mut()
+            .run_system_once(enqueue_level_events)
+            .expect("enqueue runs");
+        assert_eq!(
+            app.world().resource::<Messages<campaign::LevelComplete>>().len(),
+            1,
+            "End fires once"
+        );
+    }
 
     #[test]
     fn spawn_event_registers_one_swarm_with_its_reward() {
@@ -277,10 +323,12 @@ mod tests {
                 prev_t: event_t - 0.1,
                 distance: 0.0,
                 prev_distance: 0.0,
+                speed: 4.0,
             })
             .init_resource::<PendingSpawns>()
             .init_resource::<SwarmRegistry>()
-            .init_resource::<PowerupAssets>();
+            .init_resource::<PowerupAssets>()
+            .add_message::<campaign::LevelComplete>();
 
         app.world_mut()
             .run_system_once(enqueue_level_events)

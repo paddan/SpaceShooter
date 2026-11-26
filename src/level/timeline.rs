@@ -28,6 +28,51 @@ pub struct LevelClock {
     pub prev_t: f32,
     /// Scroll distance at the previous tick, for render interpolation.
     pub prev_distance: f32,
+    /// Current scroll speed in world units per second.
+    pub speed: f32,
+}
+
+/// The level being played and where it begins on the scroll track.
+///
+/// `origin` is the scroll distance at which this level's clock read 0, so
+/// level time `t` sits at distance `origin + travelled(level, t)`.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct CurrentLevel {
+    pub id: String,
+    pub origin: f32,
+}
+
+impl Default for CurrentLevel {
+    fn default() -> Self {
+        Self {
+            id: super::FIRST_LEVEL.to_string(),
+            origin: 0.0,
+        }
+    }
+}
+
+/// Scroll speed at level time `t`, following the level's speed ramp.
+pub fn scroll_speed_at(level: &LevelData, t: f32) -> f32 {
+    match level.speed_ramp {
+        Some(ramp) if ramp.secs > 0.0 && t < ramp.secs => {
+            let k = t.max(0.0) / ramp.secs;
+            ramp.from + (level.scroll_speed - ramp.from) * k
+        }
+        _ => level.scroll_speed,
+    }
+}
+
+/// Distance scrolled from level time 0 to `t`, integrating the speed ramp.
+pub fn travelled(level: &LevelData, t: f32) -> f32 {
+    let t = t.max(0.0);
+    match level.speed_ramp {
+        Some(ramp) if ramp.secs > 0.0 => {
+            let ramp_t = t.min(ramp.secs);
+            let ramped = (ramp.from + scroll_speed_at(level, ramp_t)) * 0.5 * ramp_t;
+            ramped + (t - ramp_t) * level.scroll_speed
+        }
+        _ => t * level.scroll_speed,
+    }
 }
 
 impl LevelClock {
@@ -112,11 +157,17 @@ pub fn section_at(sections: &[SectionDef], t: f32) -> usize {
 /// clock to the section start and publishes [`SectionChanged`]. The caller is
 /// responsible for anything else that should reset (score, player state).
 pub fn restart_from_section(world: &mut World, idx: usize) {
-    let Some((start, scroll_speed)) = world.get_resource::<LevelData>().and_then(|level| {
-        level
-            .sections
-            .get(idx)
-            .map(|section| (section.start, level.scroll_speed))
+    let origin = world
+        .get_resource::<CurrentLevel>()
+        .map_or(0.0, |level| level.origin);
+    let Some((start, distance, speed)) = world.get_resource::<LevelData>().and_then(|level| {
+        level.sections.get(idx).map(|section| {
+            (
+                section.start,
+                origin + travelled(level, section.start),
+                scroll_speed_at(level, section.start),
+            )
+        })
     }) else {
         warn!("restart_from_section: no section {idx}");
         return;
@@ -145,8 +196,9 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
     if let Some(mut clock) = world.get_resource_mut::<LevelClock>() {
         clock.t = start;
         clock.prev_t = start;
-        clock.distance = start * scroll_speed;
-        clock.prev_distance = clock.distance;
+        clock.distance = distance;
+        clock.prev_distance = distance;
+        clock.speed = speed;
     }
 
     if let Some(mut current) = world.get_resource_mut::<CurrentSection>() {
@@ -168,7 +220,8 @@ pub fn advance_clock(
     clock.prev_t = clock.t;
     clock.t += dt;
     clock.prev_distance = clock.distance;
-    clock.distance += level.scroll_speed * dt;
+    clock.speed = scroll_speed_at(&level, clock.t);
+    clock.distance += clock.speed * dt;
 }
 
 /// Updates [`CurrentSection`] and announces changes.
@@ -223,6 +276,7 @@ mod tests {
             prev_t: 0.99,
             distance: 4.0,
             prev_distance: 3.96,
+            speed: 4.0,
         };
         assert!((clock.render_distance(0.0) - 3.96).abs() < 1e-5);
         assert!((clock.render_distance(0.5) - 3.98).abs() < 1e-5);
@@ -315,6 +369,72 @@ mod tests {
             "a restart drops every swarm wave"
         );
         assert_eq!(app.world().resource::<SwarmRegistry>().next_id, 0);
+    }
+
+    fn level_with(speed: f32, ramp: Option<super::super::data::SpeedRamp>) -> LevelData {
+        let mut level = parse_level(
+            r#"(name: "T", scroll_speed: 1.0, sections: [
+                (name: "a", start: 0.0, sun_elevation_deg: 20.0, sun_color: (1.0, 1.0, 1.0),
+                 fog_density: 0.0, sandstorm: false),
+                (name: "b", start: 10.0, sun_elevation_deg: 20.0, sun_color: (1.0, 1.0, 1.0),
+                 fog_density: 0.0, sandstorm: false)],
+                events: [], terrain: (), enemies: {})"#,
+        )
+        .expect("test level parses");
+        level.scroll_speed = speed;
+        level.speed_ramp = ramp;
+        level
+    }
+
+    #[test]
+    fn speed_ramps_linearly_then_holds() {
+        use super::super::data::SpeedRamp;
+        let l = level_with(5.4, Some(SpeedRamp { from: 4.0, secs: 8.0 }));
+        assert!((scroll_speed_at(&l, 0.0) - 4.0).abs() < 1e-5);
+        assert!((scroll_speed_at(&l, 4.0) - 4.7).abs() < 1e-5);
+        assert!((scroll_speed_at(&l, 20.0) - 5.4).abs() < 1e-5);
+        assert!((scroll_speed_at(&level_with(4.0, None), 3.0) - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn travelled_integrates_ramp() {
+        use super::super::data::SpeedRamp;
+        let l = level_with(5.4, Some(SpeedRamp { from: 4.0, secs: 8.0 }));
+        assert!((travelled(&l, 8.0) - 37.6).abs() < 1e-3);
+        assert!((travelled(&l, 10.0) - (37.6 + 10.8)).abs() < 1e-3);
+        assert!((travelled(&l, 4.0) - (4.0 * 4.0 + 0.5 * 0.175 * 16.0)).abs() < 1e-3);
+        assert!((travelled(&level_with(4.0, None), 5.0) - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn restart_uses_level_origin() {
+        let mut world = World::new();
+        world.insert_resource(level_with(5.4, None));
+        world.insert_resource(LevelClock::default());
+        world.insert_resource(CurrentSection(0));
+        world.insert_resource(CurrentLevel { id: "savanna".into(), origin: 900.0 });
+        restart_from_section(&mut world, 1);
+        let clock = world.resource::<LevelClock>();
+        assert_eq!(clock.t, 10.0);
+        assert!((clock.distance - 954.0).abs() < 1e-3, "{}", clock.distance);
+        assert_eq!(clock.prev_distance, clock.distance);
+    }
+
+    #[test]
+    fn advance_clock_follows_speed_ramp() {
+        use super::super::data::SpeedRamp;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(level_with(5.4, Some(SpeedRamp { from: 4.0, secs: 8.0 })))
+            .insert_resource(LevelClock { t: 4.0, prev_t: 4.0, distance: 100.0, prev_distance: 100.0, speed: 0.0 })
+            .insert_resource(Time::<Fixed>::from_hz(crate::core::FIXED_HZ));
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0 / 120.0));
+        app.world_mut().run_system_once(advance_clock).expect("clock advances");
+        let clock = *app.world().resource::<LevelClock>();
+        assert!((clock.speed - 4.7).abs() < 0.01, "{}", clock.speed);
+        assert!((clock.distance - (100.0 + 4.7 / 120.0)).abs() < 1e-3);
     }
 
     #[test]

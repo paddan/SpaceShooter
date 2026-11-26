@@ -22,7 +22,7 @@ use crate::render::vfx::{
     Fx, LARGE_EXPLOSION_RADIUS, LARGE_KILL_SHAKE_AMPLITUDE, LARGE_KILL_SHAKE_SECS, ScreenShake,
     VfxAssets, spawn_explosion,
 };
-use crate::level::data::LevelData;
+use crate::level::timeline::LevelClock;
 use crate::player::Player;
 
 /// Which side of the body a paired part is on.
@@ -355,14 +355,14 @@ impl PartMotion {
 /// Moves every rigged part from its rest pose.
 fn animate_parts(
     time: Res<Time>,
-    level: Option<Res<LevelData>>,
+    clock: Option<Res<LevelClock>>,
     players: Query<&PlanePos, With<Player>>,
     mut enemies: Query<(&Enemy, &PlanePos, &mut PartMotion, Option<&EnemyRig>)>,
     mut transforms: Query<&mut Transform>,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
-    let scroll = level.map_or(0.0, |level| level.scroll_speed);
+    let scroll = clock.map_or(0.0, |clock| clock.speed);
     let player = players.iter().next().map(|pos| pos.curr);
     for (enemy, pos, mut motion, rig) in &mut enemies {
         motion.since_shot += dt;
