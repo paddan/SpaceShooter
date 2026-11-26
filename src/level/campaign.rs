@@ -125,10 +125,23 @@ fn on_level_complete(mut done: MessageReader<LevelComplete>, mut commands: Comma
     }
 }
 
-/// F6 ends the current level, to try the handoff without playing it through.
+/// Keys that end the current level in debug builds. N works on Mac
+/// keyboards, whose F-row sends media keys unless fn is held.
+#[cfg(debug_assertions)]
+pub const SKIP_LEVEL_KEYS: [KeyCode; 2] = [KeyCode::F6, KeyCode::KeyN];
+
+/// Whether a skip-level key was just pressed.
+#[cfg(debug_assertions)]
+pub fn skip_level_pressed(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_just_pressed(SKIP_LEVEL_KEYS)
+}
+
+/// F6 or N ends the current level, to try the handoff without playing it
+/// through.
 #[cfg(debug_assertions)]
 fn complete_level_on_f6(keys: Option<Res<ButtonInput<KeyCode>>>, mut done: MessageWriter<LevelComplete>) {
-    if keys.is_some_and(|keys| keys.just_pressed(KeyCode::F6)) {
+    if keys.is_some_and(|keys| skip_level_pressed(&keys)) {
+        info!("Skipping the level (debug key)");
         done.write(LevelComplete);
     }
 }
@@ -176,6 +189,17 @@ mod tests {
             NextState::Pending(state) => Some(*state),
             _ => None,
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn n_or_f6_skips_the_level() {
+        for key in [KeyCode::F6, KeyCode::KeyN] {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(key);
+            assert!(skip_level_pressed(&keys), "{key:?} should end the level");
+        }
+        assert!(!skip_level_pressed(&ButtonInput::<KeyCode>::default()));
     }
 
     #[test]
