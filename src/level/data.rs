@@ -91,6 +91,31 @@ pub enum EventKind {
     Powerup { kind: PowerupKind, at: Vec2 },
     /// The level is complete: the campaign moves on to `next` or to Victory.
     End,
+    /// A flock: an optional `leader` at `at` and `count` members at
+    /// [`formation_offset`](crate::flock::formation_offset) slots behind it,
+    /// spawned `interval` seconds apart. The whole flock is one swarm wave.
+    Flock {
+        #[serde(default)]
+        leader: Option<String>,
+        member: String,
+        at: Vec2,
+        count: u32,
+        formation: Formation,
+        spacing: Vec2,
+        #[serde(default)]
+        interval: f32,
+    },
+}
+
+/// How a flock's members are arranged around its anchor.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Formation {
+    /// Members follow one another, each `spacing` further on.
+    Line,
+    /// Members trail the leader in two diagonal ranks.
+    Vee,
+    /// Members bunch round the leader in a disc.
+    Cluster,
 }
 
 /// Preliminary terrain profile in level coordinates.

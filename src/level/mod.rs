@@ -21,6 +21,7 @@ use bevy::prelude::*;
 use crate::boss::sandworm::{Sandworm, spawn_sandworm};
 use crate::core::GameSet;
 use crate::enemies::{SwarmMember, SwarmRegistry, spawn_enemy};
+use crate::flock::{FlockIds, FlockLeader, FlockMember, FlockSlot, formation_offset};
 use crate::mechanics::powerups::{PowerupAssets, spawn_powerup};
 use crate::render::models::ModelLibrary;
 use crate::state::AppState;
@@ -92,7 +93,7 @@ fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppSta
 ///
 /// Enemy spawns are queued so `count`/`interval` groups stagger over time;
 /// powerups and the boss spawn at once.
-fn enqueue_level_events(
+pub(crate) fn enqueue_level_events(
     level: Res<LevelData>,
     clock: Res<LevelClock>,
     mut pending: ResMut<PendingSpawns>,
@@ -101,6 +102,7 @@ fn enqueue_level_events(
     terrain: Option<Res<TerrainProfile>>,
     models: Option<Res<ModelLibrary>>,
     bosses: Query<(), With<Sandworm>>,
+    mut flocks: ResMut<FlockIds>,
     mut done: MessageWriter<campaign::LevelComplete>,
     mut commands: Commands,
 ) {
@@ -132,6 +134,50 @@ fn enqueue_level_events(
                         enemy: enemy.clone(),
                         at: *at + *spacing * i as f32,
                         swarm,
+                        flock: None,
+                    });
+                }
+            }
+            EventKind::Flock {
+                leader,
+                member,
+                at,
+                count,
+                formation,
+                spacing,
+                interval,
+            } => {
+                // The leader's drop rewards the whole flock; a leaderless
+                // flock uses its members' drop.
+                let reward = match leader {
+                    Some(id) => level.enemies.get(id).and_then(|def| def.drop),
+                    None => level.enemies.get(member).and_then(|def| def.drop),
+                };
+                let led = u32::from(leader.is_some());
+                let total = count + led;
+                let swarm = (total > 0).then(|| swarms.register(total, reward));
+                let flock = flocks.allocate();
+                if let Some(id) = leader {
+                    pending.0.push(PlannedSpawn {
+                        t: clock.t,
+                        enemy: id.clone(),
+                        at: *at,
+                        swarm,
+                        flock: Some(FlockSlot { flock, leader: true, seed: 0.0 }),
+                    });
+                }
+                for i in 0..*count {
+                    let slot = i + led;
+                    pending.0.push(PlannedSpawn {
+                        t: clock.t + slot as f32 * *interval,
+                        enemy: member.clone(),
+                        at: *at + formation_offset(*formation, slot, *spacing),
+                        swarm,
+                        flock: Some(FlockSlot {
+                            flock,
+                            leader: false,
+                            seed: slot as f32 * 1.37 + flock as f32 * 0.61,
+                        }),
                     });
                 }
             }
@@ -155,7 +201,7 @@ fn enqueue_level_events(
 }
 
 /// Spawns queued enemies whose scheduled level time has arrived.
-fn spawn_pending(
+pub(crate) fn spawn_pending(
     level: Res<LevelData>,
     clock: Res<LevelClock>,
     mut pending: ResMut<PendingSpawns>,
@@ -175,6 +221,15 @@ fn spawn_pending(
                 let enemy = spawn_enemy(&mut commands, &plan.enemy, def, plan.at);
                 if let Some(swarm) = plan.swarm {
                     commands.entity(enemy).insert(SwarmMember(swarm));
+                }
+                match plan.flock {
+                    Some(FlockSlot { flock, leader: true, .. }) => {
+                        commands.entity(enemy).insert(FlockLeader(flock));
+                    }
+                    Some(FlockSlot { flock, seed, .. }) => {
+                        commands.entity(enemy).insert(FlockMember { flock, seed });
+                    }
+                    None => {}
                 }
             }
             None => warn!(
@@ -233,6 +288,7 @@ impl Plugin for LevelPlugin {
             .init_resource::<biome::BiomeMap>()
             .init_resource::<CurrentLevel>()
             .init_resource::<PendingSpawns>()
+            .init_resource::<FlockIds>()
             .add_systems(OnEnter(AppState::Loading), load_level_on_enter)
             .add_systems(
                 FixedUpdate,
@@ -283,6 +339,7 @@ mod tests {
             .insert_resource(level)
             .insert_resource(LevelClock { t: 1.0, prev_t: 0.9, ..default() })
             .init_resource::<PendingSpawns>()
+            .init_resource::<FlockIds>()
             .init_resource::<SwarmRegistry>()
             .init_resource::<PowerupAssets>()
             .add_message::<campaign::LevelComplete>();
@@ -327,6 +384,7 @@ mod tests {
                 speed: 4.0,
             })
             .init_resource::<PendingSpawns>()
+            .init_resource::<FlockIds>()
             .init_resource::<SwarmRegistry>()
             .init_resource::<PowerupAssets>()
             .add_message::<campaign::LevelComplete>();

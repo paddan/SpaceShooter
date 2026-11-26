@@ -110,6 +110,8 @@ pub struct PlannedSpawn {
     pub at: Vec2,
     /// Swarm wave this spawn belongs to, if any.
     pub swarm: Option<u32>,
+    /// The spawn's place in a flock, if it belongs to one.
+    pub flock: Option<crate::flock::FlockSlot>,
 }
 
 /// Spawns queued by the timeline, waiting for their level time.
@@ -191,6 +193,10 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
 
     if let Some(mut swarms) = world.get_resource_mut::<SwarmRegistry>() {
         swarms.clear();
+    }
+
+    if let Some(mut flocks) = world.get_resource_mut::<crate::flock::FlockIds>() {
+        flocks.0 = 0;
     }
 
     if let Some(mut clock) = world.get_resource_mut::<LevelClock>() {

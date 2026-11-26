@@ -324,7 +324,7 @@ fn attach_enemy_visuals(
 }
 
 /// Advances each enemy's age, position and depth, and maintains `InPlane`.
-fn advance_enemies(
+pub(crate) fn advance_enemies(
     time: Res<Time<Fixed>>,
     mut commands: Commands,
     terrain: Option<Res<TerrainProfile>>,
