@@ -1312,6 +1312,28 @@ mod tests {
     }
 
     #[test]
+    fn savanna_herd_models_have_named_parts() {
+        use crate::render::models::ALL_MODELS;
+        for model in ["herd_runner", "herd_bull", "herd_leader"] {
+            assert!(ALL_MODELS.contains(&model), "{model} is not loaded");
+            let parts: Vec<Part> = glb_node_names(model).iter().filter_map(|n| part_for_name(n)).collect();
+            let legs = parts.iter().filter(|p| matches!(p, Part::Leg { side: Some(_), .. })).count();
+            assert_eq!(legs, 6, "{model} needs six paired legs: {parts:?}");
+            for wanted in [Part::Body, Part::Head, Part::Tail, Part::Glow] {
+                assert!(parts.contains(&wanted), "{model} lacks {wanted:?}");
+            }
+        }
+        assert!(glb_node_names("herd_leader").iter().any(|n| n == "Neck"));
+        for model in ["flock_flyer", "flock_matriarch"] {
+            assert!(ALL_MODELS.contains(&model), "{model} is not loaded");
+            let parts: Vec<Part> = glb_node_names(model).iter().filter_map(|n| part_for_name(n)).collect();
+            for wanted in [Part::Body, Part::Wing(Side::L), Part::Wing(Side::R), Part::Tail, Part::Glow] {
+                assert!(parts.contains(&wanted), "{model} lacks {wanted:?}");
+            }
+        }
+    }
+
+    #[test]
     fn part_names_for_savanna_life() {
         assert_eq!(part_for_name("Neck"), Some(Part::Neck));
         assert_eq!(part_for_name("Head"), Some(Part::Head));

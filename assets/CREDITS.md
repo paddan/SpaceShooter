@@ -8,6 +8,7 @@ All third-party assets are listed here. Only CC0 or attribution licenses are all
 ## Models
 - `assets/models/alien_reed.glb`, `alien_glider.glb`, `alien_skitterer.glb`, `spore_pod.glb` and `stinger_glider.glb`: modelled for the project in Blender by `art/blender/build_alien_life.py` from primitives. No third-party geometry or textures.
 - `assets/models/canopy_tree.glb`, `hive_spire.glb`, `grass_tuft.glb`, `grazer.glb` and `grass_bird.glb`: modelled for the project in Blender by `art/blender/build_savanna_life.py` from primitives. No third-party geometry or textures.
+- `assets/models/herd_runner.glb`, `herd_bull.glb`, `flock_flyer.glb`, `flock_matriarch.glb` and `herd_leader.glb`: modelled for the project in Blender by `art/blender/build_savanna_herds.py` from primitives. No third-party geometry or textures.
 - `assets/models/player_ship.glb` (Talon): modelled for the project in Blender. No third-party geometry or textures.
 
 
