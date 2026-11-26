@@ -33,6 +33,9 @@ pub struct LevelData {
     pub enemies: HashMap<String, EnemyDef>,
     #[serde(default)]
     pub boss: Option<BossDef>,
+    /// The savanna's boss; spawned by the `Boss` event instead of `boss`.
+    #[serde(default)]
+    pub herd_leader: Option<crate::boss::herd_leader::HerdLeaderDef>,
     /// Id of the level that follows this one (`assets/levels/<id>.ron`).
     #[serde(default)]
     pub next: Option<String>,

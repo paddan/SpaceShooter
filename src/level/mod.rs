@@ -18,7 +18,9 @@ pub mod timeline;
 
 use bevy::prelude::*;
 
-use crate::boss::sandworm::{Sandworm, spawn_sandworm};
+use crate::boss::Boss;
+use crate::boss::herd_leader::spawn_herd_leader;
+use crate::boss::sandworm::spawn_sandworm;
 use crate::core::GameSet;
 use crate::enemies::{SwarmMember, SwarmRegistry, spawn_enemy};
 use crate::flock::{FlockIds, FlockLeader, FlockMember, FlockSlot, formation_offset};
@@ -101,7 +103,7 @@ pub(crate) fn enqueue_level_events(
     assets: Res<PowerupAssets>,
     terrain: Option<Res<TerrainProfile>>,
     models: Option<Res<ModelLibrary>>,
-    bosses: Query<(), With<Sandworm>>,
+    bosses: Query<(), With<Boss>>,
     mut flocks: ResMut<FlockIds>,
     mut done: MessageWriter<campaign::LevelComplete>,
     mut commands: Commands,
@@ -185,11 +187,14 @@ pub(crate) fn enqueue_level_events(
                 spawn_powerup(&mut commands, *kind, *at, &assets);
             }
             EventKind::Boss if !boss_spawned => {
-                if let (Some(def), Some(terrain), Some(models)) =
-                    (&level.boss, &terrain, &models)
-                {
-                    spawn_sandworm(&mut commands, def, terrain, &clock, models);
-                    boss_spawned = true;
+                if let (Some(terrain), Some(models)) = (&terrain, &models) {
+                    if let Some(def) = &level.herd_leader {
+                        spawn_herd_leader(&mut commands, def, terrain, &clock, models);
+                        boss_spawned = true;
+                    } else if let Some(def) = &level.boss {
+                        spawn_sandworm(&mut commands, def, terrain, &clock, models);
+                        boss_spawned = true;
+                    }
                 }
             }
             EventKind::Boss => {}

@@ -72,10 +72,11 @@ pub struct Sandworm {
     dying: Option<f32>,
 }
 
+/// When a boss's fire pattern is next due, and how often it has fired.
 #[derive(Clone, Default)]
-struct FireClock {
-    next: f32,
-    shots: u32,
+pub(crate) struct FireClock {
+    pub(crate) next: f32,
+    pub(crate) shots: u32,
 }
 
 #[derive(Component)]
@@ -155,6 +156,7 @@ pub(crate) fn spawn_sandworm(
     let head = commands
         .spawn((
             BossPart,
+            super::Boss,
             Sandworm {
                 phase: 0,
                 history,
@@ -338,7 +340,7 @@ fn fire_worm(
     }
 }
 
-fn clear_enemy_bullets(commands: &mut Commands, bullets: &Query<(Entity, &Bullet)>) {
+pub(crate) fn clear_enemy_bullets(commands: &mut Commands, bullets: &Query<(Entity, &Bullet)>) {
     for (entity, bullet) in bullets {
         if bullet.faction == Faction::Enemy {
             commands.entity(entity).despawn();
@@ -468,6 +470,7 @@ pub struct BossPlugin;
 
 impl Plugin for BossPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(super::herd_leader::HerdLeaderPlugin);
         app.add_message::<LevelComplete>().add_systems(
             FixedUpdate,
             (
