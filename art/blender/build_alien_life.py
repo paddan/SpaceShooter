@@ -346,4 +346,5 @@ def main():
     bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "art" / "blender" / "alien_life.blend"))
 
 
-main()
+if __name__ == "__main__":
+    main()

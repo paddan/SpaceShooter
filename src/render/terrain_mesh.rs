@@ -23,6 +23,7 @@ use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
 
 use crate::level::biome::BiomeMap;
+use super::terrain_blend::{TerrainBlend, TerrainMaterial};
 use crate::level::terrain::{TerrainProfile, TerrainRebuild};
 use bevy::time::Fixed;
 
@@ -80,7 +81,8 @@ const Z_ROWS: [f32; 21] = [
 /// [`setup_terrain_materials`] fills it at startup.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct TerrainMaterials {
-    pub sand: Handle<StandardMaterial>,
+    /// Sand blended into grass by the savanna amount.
+    pub sand: Handle<TerrainMaterial>,
     pub cliff: Handle<StandardMaterial>,
     pub crystals: [Handle<StandardMaterial>; CRYSTAL_COLORS.len()],
 }
@@ -101,8 +103,9 @@ pub fn terrain_height(profile: &TerrainProfile, biome: &BiomeMap, level_x: f32, 
     profile.ground_y(level_x) + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x)
 }
 
-/// Colour the savanna grass multiplies into the sand texture.
-pub const SAVANNA_TINT: Color = Color::srgb(0.66, 0.76, 0.34);
+/// Tint of the savanna grass texture: a dry, slightly alien olive.
+const GRASS_TINT: Color = Color::srgb(0.80, 0.86, 0.52);
+
 /// How much of the desert's dune height is left on the savanna.
 const SAVANNA_DUNE_SCALE: f32 = 0.3;
 
@@ -111,22 +114,19 @@ fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
     1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
 }
 
-/// Vertex colours of a ground chunk: cave-mouth shading times the biome tint.
+/// Vertex colours of a ground chunk: cave-mouth shading in RGB and the
+/// savanna amount in alpha, which the terrain shader uses to blend the sand
+/// texture into grass.
 fn ground_colors(
     positions: &[[f32; 3]],
     start_x: f32,
     spans: &[(f32, f32)],
     biome: &BiomeMap,
 ) -> Vec<[f32; 4]> {
-    let tint = SAVANNA_TINT.to_linear();
-    let tint = Vec3::new(tint.red, tint.green, tint.blue);
     cave_shading(positions, start_x, spans, false)
         .into_iter()
         .zip(positions)
-        .map(|(shade, &[x, _, _])| {
-            let k = Vec3::ONE.lerp(tint, biome.savanna_amount(start_x + x));
-            [shade[0] * k.x, shade[1] * k.y, shade[2] * k.z, shade[3]]
-        })
+        .map(|(shade, &[x, _, _])| [shade[0], shade[1], shade[2], biome.savanna_amount(start_x + x)])
         .collect()
 }
 
@@ -407,17 +407,32 @@ pub fn setup_terrain_materials(
     mut commands: Commands,
     asset_server: Option<Res<AssetServer>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut ground: Option<ResMut<Assets<TerrainMaterial>>>,
 ) {
-    let (Some(asset_server), Some(materials)) = (asset_server, materials.as_mut()) else {
+    let (Some(asset_server), Some(materials), Some(ground)) =
+        (asset_server, materials.as_mut(), ground.as_mut())
+    else {
         return;
     };
 
-    let sand = materials.add(terrain_material(
-        &asset_server,
-        "textures/desert/dense_sand",
-        Color::srgb(0.80, 0.66, 0.46),
-        0.92,
-    ));
+    let grass: Handle<Image> = asset_server
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.sampler = repeat_sampler();
+        })
+        .load("textures/savanna/grass_ground_diff_2k.jpg");
+    let sand = ground.add(TerrainMaterial {
+        base: terrain_material(
+            &asset_server,
+            "textures/desert/dense_sand",
+            Color::srgb(0.80, 0.66, 0.46),
+            0.92,
+        ),
+        extension: TerrainBlend {
+            grass_tint: GRASS_TINT.to_linear(),
+            grass: Some(grass),
+        },
+    });
     let mut cave_material = terrain_material(
         &asset_server,
         "textures/desert/cliff_side",
@@ -644,12 +659,14 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<TerrainMaterial>>()
             .add_message::<TerrainRebuild>()
             .insert_resource(LevelClock { distance, prev_distance: distance, ..default() })
             .insert_resource(TerrainProfile::from_def(&parse_level(DESERT).unwrap().terrain))
             .add_systems(Update, stream_terrain_chunks);
-        let sand = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-        app.insert_resource(TerrainMaterials { cliff: sand.clone(), sand, ..default() });
+        let cliff = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let sand = app.world_mut().resource_mut::<Assets<TerrainMaterial>>().add(TerrainMaterial::default());
+        app.insert_resource(TerrainMaterials { cliff, sand, ..default() });
         app
     }
 
@@ -775,12 +792,23 @@ mod tests {
         for v in grass.iter().filter(|v| v[2].abs() <= 1.0) {
             assert!((v[1] - profile.ground_y(1280.0 + v[0])).abs() < 1e-4, "plane rows follow collision");
         }
-        let tint = SAVANNA_TINT.to_linear();
+    }
+
+    #[test]
+    fn terrain_alpha_carries_savanna_amount() {
+        use crate::level::biome::{Biome, BiomeMap};
+        let profile = TerrainProfile::from_def(&parse_level(DESERT).unwrap().terrain);
+        let mut savanna = BiomeMap::default();
+        savanna.push(1000.0, Biome::Savanna);
+        let before = terrain_vertices(&profile, &savanna, 960.0);
+        let colors = ground_colors(&before, 960.0, &[], &savanna);
+        assert!(colors.iter().all(|c| c[3] == 0.0 && c[..3] == [1.0, 1.0, 1.0]), "desert stays plain");
+        let grass = terrain_vertices(&profile, &savanna, 1280.0);
         let colors = ground_colors(&grass, 1280.0, &[], &savanna);
-        let c = colors[colors.len() / 2];
-        assert!((c[0] - tint.red).abs() < 1e-3 && (c[1] - tint.green).abs() < 1e-3, "{c:?}");
-        let plain = ground_colors(&desert, 1280.0, &[], BiomeMap::empty());
-        assert_eq!(plain[plain.len() / 2], [1.0, 1.0, 1.0, 1.0]);
+        assert!(colors.iter().all(|c| (c[3] - 1.0).abs() < 1e-5), "savanna alpha is 1");
+        assert!(colors.iter().all(|c| c[..3] == [1.0, 1.0, 1.0]), "rgb is only cave shading");
+        let plain = ground_colors(&grass, 1280.0, &[], BiomeMap::empty());
+        assert!(plain.iter().all(|c| c[3] == 0.0));
     }
 
     #[test]

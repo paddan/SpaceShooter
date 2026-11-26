@@ -7,6 +7,7 @@ All third-party assets are listed here. Only CC0 or attribution licenses are all
 
 ## Models
 - `assets/models/alien_reed.glb`, `alien_glider.glb`, `alien_skitterer.glb`, `spore_pod.glb` and `stinger_glider.glb`: modelled for the project in Blender by `art/blender/build_alien_life.py` from primitives. No third-party geometry or textures.
+- `assets/models/canopy_tree.glb`, `hive_spire.glb`, `grass_tuft.glb`, `grazer.glb` and `grass_bird.glb`: modelled for the project in Blender by `art/blender/build_savanna_life.py` from primitives. No third-party geometry or textures.
 - `assets/models/player_ship.glb` (Talon): modelled for the project in Blender. No third-party geometry or textures.
 
 
@@ -41,3 +42,7 @@ All of the following are CC0 (public domain). Credit is given voluntarily.
 ## Desert environment: modelled for the project
 - `cliff_wall_a/b/c`, `cliff_ceiling`, `mesa_a/b/c`, `mesa_arch`: scripted in Blender, using the Cliff Side texture above.
 - `wreck_talon_a/b`: built from the project's own Talon model, with a newly baked base colour (soot and sand).
+
+## Savanna ground: Poly Haven (CC0, https://polyhaven.com/license)
+
+- `assets/textures/savanna/grass_ground_diff_2k.jpg`: [Grass Ground](https://polyhaven.com/a/grass_ground) by Charlotte Baglioni, 2K diffuse only. Blended over the desert sand by `src/render/terrain_blend.wesl`.

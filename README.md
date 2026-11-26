@@ -1,6 +1,6 @@
 # SpaceShooter
 
-A horizontally scrolling 2.5D shoot'em'up for macOS, written in Rust with [Bevy](https://bevyengine.org/) 0.20. The campaign flies through the desert and, once the sandworm is beaten, straight on into the savanna without a loading break. The main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
+A horizontally scrolling 2.5D shoot'em'up for macOS, written in Rust with [Bevy](https://bevyengine.org/) 0.20. The campaign flies through the desert and, once the sandworm is beaten, straight on into the savanna without a loading break: an alien grassland with umbrella trees, hive spires, swaying grass, grazing herds that bolt from explosions and birds that take off when you fly low. The main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
 
 - Design: [docs/superpowers/specs/2026-11-20-desert-poc-design.md](docs/superpowers/specs/2026-11-20-desert-poc-design.md)
 - Implementation plan and status: [docs/superpowers/plans/2026-11-20-desert-poc.md](docs/superpowers/plans/2026-11-20-desert-poc.md)
@@ -77,7 +77,7 @@ cargo clippy --all-targets
 ```
 
 - **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. The next level is then handed over mid-flight: its clock starts at 0, its ground and `biome` are spliced in on the first terrain chunk boundary at least 96 units ahead, just out of sight. Checkpoints and Continue stay in the current level; the title screen always starts in the desert. **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** (debug builds only) ends the current level at once, to try the handoff.
-- **Automated screenshots** (debug builds only): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits.
+- **Automated screenshots** (debug builds only): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate.
 - **Graphics:** the source files are in `art/blender/` and the exported GLB models in `assets/models/`. A model is replaced by exporting a new `assets/models/<name>.glb`, with no code changes needed. Third-party assets are credited in [assets/CREDITS.md](assets/CREDITS.md).
 
 ## Structure

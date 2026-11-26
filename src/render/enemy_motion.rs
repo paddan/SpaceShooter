@@ -62,6 +62,14 @@ pub enum Part {
     Wing(Side),
     /// The stinger glider's tail.
     Tail,
+    /// A grazer's neck, which lowers to graze; the head hangs from it.
+    Neck,
+    /// A grazer's head.
+    Head,
+    /// A savanna tree's crown, swaying in the wind.
+    Canopy,
+    /// One blade of a grass tuft, numbered.
+    Blade(u8),
 }
 
 fn side_of(text: &str) -> Option<Side> {
@@ -84,7 +92,17 @@ pub fn part_for_name(name: &str) -> Option<Part> {
     if name == "Barrel" {
         return Some(Part::Barrel);
     }
-    if name == "RearGlow"
+    match name {
+        "Neck" => return Some(Part::Neck),
+        "Head" => return Some(Part::Head),
+        "Canopy" => return Some(Part::Canopy),
+        _ => {}
+    }
+    if let Some(rest) = name.strip_prefix("Blade_") {
+        return rest.parse().ok().map(Part::Blade);
+    }
+    if name == "Glow"
+        || name == "RearGlow"
         || name == "Dome_Glow"
         || name == "Core_Glow"
         || name.starts_with("Vent_Glow_")
@@ -387,7 +405,7 @@ fn animate_parts(
             };
             let phase = motion.seed + i as f32 * 0.9;
             let (rotation, offset, scale) = match *part {
-                Part::Body => continue,
+                Part::Body | Part::Neck | Part::Head | Part::Canopy | Part::Blade(_) => continue,
                 Part::Leg { side: Some(side), index } => {
                     (Quat::from_rotation_z(leg_swing(motion.gait, index, side)), Vec3::ZERO, 1.0)
                 }
@@ -1276,6 +1294,32 @@ mod tests {
         assert!(rig_for(&mut world, model).parts.is_empty());
     }
     /// Node names in a `.glb` file, read from its JSON chunk.
+    #[test]
+    fn savanna_models_have_named_parts() {
+        let has = |model: &str, wanted: &[&str]| {
+            let names = glb_node_names(model);
+            for name in wanted {
+                assert!(names.iter().any(|n| n == name), "{model} lacks {name}: {names:?}");
+            }
+            names
+        };
+        has("canopy_tree", &["Body", "Canopy", "Glow"]);
+        let grazer = has("grazer", &["Body", "Neck", "Head"]);
+        assert_eq!(grazer.iter().filter(|n| n.starts_with("Leg_")).count(), 6);
+        has("grass_tuft", &["Blade_0", "Blade_1", "Blade_2", "Blade_3", "Blade_4", "Blade_5", "Blade_6"]);
+        has("grass_bird", &["Body", "Wing_L", "Wing_R"]);
+        has("hive_spire", &["Body", "Glow"]);
+    }
+
+    #[test]
+    fn part_names_for_savanna_life() {
+        assert_eq!(part_for_name("Neck"), Some(Part::Neck));
+        assert_eq!(part_for_name("Head"), Some(Part::Head));
+        assert_eq!(part_for_name("Canopy"), Some(Part::Canopy));
+        assert_eq!(part_for_name("Blade_3"), Some(Part::Blade(3)));
+        assert_eq!(part_for_name("Glow"), Some(Part::Glow));
+    }
+
     fn glb_node_names(name: &str) -> Vec<String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets/models")

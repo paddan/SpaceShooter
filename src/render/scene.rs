@@ -597,6 +597,7 @@ impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             DesertSkyPlugin,
+            super::terrain_blend::TerrainBlendPlugin,
             super::weather::WeatherPlugin,
             super::ground_dust::GroundDustPlugin,
             super::enemy_motion::EnemyMotionPlugin,

@@ -5,8 +5,9 @@
 //! level files from disk or spawn timeline content behind their back. The real
 //! app adds `LevelPlugin` explicitly in `main.rs`.
 //!
-//! Loading is synchronous (`std::fs`): one small RON file read once at startup
-//! and on F5 in debug builds. This keeps the loader testable without an
+//! Loading is synchronous (`std::fs`): small RON files read at startup, at a
+//! level handoff, when a new run returns to the first level and on F5 in
+//! debug builds. This keeps the loader testable without an
 //! `AssetServer` and avoids an async round trip for a single document.
 
 pub mod biome;

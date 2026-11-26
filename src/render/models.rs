@@ -16,7 +16,7 @@
 //! [`LevelClock::distance`] and wrap by [`SCENERY_RECYCLE`] once they pass
 //! [`SCENERY_LEFT_EDGE`], so a level of any length needs exactly one spawn.
 
-use crate::level::biome::BiomeMap;
+use crate::level::biome::{Biome, BiomeMap};
 use std::collections::{HashMap, HashSet};
 
 use bevy::asset::AssetId;
@@ -47,7 +47,7 @@ pub const SCENERY_LEFT_EDGE: f32 = -100.0;
 ///
 /// Spelled out instead of scanning the directory at runtime so the library is
 /// deterministic and works the same in tests and release builds.
-pub const ALL_MODELS: [&str; 31] = [
+pub const ALL_MODELS: [&str; 36] = [
     "player_ship",
     "enemy_drone",
     "enemy_gunship",
@@ -79,6 +79,11 @@ pub const ALL_MODELS: [&str; 31] = [
     "alien_skitterer",
     "spore_pod",
     "stinger_glider",
+    "canopy_tree",
+    "hive_spire",
+    "grass_tuft",
+    "grazer",
+    "grass_bird",
 ];
 
 /// Loaded glTF scene handles, keyed by model name.
@@ -266,6 +271,75 @@ pub fn scenery_layout() -> Vec<ScenerySpec> {
         .collect()
 }
 
+/// Deterministic pseudo-random numbers for the savanna layout.
+struct LayoutRng(u32);
+
+impl LayoutRng {
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        lo + (hi - lo) * ((self.0 >> 8) as f32 / (1u32 << 24) as f32)
+    }
+}
+
+/// Scenery for the savanna: umbrella trees and hive spires in the distance,
+/// a few boulders and clumps of grass near the plane. Shown only over
+/// savanna ground (see [`PropBiome`]).
+pub fn savanna_layout() -> Vec<ScenerySpec> {
+    let mut rng = LayoutRng(0x5a7a_77a5);
+    let mut specs = Vec::new();
+
+    // Umbrella trees, mostly alone, twice in a small group.
+    let mut trees: Vec<(f32, f32)> = Vec::new();
+    let mut x = 30.0;
+    let mut placed = 0;
+    while placed < 14 && x < SCENERY_RECYCLE - 20.0 {
+        let group = if placed == 4 || placed == 9 { 3 } else { 1 };
+        for _ in 0..group {
+            for _ in 0..12 {
+                let tx = x + rng.range(-6.0, 6.0);
+                let tz = rng.range(-72.0, -32.0);
+                if trees.iter().all(|&(ox, oz)| (ox - tx).abs() >= 7.0 || (oz - tz).abs() >= 6.0) {
+                    trees.push((tx, tz));
+                    specs.push(prop("canopy_tree", tx, tz, rng.range(0.85, 1.25), -0.3, rng.range(-180.0, 180.0)));
+                    placed += 1;
+                    break;
+                }
+            }
+        }
+        x += rng.range(65.0, 95.0);
+    }
+
+    // Hive spires between the trees.
+    let mut x = 70.0;
+    for _ in 0..8 {
+        specs.push(prop("hive_spire", x, rng.range(-45.0, -10.0), rng.range(0.7, 1.2), -0.4, rng.range(-180.0, 180.0)));
+        x += rng.range(120.0, 160.0);
+    }
+
+    // A few boulders, reusing the desert's scanned rocks.
+    const ROCK_NAMES: [&str; 3] = ["rock_boulder_round", "rock_boulders_flat", "rock_cluster"];
+    let mut x = 110.0;
+    for i in 0..6 {
+        specs.push(prop(ROCK_NAMES[i % 3], x, rng.range(-20.0, -6.0), rng.range(0.9, 1.4), -0.5, rng.range(-90.0, 90.0)));
+        x += rng.range(160.0, 220.0);
+    }
+
+    // Clumps of grass tufts just behind the plane.
+    let mut x = 8.0;
+    let mut tufts = 0;
+    while tufts < 90 && x < SCENERY_RECYCLE - 10.0 {
+        let z = rng.range(-14.0, -1.5);
+        let count = (3 + (rng.range(0.0, 4.0) as usize)).min(90 - tufts);
+        for _ in 0..count {
+            let tz = (z + rng.range(-1.0, 1.0)).clamp(-14.0, -1.5);
+            specs.push(prop("grass_tuft", x + rng.range(-2.0, 2.0), tz, rng.range(1.6, 2.6), 0.0, rng.range(-180.0, 180.0)));
+            tufts += 1;
+        }
+        x += rng.range(28.0, 48.0);
+    }
+    specs
+}
+
 /// Wraps a prop by [`SCENERY_RECYCLE`] into the stretch from
 /// [`SCENERY_LEFT_EDGE`] to one recycle length ahead of the camera.
 ///
@@ -438,17 +512,25 @@ fn spawn_scenery(
     }
 
     let distance = clock.as_ref().map_or(0.0, |clock| clock.distance);
-    for spec in scenery_layout() {
+    let desert = scenery_layout().into_iter().map(|spec| (spec, Biome::Desert));
+    let savanna = savanna_layout().into_iter().map(|spec| (spec, Biome::Savanna));
+    for (spec, home) in desert.chain(savanna) {
         let ground = terrain
             .as_ref()
             .map_or(-6.0, |terrain| terrain_height(terrain, BiomeMap::empty(), spec.level_x, spec.z));
         let entity = spawn_model_with_fog(&mut commands, &models, spec.name);
+        if home == Biome::Savanna && matches!(spec.name, "canopy_tree" | "grass_tuft") {
+            commands
+                .entity(entity)
+                .insert(crate::render::wildlife::Swaying { phase: spec.level_x * 0.37 + spec.z });
+        }
         commands.entity(entity).insert((
             SceneryProp {
                 level_x: spec.level_x,
                 y_offset: spec.y_offset,
             },
             EnvironmentScenery,
+            PropBiome(home),
             Transform::from_xyz(spec.level_x - distance, ground + spec.y_offset, spec.z)
                 .with_rotation(Quat::from_rotation_y(spec.yaw_deg.to_radians()))
                 .with_scale(Vec3::splat(spec.scale)),
@@ -456,25 +538,54 @@ fn spawn_scenery(
     }
 }
 
-/// Desert props stay hidden over ground that is mostly savanna.
-pub fn prop_visibility(biome: &BiomeMap, level_x: f32) -> Visibility {
-    if biome.savanna_amount(level_x) > 0.5 {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
+/// Puts every prop back on the ground when the terrain changes, which only
+/// happens past the next level's splice point, off screen.
+fn reground_props(
+    terrain: Option<Res<TerrainProfile>>,
+    biome: Option<Res<BiomeMap>>,
+    mut props: Query<(&SceneryProp, &mut Transform)>,
+) {
+    let Some(terrain) = terrain else {
+        return;
+    };
+    let biome_changed = biome.as_ref().is_some_and(|biome| biome.is_changed());
+    if !terrain.is_changed() && !biome_changed {
+        return;
+    }
+    let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
+    for (prop, mut transform) in &mut props {
+        let z = transform.translation.z;
+        transform.translation.y = terrain_height(&terrain, biome, prop.level_x, z) + prop.y_offset;
     }
 }
 
-/// Hides desert scenery and wildlife wherever the ground has turned to savanna.
+/// The landscape a prop or creature belongs to. Without it a prop is part
+/// of the desert.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PropBiome(pub Biome);
+
+/// A prop shows only over ground of its own biome: the savanna's where the
+/// savanna amount is above one half, the desert's elsewhere.
+pub fn prop_visibility(biome: &BiomeMap, level_x: f32, home: Biome) -> Visibility {
+    let savanna = biome.savanna_amount(level_x) > 0.5;
+    if savanna == (home == Biome::Savanna) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// Shows each prop only over ground of its own biome.
 ///
 /// The map only changes ahead of the camera, so a prop never vanishes on screen.
 fn hide_props_by_biome(
     biome: Option<Res<BiomeMap>>,
-    mut props: Query<(&SceneryProp, &mut Visibility)>,
+    mut props: Query<(&SceneryProp, Option<&PropBiome>, &mut Visibility)>,
 ) {
     let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
-    for (prop, mut visibility) in &mut props {
-        let wanted = prop_visibility(biome, prop.level_x);
+    for (prop, home, mut visibility) in &mut props {
+        let home = home.map_or(Biome::Desert, |home| home.0);
+        let wanted = prop_visibility(biome, prop.level_x, home);
         if *visibility != wanted {
             *visibility = wanted;
         }
@@ -523,7 +634,7 @@ impl Plugin for ModelsPlugin {
                 Update,
                 (
                     spawn_scenery.run_if(resource_exists::<TerrainProfile>),
-                    (follow_scenery, hide_props_by_biome).chain(),
+                    (reground_props, follow_scenery, hide_props_by_biome).chain(),
                     attach_placeholder_visuals,
                 ),
             )
@@ -534,14 +645,106 @@ impl Plugin for ModelsPlugin {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn savanna_layout_is_deterministic_and_sized() {
+        let layout = savanna_layout();
+        assert_eq!(layout.len(), savanna_layout().len());
+        for (a, b) in layout.iter().zip(savanna_layout()) {
+            assert_eq!((a.name, a.level_x, a.z), (b.name, b.level_x, b.z));
+        }
+        let count = |name: &str| layout.iter().filter(|s| s.name == name).count() as f32;
+        let near = |got: f32, want: f32| (got - want).abs() <= want * 0.2 + 0.5;
+        assert!(near(count("canopy_tree"), 14.0), "trees {}", count("canopy_tree"));
+        assert!(near(count("hive_spire"), 8.0), "spires {}", count("hive_spire"));
+        assert!(near(count("grass_tuft"), 90.0), "tufts {}", count("grass_tuft"));
+        let rocks = layout.iter().filter(|s| s.name.starts_with("rock_")).count() as f32;
+        assert!(near(rocks, 6.0), "rocks {rocks}");
+        for spec in &layout {
+            assert!(spec.z < -1.0, "{} at z {}", spec.name, spec.z);
+            assert!(ALL_MODELS.contains(&spec.name), "{}", spec.name);
+            assert!((0.0..SCENERY_RECYCLE).contains(&spec.level_x));
+        }
+    }
+
+    #[test]
+    fn trees_do_not_overlap() {
+        let trees: Vec<_> = savanna_layout().into_iter().filter(|s| s.name == "canopy_tree").collect();
+        for (i, a) in trees.iter().enumerate() {
+            for b in &trees[i + 1..] {
+                if (a.z - b.z).abs() < 6.0 {
+                    assert!((a.level_x - b.level_x).abs() >= 7.0, "trees at {} and {}", a.level_x, b.level_x);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn props_follow_the_ground_when_terrain_is_extended() {
+        use crate::level::data::TerrainDef;
+        use crate::level::terrain::TerrainProfile;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TerrainProfile::from_def(&TerrainDef { ground: vec![(0.0, -6.0)], ceiling: vec![] }))
+            .add_systems(Update, reground_props);
+        let prop = app
+            .world_mut()
+            .spawn((SceneryProp { level_x: 500.0, y_offset: -0.5 }, Transform::from_xyz(0.0, -6.5, -20.0)))
+            .id();
+        app.update();
+        app.world_mut()
+            .resource_mut::<TerrainProfile>()
+            .append(&TerrainDef { ground: vec![(0.0, -6.0), (50.0, -3.0)], ceiling: vec![] }, 300.0);
+        app.update();
+        let y = app.world().get::<Transform>(prop).unwrap().translation.y;
+        let profile = app.world().resource::<TerrainProfile>().clone();
+        let expected = terrain_height(&profile, BiomeMap::empty(), 500.0, -20.0) - 0.5;
+        assert!((y - expected).abs() < 1e-4, "{y} vs {expected}");
+    }
+
+    #[test]
     fn desert_props_hide_when_recycled_into_savanna() {
         use crate::level::biome::{Biome, BiomeMap};
         let mut map = BiomeMap::default();
         map.push(1000.0, Biome::Savanna);
-        assert_eq!(prop_visibility(&map, 900.0), Visibility::Inherited);
-        assert_eq!(prop_visibility(&map, 1040.0), Visibility::Inherited);
-        assert_eq!(prop_visibility(&map, 1060.0), Visibility::Hidden);
-        assert_eq!(prop_visibility(BiomeMap::empty(), 5000.0), Visibility::Inherited);
+        assert_eq!(prop_visibility(&map, 900.0, Biome::Desert), Visibility::Inherited);
+        assert_eq!(prop_visibility(&map, 1040.0, Biome::Desert), Visibility::Inherited);
+        assert_eq!(prop_visibility(&map, 1060.0, Biome::Desert), Visibility::Hidden);
+        assert_eq!(prop_visibility(BiomeMap::empty(), 5000.0, Biome::Desert), Visibility::Inherited);
+    }
+
+    #[test]
+    fn prop_visibility_by_biome() {
+        use crate::level::biome::{Biome, BiomeMap};
+        let mut map = BiomeMap::default();
+        map.push(1000.0, Biome::Savanna);
+        assert_eq!(prop_visibility(&map, 1040.0, Biome::Savanna), Visibility::Hidden);
+        assert_eq!(prop_visibility(&map, 1060.0, Biome::Savanna), Visibility::Inherited);
+        assert_eq!(prop_visibility(BiomeMap::empty(), 1060.0, Biome::Savanna), Visibility::Hidden);
+    }
+
+    #[test]
+    fn savanna_props_hidden_after_reset() {
+        use crate::level::biome::{Biome, BiomeMap};
+        let mut map = BiomeMap::default();
+        map.push(0.0, Biome::Savanna);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(map)
+            .add_systems(Update, hide_props_by_biome);
+        let grass = app
+            .world_mut()
+            .spawn((SceneryProp { level_x: 300.0, y_offset: 0.0 }, PropBiome(Biome::Savanna), Visibility::Hidden))
+            .id();
+        let rock = app
+            .world_mut()
+            .spawn((SceneryProp { level_x: 300.0, y_offset: 0.0 }, Visibility::Inherited))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(grass), Some(&Visibility::Inherited));
+        assert_eq!(app.world().get::<Visibility>(rock), Some(&Visibility::Hidden));
+        app.insert_resource(BiomeMap::default());
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(grass), Some(&Visibility::Hidden));
+        assert_eq!(app.world().get::<Visibility>(rock), Some(&Visibility::Inherited));
     }
 
     use super::*;
@@ -562,7 +765,7 @@ mod tests {
             .query_filtered::<(), With<EnvironmentScenery>>()
             .iter(world)
             .count();
-        assert_eq!(scenery, scenery_layout().len());
+        assert_eq!(scenery, scenery_layout().len() + savanna_layout().len());
     }
 
     #[test]

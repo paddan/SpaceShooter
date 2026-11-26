@@ -15,6 +15,7 @@ pub mod models;
 pub mod particle_textures;
 pub mod projectiles;
 pub mod scene;
+pub mod terrain_blend;
 pub mod terrain_mesh;
 pub mod vfx;
 pub mod wildlife;

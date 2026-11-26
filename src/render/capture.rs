@@ -220,6 +220,12 @@ impl Plugin for CapturePlugin {
         }
 
         info!("SPACESHOOTER_CAPTURE set: automated screenshots enabled");
+        if std::env::var_os("SPACESHOOTER_CAPTURE_FPS").is_some() {
+            app.add_plugins((
+                bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+                bevy::diagnostic::LogDiagnosticsPlugin::default(),
+            ));
+        }
         app.insert_resource(CaptureState {
             times: capture_times(),
             handoff: std::env::var("SPACESHOOTER_CAPTURE_HANDOFF").ok().and_then(|t| t.parse().ok()),
