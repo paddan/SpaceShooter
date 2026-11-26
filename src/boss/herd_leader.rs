@@ -16,7 +16,8 @@ use serde::Deserialize;
 use crate::audio::SoundCue;
 use crate::boss::sandworm::{BossPart, FireClock, clear_enemy_bullets};
 use crate::boss::{Boss, BossHealth};
-use crate::combat::{Bullet, BulletAssets, Health, Hostile, Invulnerable, ScriptedDeath};
+use crate::combat::patterns::Pattern;
+use crate::combat::{Bullet, BulletAssets, BulletKind, Health, Hostile, Invulnerable, PlayerHit, ScriptedDeath};
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
 use crate::enemies::{Enemy, EnemyBehaviour, FireDef, fire_pattern, spawn_enemy};
 use crate::flock::{FlockIds, FlockLeader, FlockMember, Scattered, formation_offset, scatter_member};
@@ -109,6 +110,127 @@ pub struct HerdLeader {
     flocks_called: u32,
     gait: f32,
     dying: Option<f32>,
+    /// Seconds into the phase-3 charge cycle.
+    pub charge_t: f32,
+    step: ChargeStep,
+    leap_from: Vec2,
+    target_x: f32,
+    /// Where the leader last landed and how long ago, while it walks home.
+    landed: Option<(f32, f32)>,
+}
+
+/// The steps of the phase-3 charge, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeStep {
+    /// Strolling on the ground, hittable and firing.
+    Run,
+    /// Leaping out of the plane towards the camera.
+    Leap,
+    /// Gone past the camera, out of reach.
+    Away,
+    /// A warning marks where it will come down.
+    Warn,
+    /// Crashing back into the plane.
+    Crash,
+}
+
+/// Length of one charge cycle.
+pub const CHARGE_CYCLE: f32 = 9.0;
+/// Depth towards the camera at the top of the leap (the camera is on +Z).
+pub const CHARGE_DEPTH: f32 = 14.0;
+/// Half width of the landing zone.
+pub const LANDING_RADIUS: f32 = 2.4;
+const LEAP_RISE: f32 = 4.0;
+const CRASH_DROP: f32 = 6.0;
+const RETURN_SECS: f32 = 1.5;
+/// How far above the ground the landing still reaches the player.
+const LANDING_REACH_UP: f32 = 3.0;
+
+const CHARGE_STEPS: [(ChargeStep, f32, f32); 6] = [
+    (ChargeStep::Run, 0.0, 4.0),
+    (ChargeStep::Leap, 4.0, 5.0),
+    (ChargeStep::Away, 5.0, 6.2),
+    (ChargeStep::Warn, 6.2, 7.5),
+    (ChargeStep::Crash, 7.5, 8.1),
+    (ChargeStep::Run, 8.1, CHARGE_CYCLE),
+];
+
+/// The charge step at `t` seconds into the charge, and its progress 0..1.
+pub fn charge_step(t: f32) -> (ChargeStep, f32) {
+    let cycle = t.rem_euclid(CHARGE_CYCLE);
+    for (step, start, end) in CHARGE_STEPS {
+        if cycle < end {
+            return (step, (cycle - start) / (end - start));
+        }
+    }
+    (ChargeStep::Run, 1.0)
+}
+
+/// Position and depth `progress` into the leap from `from`: up and out
+/// towards the camera.
+pub fn leap_pose(from: Vec2, progress: f32) -> (Vec2, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let out = 1.0 - (1.0 - p) * (1.0 - p);
+    (from + Vec2::Y * LEAP_RISE * 4.0 * p * (1.0 - p), CHARGE_DEPTH * out)
+}
+
+/// Position and depth `progress` into the crash onto `target_x`, ending on
+/// the ground.
+pub fn crash_pose(target_x: f32, ground_y: f32, radius: f32, progress: f32) -> (Vec2, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let fall = 1.0 - p * p;
+    (
+        Vec2::new(target_x, ground_y + radius + CRASH_DROP * fall),
+        CHARGE_DEPTH * fall,
+    )
+}
+
+/// Marks where the charging leader will come down.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct LandingWarning {
+    pub x: f32,
+    pub age: f32,
+}
+
+/// The warning's pulsing width, 0.6..1.0.
+pub fn warning_pulse(age: f32) -> f32 {
+    0.8 + 0.2 * (TAU * 3.0 * age).sin()
+}
+
+/// Mesh and material of the landing warning; empty in headless tests.
+#[derive(Resource, Debug, Default)]
+struct WarningAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+fn setup_warning_assets(
+    mut commands: Commands,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
+        return;
+    };
+    commands.insert_resource(WarningAssets {
+        // A glowing curtain from the ground up, the landing zone wide.
+        mesh: meshes.add(Cuboid::new(LANDING_RADIUS * 2.0, 14.0, 0.3)),
+        material: materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 0.35, 0.1, 0.22),
+            emissive: LinearRgba::rgb(3.0, 0.7, 0.15),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        }),
+    });
+}
+
+fn pulse_warnings(time: Res<Time>, mut warnings: Query<(&mut LandingWarning, &mut Transform)>) {
+    for (mut warning, mut transform) in &mut warnings {
+        warning.age += time.delta_secs();
+        transform.scale.x = warning_pulse(warning.age);
+    }
 }
 
 /// Screen x the leader strolls around: between 6 and 12, every 14 s.
@@ -151,6 +273,11 @@ pub(crate) fn spawn_herd_leader(
                 flocks_called: 0,
                 gait: 0.0,
                 dying: None,
+                charge_t: 0.0,
+                step: ChargeStep::Run,
+                leap_from: start,
+                target_x: 0.0,
+                landed: None,
             },
             Health { hp: def.hp, max: def.hp },
             Hostile,
@@ -173,13 +300,23 @@ pub(crate) fn spawn_herd_leader(
 }
 
 fn move_leader(
+    mut commands: Commands,
     time: Res<Time<Fixed>>,
     terrain: Res<TerrainProfile>,
     clock: Res<LevelClock>,
-    mut leaders: Query<(&mut HerdLeader, &mut PlanePos)>,
+    assets: Res<BulletAssets>,
+    warning_assets: Res<WarningAssets>,
+    vfx: Res<VfxAssets>,
+    mut shake: ResMut<ScreenShake>,
+    mut leaders: Query<(Entity, &mut HerdLeader, &mut PlanePos, &mut Depth, &mut Visibility)>,
+    players: Query<(&PlanePos, &Collider, Has<Invulnerable>), (With<Player>, Without<HerdLeader>)>,
+    warnings: Query<Entity, With<LandingWarning>>,
+    mut hit: MessageWriter<PlayerHit>,
+    mut sound: MessageWriter<SoundCue>,
 ) {
     let dt = time.delta_secs();
-    for (mut leader, mut pos) in &mut leaders {
+    let ground = |x: f32| terrain.ground_y(clock.distance + x);
+    for (root, mut leader, mut pos, mut depth, mut visibility) in &mut leaders {
         if leader.dying.is_some() {
             // Sinks to its knees as it dies.
             let sunk = pos.curr - Vec2::Y * 0.5 * dt;
@@ -188,12 +325,114 @@ fn move_leader(
         }
         leader.t += dt;
         leader.roar = (leader.roar - dt).max(0.0);
-        let home = leader_home_x(leader.t);
-        let x = ENTRY_X + (home - ENTRY_X) * smoothstep(leader.t / ENTRY_SECS);
-        let y = terrain.ground_y(clock.distance + x) + leader.def.radius;
-        let ground_speed = (x - pos.curr.x) / dt.max(1e-6) + clock.speed;
-        leader.gait = gait_phase(leader.gait, -ground_speed * dt / 2.5);
-        pos.set(Vec2::new(x, y));
+        let radius = leader.def.radius;
+        let charging = leader.def.phases.get(leader.phase).is_some_and(|p| p.charge);
+        if charging {
+            leader.charge_t += dt;
+        }
+        let (step, progress) = if charging {
+            charge_step(leader.charge_t)
+        } else {
+            (ChargeStep::Run, 0.0)
+        };
+        let previous = std::mem::replace(&mut leader.step, step);
+        let entered = step != previous;
+
+        if previous == ChargeStep::Crash && step == ChargeStep::Run {
+            // Touchdown: back in the plane with a shockwave.
+            let landing = Vec2::new(leader.target_x, ground(leader.target_x) + radius);
+            commands.entity(root).insert(InPlane);
+            *visibility = Visibility::Inherited;
+            for warning in &warnings {
+                commands.entity(warning).despawn();
+            }
+            let ring = FireDef {
+                pattern: Pattern::Ring {
+                    count: 14,
+                    speed: 5.0,
+                    rotation_deg: 0.0,
+                },
+                interval: 0.0,
+                start_delay: 0.0,
+                bullet: BulletKind::Orb,
+            };
+            fire_pattern(&mut commands, &assets, &ring, landing, landing - Vec2::X, 0);
+            vfx::spawn_sand_splash(&mut commands, &vfx, Vec2::new(landing.x, landing.y - radius));
+            shake.trigger(vfx::BOSS_PHASE_SHAKE_SECS, vfx::MAX_SHAKE_AMPLITUDE);
+            sound.write(SoundCue::HeavyImpact);
+            for (player, collider, invulnerable) in &players {
+                let under = (player.curr.x - landing.x).abs() <= LANDING_RADIUS + collider.radius
+                    && player.curr.y <= landing.y - radius + LANDING_REACH_UP;
+                if under && !invulnerable {
+                    hit.write(PlayerHit { pos: player.curr });
+                }
+            }
+            leader.landed = Some((landing.x, 0.0));
+        }
+
+        match step {
+            ChargeStep::Run => {
+                let home = leader_home_x(leader.t);
+                let mut x = ENTRY_X + (home - ENTRY_X) * smoothstep(leader.t / ENTRY_SECS);
+                if let Some((from, since)) = leader.landed {
+                    let since = since + dt;
+                    x = from + (home - from) * smoothstep(since / RETURN_SECS);
+                    leader.landed = (since < RETURN_SECS).then_some((from, since));
+                }
+                let ground_speed = (x - pos.curr.x) / dt.max(1e-6) + clock.speed;
+                leader.gait = gait_phase(leader.gait, -ground_speed * dt / 2.5);
+                pos.set(Vec2::new(x, ground(x) + radius));
+                depth.0 = 0.0;
+            }
+            ChargeStep::Leap => {
+                if entered {
+                    leader.leap_from = pos.curr;
+                    commands.entity(root).remove::<InPlane>();
+                    sound.write(SoundCue::BossEmerge);
+                }
+                let (at, z) = leap_pose(leader.leap_from, progress);
+                pos.set(at);
+                depth.0 = z;
+            }
+            ChargeStep::Away => {
+                if entered {
+                    *visibility = Visibility::Hidden;
+                }
+                let (at, z) = leap_pose(leader.leap_from, 1.0);
+                pos.set(at);
+                depth.0 = z;
+            }
+            ChargeStep::Warn => {
+                if entered {
+                    let target = players.iter().next().map_or(0.0, |(p, ..)| p.curr.x);
+                    leader.target_x = target.clamp(-12.0, 12.0);
+                    let x = leader.target_x;
+                    let mut warning = commands.spawn((
+                        BossPart,
+                        LandingWarning { x, age: 0.0 },
+                        Transform::from_xyz(x, ground(x) + 7.0, 0.0),
+                        Visibility::default(),
+                    ));
+                    if warning_assets.mesh != Handle::default() {
+                        warning.insert((
+                            Mesh3d(warning_assets.mesh.clone()),
+                            MeshMaterial3d(warning_assets.material.clone()),
+                        ));
+                    }
+                }
+                let here = pos.curr;
+                pos.set(here);
+            }
+            ChargeStep::Crash => {
+                if entered {
+                    *visibility = Visibility::Inherited;
+                }
+                let x = leader.target_x;
+                let (at, z) = crash_pose(x, ground(x), radius, progress);
+                pos.set(at);
+                depth.0 = z;
+            }
+        }
     }
 }
 
@@ -422,7 +661,10 @@ pub struct HerdLeaderPlugin;
 
 impl Plugin for HerdLeaderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<WarningAssets>()
+            .add_systems(Startup, setup_warning_assets)
+            .add_systems(Update, pulse_warnings)
+            .add_systems(
             FixedUpdate,
             (
                 move_leader
@@ -446,7 +688,9 @@ impl Plugin for HerdLeaderPlugin {
 mod tests {
     use super::*;
     use crate::boss::{Boss, BossHealth, sandworm::Sandworm};
-    use crate::combat::{Bullet, Faction, Health, Invulnerable};
+    use crate::combat::{Bullet, Faction, Health, Invulnerable, PlayerHit};
+    use crate::core::InPlane;
+    use crate::player::Player;
     use crate::core::{Collider, PlanePos};
     use crate::enemies::{Enemy, EnemyBehaviour, PathDef};
     use crate::flock::{FlockMember, Scattered};
@@ -629,5 +873,134 @@ mod tests {
         app.update();
         app.world_mut().run_schedule(StateTransition);
         assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Victory);
+    }
+
+    #[test]
+    fn charge_cycle_timing() {
+        let steps = [0.0, 4.5, 5.5, 7.0, 7.8, 8.5, 9.2].map(|t| charge_step(t).0);
+        use ChargeStep::*;
+        assert_eq!(steps, [Run, Leap, Away, Warn, Crash, Run, Run]);
+    }
+
+    #[test]
+    fn leap_goes_towards_camera_and_crash_returns() {
+        let from = Vec2::new(9.0, -3.2);
+        assert_eq!(leap_pose(from, 0.0), (from, 0.0));
+        assert!((leap_pose(from, 1.0).1 - CHARGE_DEPTH).abs() < 1e-4);
+        assert!((leap_pose(from, 0.5).0.y - (from.y + 4.0)).abs() < 1e-4);
+        let depths: Vec<f32> = (0..=20).map(|i| leap_pose(from, i as f32 / 20.0).1).collect();
+        assert!(depths.windows(2).all(|w| w[1] >= w[0]), "{depths:?}");
+        assert_eq!(crash_pose(-4.0, -5.0, 1.8, 1.0), (Vec2::new(-4.0, -3.2), 0.0));
+        assert!((crash_pose(-4.0, -5.0, 1.8, 0.0).1 - CHARGE_DEPTH).abs() < 1e-4);
+    }
+
+    fn player(app: &mut App) -> Entity {
+        app.world_mut()
+            .query_filtered::<Entity, With<Player>>()
+            .single(app.world())
+            .unwrap()
+    }
+
+    /// Holds the player at `at`; a player the landing just knocked out is
+    /// left alone.
+    fn place_player(app: &mut App, at: Vec2) {
+        let world = app.world_mut();
+        if let Some(mut pos) = world.query_filtered::<&mut PlanePos, With<Player>>().iter_mut(world).next() {
+            pos.set(at);
+        }
+    }
+
+    /// Enters phase 3 and returns once its charge clock has reached `t`.
+    fn charge_until(app: &mut App, leader: Entity, t: f32, player_at: Vec2) {
+        while app.world().get::<HerdLeader>(leader).unwrap().charge_t < t {
+            place_player(app, player_at);
+            tick(app, 1);
+        }
+    }
+
+    fn phase_three(invulnerable_player: bool) -> (App, Entity) {
+        let (mut app, leader) = encounter();
+        tick(&mut app, secs(2.5));
+        if invulnerable_player {
+            let player = player(&mut app);
+            app.world_mut().entity_mut(player).insert(Invulnerable { secs: 1000.0 });
+        }
+        app.world_mut().get_mut::<Health>(leader).unwrap().hp = 300;
+        tick(&mut app, 1);
+        assert_eq!(app.world().get::<HerdLeader>(leader).unwrap().phase, 2);
+        (app, leader)
+    }
+
+    #[test]
+    fn phase_three_charge_is_untouchable_and_warned() {
+        let (mut app, leader) = phase_three(true);
+        let spot = Vec2::new(-3.0, 0.0);
+        charge_until(&mut app, leader, 5.5, spot);
+        assert!(app.world().get::<InPlane>(leader).is_none());
+        let pos = app.world().get::<PlanePos>(leader).unwrap().curr;
+        app.world_mut().entity_mut(leader).remove::<Invulnerable>();
+        player_shot(&mut app, pos);
+        tick(&mut app, 1);
+        assert_eq!(app.world().get::<Health>(leader).unwrap().hp, 300, "out of reach while charging");
+
+        charge_until(&mut app, leader, 7.0, spot);
+        let world = app.world_mut();
+        let warnings: Vec<f32> = world.query::<&LandingWarning>().iter(world).map(|w| w.x).collect();
+        assert_eq!(warnings, vec![spot.x]);
+
+        charge_until(&mut app, leader, 8.3, spot);
+        assert!(app.world().get::<InPlane>(leader).is_some());
+        assert_eq!(count::<With<LandingWarning>>(&mut app), 0);
+        let landed = app.world().get::<PlanePos>(leader).unwrap().curr;
+        assert!((landed.x - spot.x).abs() < 1.5, "landed at {landed}, warned at {}", spot.x);
+        let world = app.world_mut();
+        let enemy_shots = world
+            .query::<&Bullet>()
+            .iter(world)
+            .filter(|b| b.faction == Faction::Enemy)
+            .count();
+        assert!(enemy_shots >= 10, "the landing throws out a ring, got {enemy_shots}");
+    }
+
+    fn landing_hits(player_moves_away: bool) -> usize {
+        let (mut app, leader) = phase_three(true);
+        let spot = Vec2::new(-2.0, -3.5);
+        charge_until(&mut app, leader, 7.0, spot);
+        let stand = if player_moves_away { spot + Vec2::X * 6.0 } else { spot };
+        charge_until(&mut app, leader, 7.95, stand);
+        // Only the landing may hurt now: no stray shots, no shield.
+        let world = app.world_mut();
+        let shots: Vec<Entity> = world.query_filtered::<Entity, With<Bullet>>().iter(world).collect();
+        for shot in shots {
+            world.despawn(shot);
+        }
+        let player = player(&mut app);
+        app.world_mut().entity_mut(player).remove::<Invulnerable>();
+        app.world_mut().resource_mut::<Messages<PlayerHit>>().clear();
+        charge_until(&mut app, leader, 8.12, stand);
+        app.world_mut().resource_mut::<Messages<PlayerHit>>().drain().count()
+    }
+
+    #[test]
+    fn landing_hits_player_under_it() {
+        assert!(landing_hits(false) >= 1);
+        assert_eq!(landing_hits(true), 0);
+    }
+
+    #[test]
+    fn checkpoint_mid_charge_resets_the_fight() {
+        let (mut app, leader) = phase_three(true);
+        charge_until(&mut app, leader, 7.0, Vec2::new(0.0, 0.0));
+        assert_eq!(count::<With<LandingWarning>>(&mut app), 1);
+        restart_from_section(app.world_mut(), 0);
+        app.world_mut().flush();
+        assert_eq!(count::<With<HerdLeader>>(&mut app), 0);
+        assert_eq!(count::<With<BossHerd>>(&mut app), 0);
+        assert_eq!(count::<With<LandingWarning>>(&mut app), 0);
+        tick(&mut app, 2);
+        let world = app.world_mut();
+        let phases: Vec<usize> = world.query::<&HerdLeader>().iter(world).map(|l| l.phase).collect();
+        assert_eq!(phases, vec![0]);
+        assert_eq!(app.world().resource::<BossHealth>().frac, 1.0);
     }
 }
