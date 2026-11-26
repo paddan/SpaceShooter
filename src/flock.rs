@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use crate::combat::Health;
 use crate::core::{GameSet, PlanePos};
-use crate::enemies::{Enemy, EnemyBehaviour, PathDef, advance_enemies, leap_beasts};
+use crate::enemies::{Enemy, EnemyBehaviour, PathDef, SwarmMember, SwarmRegistry, advance_enemies, leap_beasts};
 use crate::level::data::Formation;
 
 /// Largest jitter offset on each axis, in world units.
@@ -129,6 +129,14 @@ pub fn scatter_member(
     commands.entity(entity).insert(Scattered);
 }
 
+/// A broken flock scatters off screen and can no longer be wiped out, so
+/// the kill that breaks it completes its wave and pays the reward.
+fn pay_on_this_kill(swarms: &mut SwarmRegistry, wave: Option<&SwarmMember>) {
+    if let Some(state) = wave.and_then(|wave| swarms.waves.get_mut(&wave.0)) {
+        state.remaining = 1;
+    }
+}
+
 type Members<'w, 's> = Query<
     'w,
     's,
@@ -141,15 +149,17 @@ type Members<'w, 's> = Query<
 fn leader_down(
     remove: On<Remove<FlockLeader>>,
     mut commands: Commands,
-    leaders: Query<(&FlockLeader, &Health, &PlanePos)>,
+    leaders: Query<(&FlockLeader, &Health, &PlanePos, Option<&SwarmMember>)>,
     mut members: Members,
+    mut swarms: ResMut<SwarmRegistry>,
 ) {
-    let Ok((leader, health, at)) = leaders.get(remove.entity) else {
+    let Ok((leader, health, at, wave)) = leaders.get(remove.entity) else {
         return;
     };
     if health.hp > 0 {
         return;
     }
+    pay_on_this_kill(&mut swarms, wave);
     let (flock, from) = (leader.0, at.curr);
     for (entity, member, mut enemy, mut behaviour, pos) in &mut members {
         if member.flock == flock {
@@ -164,9 +174,10 @@ fn member_down(
     mut commands: Commands,
     leaders: Query<&FlockLeader>,
     mut members: Members,
-    fallen: Query<(&FlockMember, &Health, &PlanePos)>,
+    fallen: Query<(&FlockMember, &Health, &PlanePos, Option<&SwarmMember>)>,
+    mut swarms: ResMut<SwarmRegistry>,
 ) {
-    let Ok((dead, health, at)) = fallen.get(remove.entity) else {
+    let Ok((dead, health, at, wave)) = fallen.get(remove.entity) else {
         return;
     };
     // A scattered member's flock has already broken up.
@@ -180,6 +191,7 @@ fn member_down(
     if leaders.iter().any(|leader| leader.0 == flock) {
         return;
     }
+    pay_on_this_kill(&mut swarms, wave);
     for (entity, member, mut enemy, mut behaviour, pos) in &mut members {
         if entity != remove.entity && member.flock == flock {
             scatter_member(&mut commands, entity, &mut enemy, &mut behaviour, pos.curr, from);
@@ -225,7 +237,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::state::app::StatesPlugin;
 
-    use crate::enemies::{EnemyDef, SwarmRegistry, spawn_enemy};
+    use crate::enemies::{EnemyDef, spawn_enemy};
     use crate::level::data::parse_level;
     use crate::level::timeline::{LevelClock, PendingSpawns};
     use crate::state::AppState;
@@ -397,6 +409,57 @@ mod tests {
             world.get::<EnemyBehaviour>(beast).unwrap().path,
             PathDef::Ground { speed } if (speed - 5.1).abs() < 1e-4
         ));
+    }
+
+    fn tick(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<Time<bevy::time::Fixed>>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0 / 120.0));
+        app.world_mut().run_schedule(FixedUpdate);
+    }
+
+    fn shoot(app: &mut App, target: Entity) {
+        use crate::combat::{Bullet, Faction};
+        use crate::core::Collider;
+        let at = app.world().get::<PlanePos>(target).unwrap().curr;
+        app.world_mut().spawn((
+            Bullet { faction: Faction::Player, vel: Vec2::ZERO, damage: 1 },
+            PlanePos::new(at),
+            Collider { radius: 0.12 },
+        ));
+    }
+
+    fn powerups(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world.query::<&crate::mechanics::powerups::Powerup>().iter(world).count()
+    }
+
+    #[test]
+    fn breaking_a_flock_pays_its_reward() {
+        use crate::enemies::SwarmMember;
+        use crate::mechanics::powerups::PowerupKind;
+        // Leaderless flyers scatter on the first kill, which pays the wave.
+        let mut app = app();
+        let wave = app.world_mut().resource_mut::<SwarmRegistry>().register(4, Some(PowerupKind::Graze));
+        let flyers: Vec<Entity> = (0..4)
+            .map(|i| {
+                spawn(&mut app, WEAVE, Vec2::new(8.0 + i as f32 * 1.5, 3.0), (FlockMember { flock: 9, seed: 0.0 }, SwarmMember(wave)))
+            })
+            .collect();
+        shoot(&mut app, flyers[0]);
+        tick(&mut app);
+        assert_eq!(powerups(&mut app), 1, "breaking the flock pays its reward");
+
+        // A led flock pays when its leader falls.
+        let mut app = super::tests::app();
+        let wave = app.world_mut().resource_mut::<SwarmRegistry>().register(3, Some(PowerupKind::Weapon));
+        let leader = spawn(&mut app, WEAVE, Vec2::new(8.0, 3.0), (FlockLeader(4), SwarmMember(wave)));
+        for i in 1..3 {
+            spawn(&mut app, WEAVE, Vec2::new(8.0 + i as f32 * 1.5, 3.0), (FlockMember { flock: 4, seed: 0.0 }, SwarmMember(wave)));
+        }
+        shoot(&mut app, leader);
+        tick(&mut app);
+        assert_eq!(powerups(&mut app), 1, "the leader's kill pays the flock's reward");
     }
 
     #[test]

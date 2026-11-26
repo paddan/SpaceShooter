@@ -17,9 +17,9 @@ use crate::audio::SoundCue;
 use crate::boss::sandworm::{BossPart, FireClock, clear_enemy_bullets};
 use crate::boss::{Boss, BossHealth};
 use crate::combat::patterns::Pattern;
-use crate::combat::{Bullet, BulletAssets, BulletKind, Health, Hostile, Invulnerable, PlayerHit, ScriptedDeath};
+use crate::combat::{Bullet, BulletAssets, BulletKind, DropKind, Health, Hostile, Invulnerable, PlayerHit, ScriptedDeath};
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_W, PlanePos};
-use crate::enemies::{Enemy, EnemyBehaviour, FireDef, fire_pattern, spawn_enemy};
+use crate::enemies::{Enemy, EnemyBehaviour, FireDef, Leaper, Rams, fire_pattern, spawn_enemy};
 use crate::flock::{FlockIds, FlockLeader, FlockMember, Scattered, formation_offset, scatter_member};
 use crate::level::campaign::LevelComplete;
 use crate::level::data::{Formation, LevelData};
@@ -504,7 +504,7 @@ fn call_herd(
                     };
                     let at = Vec2::new(HERD_ENTRY_X, ground + def.radius);
                     let beast = spawn_enemy(&mut commands, &call.enemy, def, at);
-                    commands.entity(beast).insert((BossHerd, BossPart));
+                    commands.entity(beast).insert((BossHerd, BossPart, DropKind(None)));
                     alive += 1;
                 }
             }
@@ -524,7 +524,7 @@ fn call_herd(
                         && let Some(def) = level.enemies.get(id)
                     {
                         let entity = spawn_enemy(&mut commands, id, def, anchor);
-                        commands.entity(entity).insert((FlockLeader(flock), BossHerd, BossPart));
+                        commands.entity(entity).insert((FlockLeader(flock), BossHerd, BossPart, DropKind(None)));
                     }
                     if let Some(def) = level.enemies.get(&call.member) {
                         for i in 0..call.count {
@@ -535,6 +535,7 @@ fn call_herd(
                                 FlockMember { flock, seed: slot as f32 * 1.37 },
                                 BossHerd,
                                 BossPart,
+                                DropKind(None),
                             ));
                         }
                     }
@@ -599,8 +600,10 @@ fn resolve_leader(
         shake.trigger(vfx::BOSS_PHASE_SHAKE_SECS, vfx::MAX_SHAKE_AMPLITUDE);
         sound.write(SoundCue::HeavyImpact);
         // Leaderless, the whole herd flees.
+        // It is no longer a threat: fleeing beasts cannot ram.
         for (entity, mut enemy, mut behaviour, at) in &mut herd {
             scatter_member(&mut commands, entity, &mut enemy, &mut behaviour, at.curr, pos.curr);
+            commands.entity(entity).remove::<(Rams, Leaper)>();
         }
         return;
     }
@@ -849,6 +852,42 @@ mod tests {
         assert!(app.world().get::<HerdLeader>(leader).unwrap().roar > 0.0);
         tick(&mut app, secs(4.1));
         assert!(count::<(With<FlockMember>, With<BossHerd>)>(&mut app) > 0, "no flock was called");
+    }
+
+    #[test]
+    fn boss_herd_drops_nothing_alone() {
+        let (mut app, _) = encounter();
+        app.world_mut().resource_mut::<LevelData>().enemies.get_mut("runner").unwrap().drop =
+            Some(crate::mechanics::powerups::PowerupKind::Graze);
+        tick(&mut app, secs(4.0));
+        let world = app.world_mut();
+        let drops: Vec<bool> = world
+            .query_filtered::<&crate::combat::DropKind, With<BossHerd>>()
+            .iter(world)
+            .map(|drop| drop.0.is_some())
+            .collect();
+        assert!(!drops.is_empty());
+        assert!(drops.iter().all(|has| !has), "boss-herd kills must not shower pickups");
+    }
+
+    #[test]
+    fn fleeing_herd_cannot_ram_after_the_leader_falls() {
+        let (mut app, leader) = encounter();
+        let world = app.world_mut();
+        let mut level = world.resource_mut::<LevelData>();
+        level.enemies.get_mut("runner").unwrap().leap = Some(crate::enemies::LeapDef {
+            reach: 2.5,
+            height: 3.0,
+            secs: 0.9,
+            cooldown: 1.6,
+        });
+        tick(&mut app, secs(4.0));
+        assert!(count::<(With<BossHerd>, With<crate::enemies::Rams>)>(&mut app) > 0);
+        let pos = app.world().get::<PlanePos>(leader).unwrap().curr;
+        app.world_mut().get_mut::<Health>(leader).unwrap().hp = 1;
+        player_shot(&mut app, pos);
+        tick(&mut app, 2);
+        assert_eq!(count::<(With<BossHerd>, With<crate::enemies::Rams>)>(&mut app), 0);
     }
 
     #[test]
