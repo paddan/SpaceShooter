@@ -526,6 +526,7 @@ impl Plugin for CombatPlugin {
                         collision::player_bullets_hit_missiles,
                         collision::player_bullets_hit_hostiles,
                         collision::enemy_bullets_hit_player,
+                        collision::rams_hit_player,
                     )
                         .chain()
                         .in_set(GameSet::Collision),

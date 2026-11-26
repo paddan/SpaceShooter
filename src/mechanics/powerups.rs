@@ -475,6 +475,7 @@ mod tests {
             drop: Some(PowerupKind::Weapon),
             model: "enemy_drone".to_string(),
             captive: None,
+            leap: None,
         };
         let enemy = app
             .world_mut()

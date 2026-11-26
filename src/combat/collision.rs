@@ -7,7 +7,7 @@ use super::{
     PlayerHit, ScoreValue, ScriptedDeath, Shootable, ShotBlocker,
 };
 use crate::core::{Collider, InPlane, PlanePos, geom};
-use crate::enemies::SwarmMember;
+use crate::enemies::{LEAP_WINDUP, Leaper, Rams, SwarmMember};
 use crate::player::Player;
 
 /// Player bullets damage in-plane hostiles and are absorbed by blockers or
@@ -209,6 +209,26 @@ pub fn enemy_bullets_hit_player(
     }
 }
 
+/// A leaping beast that crashes into the player hurts it, once per leap.
+pub fn rams_hit_player(
+    mut rams: Query<(&mut Leaper, &PlanePos, &Collider), (With<Rams>, With<InPlane>)>,
+    players: Query<(&PlanePos, &Collider, Has<Invulnerable>), (With<Player>, With<InPlane>)>,
+    mut hit: MessageWriter<PlayerHit>,
+) {
+    for (mut leaper, pos, collider) in &mut rams {
+        if leaper.hit || !leaper.since.is_some_and(|since| since > LEAP_WINDUP) {
+            continue;
+        }
+        for (player_pos, player_collider, invulnerable) in &players {
+            if !invulnerable && pos.curr.distance(player_pos.curr) < collider.radius + player_collider.radius {
+                hit.write(PlayerHit { pos: player_pos.curr });
+                leaper.hit = true;
+                break;
+            }
+        }
+    }
+}
+
 /// Removes bullets that have left the playfield.
 pub fn despawn_offscreen_bullets(
     mut commands: Commands,
@@ -303,6 +323,58 @@ mod tests {
             .resource_mut::<Messages<EnemyKilled>>()
             .drain()
             .collect()
+    }
+
+    fn ram_at(app: &mut App, pos: Vec2, since: Option<f32>) -> Entity {
+        use crate::enemies::{LeapDef, Leaper, Rams};
+        let def = LeapDef { reach: 2.5, height: 3.0, secs: 0.9, cooldown: 1.6 };
+        let ram = spawn_enemy(app, pos, 1, true);
+        app.world_mut().entity_mut(ram).insert((
+            Rams,
+            Leaper { def, since, cooldown: 0.0, hit: false, wild: false },
+        ));
+        ram
+    }
+
+    fn hits(app: &mut App) -> usize {
+        app.world_mut().resource_mut::<Messages<PlayerHit>>().drain().count()
+    }
+
+    #[test]
+    fn leaping_ram_hits_player_once() {
+        let mut app = test_app();
+        let player = player_entity(&mut app);
+        let pos = app.world().get::<PlanePos>(player).unwrap().curr;
+        let ram = ram_at(&mut app, pos, Some(0.5));
+        let mut total = 0;
+        for _ in 0..20 {
+            app.world_mut().get_mut::<PlanePos>(ram).unwrap().set(pos);
+            app.world_mut().get_mut::<crate::enemies::Leaper>(ram).unwrap().since = Some(0.5);
+            tick(&mut app);
+            total += hits(&mut app);
+        }
+        assert_eq!(total, 1);
+    }
+
+    #[test]
+    fn ram_spares_invulnerable_player() {
+        let mut app = test_app();
+        let player = player_entity(&mut app);
+        app.world_mut().entity_mut(player).insert(Invulnerable { secs: 5.0 });
+        let pos = app.world().get::<PlanePos>(player).unwrap().curr;
+        ram_at(&mut app, pos, Some(0.5));
+        tick(&mut app);
+        assert_eq!(hits(&mut app), 0);
+    }
+
+    #[test]
+    fn grounded_beast_does_not_ram() {
+        let mut app = test_app();
+        let player = player_entity(&mut app);
+        let pos = app.world().get::<PlanePos>(player).unwrap().curr;
+        ram_at(&mut app, pos, None);
+        tick(&mut app);
+        assert_eq!(hits(&mut app), 0);
     }
 
     #[test]

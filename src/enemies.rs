@@ -111,6 +111,105 @@ pub struct EnemyDef {
     pub drop: Option<PowerupKind>,
     pub model: String,
     pub captive: Option<WingmanKind>,
+    /// Ground beasts that leap up at a low player and ram it.
+    #[serde(default)]
+    pub leap: Option<LeapDef>,
+}
+
+/// How a ground beast leaps: it leaps when the player is within `reach`
+/// horizontally and lower than `height + 1` above the ground, rising
+/// `height` over `secs`, then rests `cooldown` seconds.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct LeapDef {
+    pub reach: f32,
+    pub height: f32,
+    pub secs: f32,
+    pub cooldown: f32,
+}
+
+/// The crouch before a leap leaves the ground, so it can be read coming.
+pub const LEAP_WINDUP: f32 = 0.25;
+
+/// A beast's leap state. `since` is the time into the current leap.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Leaper {
+    pub def: LeapDef,
+    pub since: Option<f32>,
+    pub cooldown: f32,
+    /// This leap has already rammed the player.
+    pub hit: bool,
+    /// Leaps on its own, player or not.
+    pub wild: bool,
+}
+
+/// An enemy whose body hurts the player while it is leaping.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Rams;
+
+/// Height above the ground `since` seconds into a leap.
+pub fn leap_offset(def: &LeapDef, since: f32) -> f32 {
+    let u = (since - LEAP_WINDUP) / def.secs.max(1e-3);
+    if !(0.0..1.0).contains(&u) {
+        return 0.0;
+    }
+    def.height * 4.0 * u * (1.0 - u)
+}
+
+/// Whether a player at `player` is low and close enough to be leapt at.
+pub fn wants_to_leap(beast: Vec2, player: Vec2, ground_y: f32, def: &LeapDef) -> bool {
+    (player.x - beast.x).abs() <= def.reach && player.y - ground_y <= def.height + 1.0
+}
+
+/// A cheap repeatable 0..1 value, so wild beasts don't leap in unison.
+fn unit_hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 65_535.0
+}
+
+/// Starts, plays and ends leaps. Runs after the path has put the beast on
+/// the ground, so the arc is added on top of the terrain height. A beast
+/// whose flock has scattered leaps wildly.
+pub(crate) fn leap_beasts(
+    time: Res<Time<Fixed>>,
+    players: Query<&PlanePos, (With<Player>, Without<Enemy>)>,
+    mut beasts: Query<(Entity, &mut Leaper, &mut PlanePos, &Collider, Has<crate::flock::Scattered>), With<Enemy>>,
+) {
+    let dt = time.delta_secs();
+    let player = players.iter().next().map(|pos| pos.curr);
+    for (entity, mut leaper, mut pos, collider, scattered) in &mut beasts {
+        let ground_y = pos.curr.y - collider.radius;
+        let wild = leaper.wild || scattered;
+        match leaper.since {
+            None => {
+                leaper.cooldown = (leaper.cooldown - dt).max(0.0);
+                let triggered = wild
+                    || player.is_some_and(|player| wants_to_leap(pos.curr, player, ground_y, &leaper.def));
+                if leaper.cooldown <= 0.0 && triggered {
+                    leaper.since = Some(0.0);
+                    leaper.hit = false;
+                }
+            }
+            Some(since) => {
+                let since = since + dt;
+                if since >= LEAP_WINDUP + leaper.def.secs {
+                    leaper.since = None;
+                    leaper.hit = false;
+                    let scale = if wild {
+                        0.8 + 0.5 * unit_hash(entity.index_u32(), (since * 1000.0) as u32)
+                    } else {
+                        1.0
+                    };
+                    leaper.cooldown = leaper.def.cooldown * scale;
+                } else {
+                    leaper.since = Some(since);
+                    pos.curr.y += leap_offset(&leaper.def, since);
+                }
+            }
+        }
+    }
 }
 
 /// A live enemy.
@@ -238,6 +337,18 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
         DustMode::Hover
     };
     entity.insert(KicksUpDust::new(dust));
+    if let Some(leap) = def.leap {
+        entity.insert((
+            Leaper {
+                def: leap,
+                since: None,
+                cooldown: 0.0,
+                hit: false,
+                wild: false,
+            },
+            Rams,
+        ));
+    }
 
     entity.id()
 }
@@ -518,6 +629,7 @@ impl Plugin for EnemyPlugin {
                 FixedUpdate,
                 (
                     advance_enemies.in_set(GameSet::Movement),
+                    leap_beasts.in_set(GameSet::Movement).after(advance_enemies),
                     enemy_fire.in_set(GameSet::Spawn),
                     despawn_offscreen_enemies.in_set(GameSet::Cleanup),
                 ),
@@ -587,7 +699,101 @@ mod tests {
             drop: None,
             model: "enemy_drone".to_string(),
             captive: None,
+            leap: None,
         }
+    }
+
+    const LEAP: LeapDef = LeapDef {
+        reach: 2.5,
+        height: 3.0,
+        secs: 0.9,
+        cooldown: 1.6,
+    };
+
+    #[test]
+    fn leap_arc_rises_and_lands() {
+        assert_eq!(leap_offset(&LEAP, 0.1), 0.0, "still winding up");
+        let top = leap_offset(&LEAP, LEAP_WINDUP + LEAP.secs * 0.5);
+        assert!((top - LEAP.height).abs() < 1e-4, "{top}");
+        assert_eq!(leap_offset(&LEAP, LEAP_WINDUP + LEAP.secs), 0.0);
+        assert_eq!(leap_offset(&LEAP, LEAP_WINDUP + LEAP.secs + 2.0), 0.0);
+    }
+
+    #[test]
+    fn only_a_low_player_in_reach_triggers_a_leap() {
+        let beast = Vec2::new(10.0, 0.6);
+        assert!(wants_to_leap(beast, Vec2::new(11.0, 2.0), 0.0, &LEAP));
+        assert!(!wants_to_leap(beast, Vec2::new(11.0, 6.0), 0.0, &LEAP), "too high");
+        assert!(!wants_to_leap(beast, Vec2::new(14.0, 1.0), 0.0, &LEAP), "far ahead");
+        assert!(!wants_to_leap(beast, Vec2::new(6.0, 1.0), 0.0, &LEAP), "far behind");
+    }
+
+    fn leaper_def(speed: f32) -> EnemyDef {
+        EnemyDef {
+            leap: Some(LEAP),
+            ..simple_def(PathDef::Ground { speed }, None)
+        }
+    }
+
+    fn flat_ground(app: &mut App) {
+        use crate::level::data::TerrainDef;
+        app.insert_resource(TerrainProfile::from_def(&TerrainDef {
+            ground: vec![(-100.0, 0.0), (100.0, 0.0)],
+            ceiling: vec![],
+        }));
+        app.insert_resource(LevelClock::default());
+    }
+
+    #[test]
+    fn ground_beast_leaps_at_low_player() {
+        let mut app = test_app();
+        flat_ground(&mut app);
+        let player = app
+            .world_mut()
+            .query_filtered::<Entity, With<Player>>()
+            .single(app.world())
+            .unwrap();
+        // Invulnerable, so the ram does not end the run mid-test.
+        app.world_mut()
+            .entity_mut(player)
+            .insert(crate::combat::Invulnerable { secs: 100.0 });
+        app.world_mut().get_mut::<PlanePos>(player).unwrap().set(Vec2::new(10.0, 1.5));
+        let beast = spawn_test_enemy(&mut app, leaper_def(2.0), Vec2::new(13.0, 0.0));
+        let mut highest: f32 = 0.0;
+        for _ in 0..240 {
+            tick(&mut app);
+            app.world_mut().get_mut::<PlanePos>(player).unwrap().set(Vec2::new(10.0, 1.5));
+            highest = highest.max(app.world().get::<PlanePos>(beast).unwrap().curr.y);
+        }
+        assert!(highest > 0.5 + 2.0, "the beast leapt only to {highest}");
+        let leaper = app.world().get::<Leaper>(beast).unwrap();
+        if leaper.since.is_none() {
+            let y = app.world().get::<PlanePos>(beast).unwrap().curr.y;
+            assert!((y - 0.5).abs() < 1e-4, "landed beasts ride the ground, got {y}");
+        }
+    }
+
+    #[test]
+    fn wild_beast_leaps_without_a_player() {
+        let mut app = test_app();
+        flat_ground(&mut app);
+        let players: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<Player>>()
+            .iter(app.world())
+            .collect();
+        for player in players {
+            app.world_mut().despawn(player);
+        }
+        let beast = spawn_test_enemy(&mut app, leaper_def(2.0), Vec2::new(5.0, 0.0));
+        app.world_mut().flush();
+        app.world_mut().get_mut::<Leaper>(beast).unwrap().wild = true;
+        let mut leapt = false;
+        for _ in 0..((LEAP.cooldown + 0.1) * 120.0) as usize {
+            tick(&mut app);
+            leapt |= app.world().get::<Leaper>(beast).unwrap().since.is_some();
+        }
+        assert!(leapt, "a wild beast leaps on its own");
     }
 
     #[test]

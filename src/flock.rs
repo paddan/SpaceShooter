@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use crate::combat::Health;
 use crate::core::{GameSet, PlanePos};
-use crate::enemies::{Enemy, EnemyBehaviour, PathDef, advance_enemies};
+use crate::enemies::{Enemy, EnemyBehaviour, PathDef, advance_enemies, leap_beasts};
 use crate::level::data::Formation;
 
 /// Largest jitter offset on each axis, in world units.
@@ -213,7 +213,8 @@ impl Plugin for FlockPlugin {
                 FixedUpdate,
                 apply_flock_jitter
                     .in_set(GameSet::Movement)
-                    .after(advance_enemies),
+                    .after(advance_enemies)
+                    .after(leap_beasts),
             );
     }
 }
@@ -291,6 +292,7 @@ mod tests {
             drop: None,
             model: "flock_flyer".into(),
             captive: None,
+            leap: None,
         }
     }
 
