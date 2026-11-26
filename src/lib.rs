@@ -4,6 +4,7 @@
 // argument lists and nested query types are the norm, not a smell.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+mod audio;
 pub mod boss;
 pub mod combat;
 pub mod core;
@@ -61,7 +62,8 @@ impl Plugin for GamePlugin {
             render::ScenePlugin,
             render::vfx::VfxPlugin,
             render::heat_haze::HeatHazePlugin,
-            ui::TempUiPlugin, // TEMPORARY: replaced in Task 16.
+            audio::SoundPlugin,
+            ui::TempUiPlugin,
         ));
 
         app.init_state::<AppState>()
@@ -85,14 +87,8 @@ impl Plugin for GamePlugin {
                 interpolate_transforms.before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(OnEnter(AppState::Loading), state::loading_to_menu)
-            .add_systems(OnEnter(AppState::Menu), state::spawn_temp_menu_ui)
-            .add_systems(OnExit(AppState::Menu), state::despawn_temp_menu_ui)
             .add_systems(OnEnter(AppState::Playing), state::capture_cursor)
             .add_systems(OnExit(AppState::Playing), state::release_cursor)
-            .add_systems(
-                Update,
-                state::temporary_start_on_key.run_if(in_state(AppState::Menu)), // TEMPORARY: removed in Task 16.
-            )
             .add_systems(
                 PreUpdate,
                 state::update_pause.after(leafwing_input_manager::plugin::InputManagerSystem::Update),

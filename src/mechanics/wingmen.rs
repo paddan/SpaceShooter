@@ -135,6 +135,9 @@ pub fn spawn_wingman(commands: &mut Commands, kind: WingmanKind, slot: u8, at: V
             InPlane,
             Depth(0.0),
             PlanePos::new(at),
+            crate::render::ground_dust::KicksUpDust::new(
+                crate::render::ground_dust::DustMode::Hover,
+            ),
             Transform::from_xyz(at.x, at.y, 0.0),
         ))
         .id()
@@ -281,13 +284,14 @@ fn wingman_fire(
     assets: Res<BulletAssets>,
     mut commands: Commands,
     players: Query<&ActionState<Action>, With<Player>>,
+    triggers: Res<crate::input::TriggerState>,
     mut wingmen: Query<(&mut Wingman, &PlanePos)>,
 ) {
     let Some(actions) = players.iter().next() else {
         return;
     };
 
-    if !actions.pressed(&Action::Fire) {
+    if !actions.pressed(&Action::Fire) && !triggers.fire_held {
         // Fire as soon as the trigger is pulled again.
         for (mut wingman, _) in &mut wingmen {
             wingman.fire_timer = 0.0;

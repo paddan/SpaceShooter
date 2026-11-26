@@ -23,6 +23,8 @@ use crate::mechanics::powerups::PowerupKind;
 use crate::mechanics::wingmen::WingmanKind;
 use crate::player::Player;
 use crate::render::materials::GameplayMaterials;
+use crate::render::enemy_motion::{BodyMotion, EnemyModel, PartMotion};
+use crate::render::ground_dust::{DustMode, KicksUpDust};
 use crate::render::models::{ModelLibrary, spawn_model};
 
 /// An enemy counts as being in the gameplay plane when its depth is closer
@@ -230,6 +232,12 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
     if z.abs() < IN_PLANE_DEPTH {
         entity.insert(InPlane);
     }
+    let dust = if matches!(def.path, PathDef::Ground { .. }) {
+        DustMode::Trail
+    } else {
+        DustMode::Hover
+    };
+    entity.insert(KicksUpDust::new(dust));
 
     entity.id()
 }
@@ -286,7 +294,13 @@ fn attach_enemy_visuals(
     for (entity, behaviour, collider) in &enemies {
         if let Some(lib) = models.as_deref().filter(|lib| lib.has(&behaviour.model)) {
             let model = spawn_model(&mut commands, lib, &behaviour.model);
-            commands.entity(model).insert(enemy_model_transform());
+            commands
+                .entity(model)
+                .insert((enemy_model_transform(), EnemyModel));
+            commands.entity(entity).insert((
+                BodyMotion::new(model, entity.index_u32()),
+                PartMotion::new(entity.index_u32()),
+            ));
             commands.entity(entity).add_child(model);
             continue;
         }

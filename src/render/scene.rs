@@ -65,7 +65,11 @@ const PITCH_SMOOTH_RATE: f32 = 6.0;
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 /// Distance from the mouth at which the camera is entirely under cover.
 const CAVE_DAYLIGHT_REACH: f32 = 42.0;
-const CAVE_DAYLIGHT: f32 = 0.025;
+/// Share of daylight left deep under the cave roof.
+const CAVE_DAYLIGHT: f32 = 0.10;
+/// The ambient fill never drops below this share, so the roof and walls stay
+/// visible as obstacles even where the sun does not reach.
+const CAVE_AMBIENT_FLOOR: f32 = 0.45;
 
 /// Marker for the scene camera entity.
 #[derive(Component, Debug, Clone, Copy)]
@@ -515,6 +519,7 @@ pub(super) fn advance_scene_lighting(
     terrain: Option<Res<TerrainProfile>>,
     clock: Option<Res<LevelClock>>,
     mut lighting: ResMut<SceneLighting>,
+    storm: Option<Res<super::weather::Storm>>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), With<SunLight>>,
     mut fills: Query<&mut DirectionalLight, (With<FillLight>, Without<SunLight>)>,
     mut cameras: Query<
@@ -550,15 +555,18 @@ pub(super) fn advance_scene_lighting(
             alpha: 0.35 * daylight,
             ..sun_glow
         });
-        ambient.brightness = AMBIENT_FILL_BRIGHTNESS * daylight;
+        ambient.brightness = AMBIENT_FILL_BRIGHTNESS * daylight.max(CAVE_AMBIENT_FLOOR);
         if let Some(mut environment) = environment
             && environment.intensity != daylight
         {
             environment.intensity = daylight;
         }
+        let density = storm.as_deref().map_or(state.fog_density, |storm| {
+            super::weather::gusty_fog_density(state.fog_density, storm.intensity, storm.gust)
+        });
         match &mut fog.falloff {
-            FogFalloff::ExponentialSquared { density } => *density = state.fog_density,
-            other => *other = FogFalloff::ExponentialSquared { density: state.fog_density },
+            FogFalloff::ExponentialSquared { density: current } => *current = density,
+            other => *other = FogFalloff::ExponentialSquared { density },
         }
     }
 }
@@ -584,7 +592,13 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(DesertSkyPlugin)
+        app.add_plugins((
+            DesertSkyPlugin,
+            super::weather::WeatherPlugin,
+            super::ground_dust::GroundDustPlugin,
+            super::enemy_motion::EnemyMotionPlugin,
+            super::wildlife::WildlifePlugin,
+        ))
             .init_resource::<CameraRig>()
             .init_resource::<CameraTilt>()
             .init_resource::<SceneLighting>()
@@ -684,7 +698,7 @@ mod tests {
         let inside = cave_daylight(&terrain, middle);
         let entering = cave_daylight(&terrain, start + CAVE_DAYLIGHT_REACH / 2.0);
         let leaving = cave_daylight(&terrain, end - CAVE_DAYLIGHT_REACH / 2.0);
-        assert!(inside <= 0.03 && entering > inside && entering < 1.0);
+        assert!(inside <= CAVE_DAYLIGHT + 1e-6 && entering > inside && entering < 1.0);
         assert!((entering - leaving).abs() < 1e-6);
     }
 

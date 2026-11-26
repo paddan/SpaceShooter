@@ -3,7 +3,8 @@
 //! A parry is a short, costly defensive burst. Pressing `Action::Parry` with
 //! enough [`GrazeMeter`] energy reflects every enemy bullet inside
 //! [`PARRY_RADIUS`] back towards the nearest hostile, grants a brief
-//! invulnerability window and starts a cooldown. Because the pulse runs in
+//! invulnerability window and starts a cooldown. The pulse keeps reflecting
+//! bullets that enter the radius for the whole active window. Because the pulse runs in
 //! [`GameSet::Input`], it resolves before collision in the same tick: a parry
 //! pressed as a bullet arrives turns that bullet around instead of taking the
 //! hit.
@@ -24,9 +25,12 @@ use crate::player::Player;
 /// Graze energy consumed by one parry.
 pub const PARRY_COST: f32 = 50.0;
 /// Enemy bullets within this distance of the pulse centre are reflected.
-pub const PARRY_RADIUS: f32 = 3.0;
+pub const PARRY_RADIUS: f32 = 7.0;
 /// How long the pulse stays active, in seconds.
-pub const PARRY_ACTIVE_SECS: f32 = 0.3;
+pub const PARRY_ACTIVE_SECS: f32 = 3.0;
+/// Invulnerability granted by a parry. Shorter than the active window: the
+/// pulse turns bullets away, but rams and terrain still hurt.
+pub const PARRY_INVULN_SECS: f32 = 0.3;
 /// Cooldown after the active window ends, in seconds.
 pub const PARRY_COOLDOWN_SECS: f32 = 0.6;
 /// Reflected bullets travel this many times their incoming speed.
@@ -151,6 +155,7 @@ fn player_parry(
     mut meter: ResMut<GrazeMeter>,
     mut state: ResMut<ParryState>,
     mut fired: MessageWriter<ParryFired>,
+    mut triggers: ResMut<crate::input::TriggerState>,
     mut bullets: Query<(Entity, &mut Bullet, &PlanePos)>,
     players: Query<
         (Entity, &ActionState<Action>, &PlanePos, Option<&Invulnerable>),
@@ -163,21 +168,23 @@ fn player_parry(
     let Some((entity, actions, pos, invulnerable)) = players.iter().next() else {
         return;
     };
-    if !actions.just_pressed(&Action::Parry) {
-        return;
+    let pressed = actions.just_pressed(&Action::Parry) || std::mem::take(&mut triggers.parry_tapped);
+    if pressed && try_parry(&mut meter, &mut state) {
+        fired.write(ParryFired { pos: pos.curr });
+
+        // Keep a longer existing invulnerability window; never shorten it.
+        let secs =
+            invulnerable.map_or(PARRY_INVULN_SECS, |inv| inv.secs.max(PARRY_INVULN_SECS));
+        commands.entity(entity).insert(Invulnerable { secs });
     }
-    if !try_parry(&mut meter, &mut state) {
+    if state.active <= 0.0 {
         return;
     }
 
+    // While the pulse is active, every enemy shot that enters it is returned,
+    // including missiles that were still outside the radius at the press.
     let target = nearest_hostile(pos.curr, hostiles.iter().map(|pos| pos.curr));
     reflect_bullets_in_radius(pos.curr, PARRY_RADIUS, target, &mut bullets, &mut commands);
-
-    fired.write(ParryFired { pos: pos.curr });
-
-    // Keep a longer existing invulnerability window; never shorten it.
-    let secs = invulnerable.map_or(PARRY_ACTIVE_SECS, |inv| inv.secs.max(PARRY_ACTIVE_SECS));
-    commands.entity(entity).insert(Invulnerable { secs });
 }
 
 /// Wires up the parry timers, input handling and reflection.
@@ -286,8 +293,9 @@ mod tests {
 
         assert!(try_parry(&mut meter, &mut state));
 
-        // Slightly more than the full 0.3 + 0.6 s cooldown.
-        for _ in 0..110 {
+        // Slightly more than the full active window plus cooldown.
+        let steps = ((PARRY_ACTIVE_SECS + PARRY_COOLDOWN_SECS) / STEP).ceil() as usize + 2;
+        for _ in 0..steps {
             tick_parry(&mut state, STEP);
         }
         assert_eq!(state.cooldown, 0.0);
@@ -314,8 +322,16 @@ mod tests {
         app.insert_resource(GrazeMeter { value: 100.0 });
         let center = player_pos(&mut app);
 
-        let inside = spawn_enemy_bullet(&mut app, center + Vec2::new(2.9, 0.0), Vec2::ZERO);
-        let outside = spawn_enemy_bullet(&mut app, center + Vec2::new(3.5, 0.0), Vec2::ZERO);
+        let inside = spawn_enemy_bullet(
+            &mut app,
+            center + Vec2::new(PARRY_RADIUS - 0.1, 0.0),
+            Vec2::ZERO,
+        );
+        let outside = spawn_enemy_bullet(
+            &mut app,
+            center + Vec2::new(PARRY_RADIUS + 0.5, 0.0),
+            Vec2::ZERO,
+        );
 
         press_parry(&mut app);
         tick(&mut app);
@@ -331,6 +347,35 @@ mod tests {
         assert_eq!(
             app.world().entity(outside).get::<Bullet>().unwrap().faction,
             Faction::Enemy
+        );
+    }
+
+    #[test]
+    fn active_pulse_catches_bullets_that_enter_later() {
+        let mut app = test_app();
+        app.insert_resource(GrazeMeter { value: 100.0 });
+        let center = player_pos(&mut app);
+
+        press_parry(&mut app);
+        tick(&mut app);
+        let late = spawn_enemy_bullet(&mut app, center + Vec2::new(PARRY_RADIUS - 0.5, 0.0), Vec2::ZERO);
+        tick(&mut app);
+        assert_eq!(
+            app.world().entity(late).get::<Bullet>().unwrap().faction,
+            Faction::Player,
+            "a bullet entering during the active window is reflected"
+        );
+
+        let steps = (PARRY_ACTIVE_SECS / STEP).ceil() as usize + 1;
+        for _ in 0..steps {
+            tick(&mut app);
+        }
+        let after = spawn_enemy_bullet(&mut app, center + Vec2::new(PARRY_RADIUS - 0.5, 0.0), Vec2::ZERO);
+        tick(&mut app);
+        assert_eq!(
+            app.world().entity(after).get::<Bullet>().unwrap().faction,
+            Faction::Enemy,
+            "the pulse ends with its active window"
         );
     }
 

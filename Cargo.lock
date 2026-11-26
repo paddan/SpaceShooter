@@ -5157,6 +5157,7 @@ dependencies = [
  "noise",
  "ron",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

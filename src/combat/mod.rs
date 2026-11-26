@@ -53,7 +53,7 @@ pub const DART_RADIUS: f32 = 0.14;
 /// Collision radius of a [`BulletKind::Missile`].
 pub const MISSILE_RADIUS: f32 = 0.20;
 /// Collision radius of a [`BulletKind::Shell`].
-pub const SHELL_RADIUS: f32 = 0.38;
+pub const SHELL_RADIUS: f32 = 0.26;
 /// Damage dealt by every enemy bullet kind.
 pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 /// How fast enemy missiles turn towards the player, in radians per second.
@@ -89,6 +89,11 @@ impl BulletKind {
         }
     }
 
+    /// Rockets (homing missiles and tank rockets) can be shot down.
+    pub const fn is_rocket(self) -> bool {
+        matches!(self, BulletKind::Missile | BulletKind::Shell)
+    }
+
     /// Turn rate for a homing bullet, or `None` for kinds that fly straight.
     pub const fn homing_turn_rate(self) -> Option<f32> {
         match self {
@@ -121,6 +126,10 @@ pub struct Bullet {
     pub damage: i32,
 }
 
+/// An enemy rocket that player shots can destroy.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Shootable;
+
 /// Marker set on an enemy bullet once it has contributed a graze.
 ///
 /// Used by the graze system in a later task.
@@ -143,8 +152,12 @@ pub struct BulletSpawn {
 pub struct ProjectileHandles {
     pub core_mesh: Handle<Mesh>,
     pub core_material: Handle<StandardMaterial>,
-    /// Lit metal body (shells and missiles), drawn as a child entity.
+    /// Lit metal body (rockets), drawn as a child entity.
     pub body_mesh: Option<Handle<Mesh>>,
+    pub body_material: Handle<StandardMaterial>,
+    /// Painted nose, band and fins (rockets), drawn as a child entity.
+    pub accent_mesh: Option<Handle<Mesh>>,
+    pub accent_material: Handle<StandardMaterial>,
     /// Soft additive glow around the core, drawn as a child entity.
     pub glow_material: Handle<StandardMaterial>,
     pub glow_transform: Transform,
@@ -167,8 +180,6 @@ pub struct BulletAssets {
     pub dart: ProjectileHandles,
     pub missile: ProjectileHandles,
     pub shell: ProjectileHandles,
-    /// Gun-metal material shared by every body mesh.
-    pub body_material: Handle<StandardMaterial>,
     /// Quad shared by every glow.
     pub glow_mesh: Handle<Mesh>,
 }
@@ -307,8 +318,17 @@ pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &Bulle
     if let Some(body) = &handles.body_mesh {
         bullet.with_child((
             Mesh3d(body.clone()),
-            MeshMaterial3d(assets.body_material.clone()),
+            MeshMaterial3d(handles.body_material.clone()),
         ));
+    }
+    if let Some(accent) = &handles.accent_mesh {
+        bullet.with_child((
+            Mesh3d(accent.clone()),
+            MeshMaterial3d(handles.accent_material.clone()),
+        ));
+    }
+    if spawn.faction == Faction::Enemy && spawn.kind.is_rocket() {
+        bullet.insert(Shootable);
     }
     bullet.id()
 }
@@ -325,8 +345,8 @@ fn setup_bullet_assets(
 ) {
     use crate::render::particle_textures::{SPRITE_SIZE, spark_pixels, sprite_image};
     use crate::render::projectiles::{
-        ALL_KINDS, body_material, body_mesh, core_material, core_mesh, glow_material, glow_mesh,
-        glow_transform,
+        ALL_KINDS, accent_material, accent_mesh, body_material, body_mesh, core_material,
+        core_mesh, glow_material, glow_mesh, glow_transform,
     };
 
     let (Some(meshes), Some(materials), Some(images)) =
@@ -337,7 +357,6 @@ fn setup_bullet_assets(
 
     let glow_sprite = images.add(sprite_image(spark_pixels(SPRITE_SIZE)));
     let mut assets = BulletAssets {
-        body_material: materials.add(body_material()),
         glow_mesh: meshes.add(glow_mesh()),
         ..default()
     };
@@ -346,6 +365,9 @@ fn setup_bullet_assets(
             core_mesh: meshes.add(core_mesh(kind)),
             core_material: materials.add(core_material(kind)),
             body_mesh: body_mesh(kind).map(|mesh| meshes.add(mesh)),
+            body_material: materials.add(body_material(kind)),
+            accent_mesh: accent_mesh(kind).map(|mesh| meshes.add(mesh)),
+            accent_material: materials.add(accent_material(kind)),
             glow_material: materials.add(glow_material(kind, glow_sprite.clone())),
             glow_transform: glow_transform(kind),
         };
@@ -420,32 +442,46 @@ fn orient_shots(mut shots: Query<(&Bullet, &mut Transform)>) {
 }
 
 /// Fires the player's current weapon while `Action::Fire` is held.
+///
+/// Each volley heats the guns and hotter guns fire more slowly. Heat drains
+/// while the trigger is released, or always while overheated.
 fn player_fire(
     time: Res<Time<Fixed>>,
     level: Res<weapons::WeaponLevel>,
+    mut heat: ResMut<weapons::WeaponHeat>,
+    mut triggers: ResMut<crate::input::TriggerState>,
     assets: Res<BulletAssets>,
     mut commands: Commands,
     mut cooldown: Local<f32>,
+    mut sound: MessageWriter<crate::audio::SoundCue>,
     players: Query<(&ActionState<Action>, &PlanePos), With<Player>>,
 ) {
-    let Some((actions, pos)) = players.iter().next() else {
+    let dt = time.delta_secs();
+    let player = players.iter().next();
+    let tapped = std::mem::take(&mut triggers.fire_tapped);
+    let held = player.is_some_and(|(actions, _)| {
+        actions.pressed(&Action::Fire) || triggers.fire_held || tapped
+    });
+    if !held || !heat.can_fire() {
+        heat.cool(dt);
+    }
+
+    let Some((_, pos)) = player.filter(|_| held && heat.can_fire()) else {
         *cooldown = 0.0;
         return;
     };
 
-    if !actions.pressed(&Action::Fire) {
-        *cooldown = 0.0;
-        return;
-    }
-
-    *cooldown -= time.delta_secs();
+    *cooldown -= dt;
     if *cooldown > 0.0 {
         return;
     }
-    *cooldown = level.fire_interval();
+    *cooldown = level.fire_interval() * heat.interval_multiplier();
+    heat.add_volley();
+    sound.write(crate::audio::SoundCue::Shot);
 
-    // The nose of the ship, slightly ahead of its centre.
-    let origin = pos.curr + Vec2::new(0.6, 0.0);
+    // Just past the ship's nose, so the first shot is visible on the very
+    // frame it is fired instead of being born inside the hull.
+    let origin = pos.curr + Vec2::new(1.1, 0.0);
     for shot in weapons::player_volley(level.clamped_level(), origin) {
         spawn_bullet(&mut commands, &shot, &assets);
     }
@@ -472,6 +508,8 @@ pub struct CombatPlugin;
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<weapons::WeaponLevel>()
+            .init_resource::<weapons::WeaponHeat>()
+
             .init_resource::<BulletAssets>()
             .add_message::<EnemyKilled>()
             .add_message::<PlayerHit>()
@@ -485,6 +523,7 @@ impl Plugin for CombatPlugin {
                     (move_bullets, orient_shots.after(move_bullets)).in_set(GameSet::Movement),
                     player_fire.in_set(GameSet::Spawn),
                     (
+                        collision::player_bullets_hit_missiles,
                         collision::player_bullets_hit_hostiles,
                         collision::enemy_bullets_hit_player,
                     )
@@ -506,11 +545,75 @@ mod tests {
     }
 
     #[test]
+    fn holding_fire_overheats_and_releasing_cools() {
+        use crate::state::AppState;
+        use bevy::state::app::StatesPlugin;
+        use std::time::Duration;
+
+        let step = 1.0 / 120.0;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.update();
+
+        let tick = |app: &mut App, fire: bool| {
+            let world = app.world_mut();
+            let mut actions = world
+                .query_filtered::<&mut ActionState<Action>, With<Player>>()
+                .single_mut(world)
+                .unwrap();
+            if fire {
+                actions.press(&Action::Fire);
+            } else {
+                actions.release(&Action::Fire);
+            }
+            world
+                .resource_mut::<Time<Fixed>>()
+                .advance_by(Duration::from_secs_f32(step));
+            world.run_schedule(FixedUpdate);
+        };
+
+        for _ in 0..(20.0 / step) as usize {
+            tick(&mut app, true);
+            if app.world().resource::<weapons::WeaponHeat>().overheated {
+                break;
+            }
+        }
+        assert!(app.world().resource::<weapons::WeaponHeat>().overheated, "holding fire overheats");
+
+        // Still holding: no new player shots while overheated.
+        let count = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<&Bullet>()
+                .iter(world)
+                .filter(|bullet| bullet.faction == Faction::Player)
+                .count()
+        };
+        let before = count(&mut app);
+        let mut spawned = 0;
+        for _ in 0..30 {
+            tick(&mut app, true);
+            spawned += count(&mut app).saturating_sub(before);
+        }
+        assert_eq!(spawned, 0, "overheated guns stay silent");
+
+        for _ in 0..(3.0 / step) as usize {
+            tick(&mut app, false);
+        }
+        let heat = *app.world().resource::<weapons::WeaponHeat>();
+        assert!(!heat.overheated && heat.value < weapons::OVERHEAT_RECOVER);
+    }
+
+    #[test]
     fn enemy_kinds_have_distinct_stats() {
         assert!(close(BulletKind::Orb.radius(), 0.25));
         assert!(close(BulletKind::Dart.radius(), 0.14));
         assert!(close(BulletKind::Missile.radius(), 0.20));
-        assert!(close(BulletKind::Shell.radius(), 0.38));
+        assert!(close(BulletKind::Shell.radius(), 0.26));
 
         assert_eq!(BulletKind::Orb.speed_multiplier(), 1.0);
         assert!(close(BulletKind::Dart.speed_multiplier(), 1.4));
@@ -576,5 +679,51 @@ mod tests {
             "speed changed to {}",
             v.length()
         );
+    }
+}
+
+
+#[cfg(test)]
+mod quick_tap_tests {
+    use super::*;
+    use crate::state::AppState;
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
+    use bevy::state::app::StatesPlugin;
+
+    fn player_shots(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query::<&Bullet>()
+            .iter(world)
+            .filter(|bullet| bullet.faction == Faction::Player)
+            .count()
+    }
+
+    /// A click whose press and release land in the same frame still fires.
+    #[test]
+    fn quick_click_fires_one_volley() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.update();
+        app.update();
+        assert_eq!(player_shots(&mut app), 0);
+
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.update();
+        }
+        assert!(player_shots(&mut app) > 0, "a quick click must fire");
     }
 }

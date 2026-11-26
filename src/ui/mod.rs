@@ -1,9 +1,6 @@
-//! TEMPORARY user interface.
-//!
-//! Task 16 replaces the menu, HUD and overlays with the real presentation.
-//! Everything here exists so playtesting has readable feedback instead of a
-//! silently frozen screen.
+//! Title screen, gameplay HUD and state overlays.
 
+mod menu;
 pub mod temp;
 
 pub use temp::TempUiPlugin;

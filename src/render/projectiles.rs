@@ -38,8 +38,9 @@ fn merged(parts: impl IntoIterator<Item = Mesh>) -> Mesh {
 /// The glowing part of each projectile kind.
 pub fn core_mesh(kind: BulletKind) -> Mesh {
     match kind {
-        // A long, thin tracer streak.
-        BulletKind::Player => bolt(0.45, 10.0),
+        // A thin tracer streak. Kept slimmer and shorter than the enemy shots
+        // so a full volley does not hide the bullets the player must dodge.
+        BulletKind::Player => bolt(0.3, 7.0),
         // A plasma bolt: bright head, tapering tail.
         BulletKind::Orb => merged([
             bolt(0.8, 2.4).translated_by(Vec3::X * 0.4),
@@ -52,63 +53,159 @@ pub fn core_mesh(kind: BulletKind) -> Mesh {
         ]),
         // A thin, fast needle.
         BulletKind::Dart => bolt(0.3, 6.0),
-        // The tracer glowing in a shell's base.
-        BulletKind::Shell => Mesh::from(Cylinder::new(0.62, 0.5))
-            .rotated_by(along_x())
-            .translated_by(Vec3::X * -1.45),
-        // Missile warhead tip and exhaust nozzle glow.
-        BulletKind::Missile => merged([
-            Mesh::from(Cone {
-                radius: 0.5,
-                height: 1.3,
-            })
-            .rotated_by(along_x())
-            .translated_by(Vec3::X * 2.15),
-            Mesh::from(Cylinder::new(0.38, 0.3))
-                .rotated_by(along_x())
-                .translated_by(Vec3::X * -1.75),
-        ]),
+        // Rockets: a hot exhaust flame behind the nozzle and a glowing
+        // seeker tip, in the threat colour.
+        BulletKind::Shell | BulletKind::Missile => {
+            let spec = rocket_spec(kind);
+            // A short white-hot plume; the orange exhaust particles carry
+            // the rest of the flame.
+            let flame_len = spec.radius * 2.6;
+            let nozzle_end = spec.tail_x() - spec.nozzle_len;
+            merged([
+                Mesh::from(Cone {
+                    radius: spec.nozzle_radius * 0.6,
+                    height: flame_len,
+                })
+                .rotated_by(Quat::from_rotation_z(FRAC_PI_2))
+                .translated_by(Vec3::X * (nozzle_end - flame_len / 2.0)),
+                Mesh::from(Cylinder::new(spec.nozzle_radius * 0.9, 0.06))
+                    .rotated_by(along_x())
+                    .translated_by(Vec3::X * nozzle_end),
+                Mesh::from(Sphere::new(spec.radius * 0.28))
+                    .translated_by(Vec3::X * spec.tip_x()),
+            ])
+        }
     }
+}
+
+/// Proportions of a rocket, in collider-radius units.
+#[derive(Debug, Clone, Copy)]
+pub struct RocketSpec {
+    /// Tube radius.
+    pub radius: f32,
+    /// Tube length, centred on the origin.
+    pub tube_len: f32,
+    /// Ogive nose length in front of the tube.
+    pub nose_len: f32,
+    /// Bell nozzle behind the tube.
+    pub nozzle_len: f32,
+    pub nozzle_radius: f32,
+    /// Tail fin length (along x) and height (out from the tube).
+    pub fin: Vec2,
+    /// Small forward canards, if any.
+    pub canard: Option<Vec2>,
+}
+
+impl RocketSpec {
+    fn tail_x(&self) -> f32 {
+        -self.tube_len / 2.0
+    }
+    fn tip_x(&self) -> f32 {
+        self.tube_len / 2.0 + self.nose_len
+    }
+    /// Where the exhaust leaves the nozzle.
+    pub fn nozzle_x(&self) -> f32 {
+        self.tail_x() - self.nozzle_len
+    }
+}
+
+/// A slim homing missile with canards, or a stubby, heavy tank rocket.
+pub fn rocket_spec(kind: BulletKind) -> RocketSpec {
+    match kind {
+        BulletKind::Shell => RocketSpec {
+            radius: 0.55,
+            tube_len: 3.0,
+            nose_len: 1.15,
+            nozzle_len: 0.35,
+            nozzle_radius: 0.42,
+            fin: Vec2::new(1.0, 0.42),
+            canard: None,
+        },
+        _ => RocketSpec {
+            radius: 0.36,
+            tube_len: 3.8,
+            nose_len: 1.25,
+            nozzle_len: 0.3,
+            nozzle_radius: 0.3,
+            fin: Vec2::new(0.95, 0.5),
+            canard: Some(Vec2::new(0.45, 0.28)),
+        },
+    }
+}
+
+/// Four raked fins of `size` around a tube of `radius`, centred at `x`.
+fn fins(x: f32, radius: f32, size: Vec2) -> Vec<Mesh> {
+    (0..4)
+        .map(|i| {
+            Mesh::from(Cuboid::new(size.x, size.y, 0.07))
+                // Rake the fin back so it reads as swept.
+                .rotated_by(Quat::from_rotation_z(0.38))
+                .translated_by(Vec3::new(x, radius + size.y * 0.42, 0.0))
+                .rotated_by(Quat::from_rotation_x(i as f32 * FRAC_PI_2))
+        })
+        .collect()
 }
 
 /// The lit metal body of solid projectiles, or `None` for pure energy shots.
 pub fn body_mesh(kind: BulletKind) -> Option<Mesh> {
     match kind {
-        // An artillery shell: cylinder with a pointed ogive nose.
-        BulletKind::Shell => Some(merged([
-            Mesh::from(Cylinder::new(0.7, 2.2)).rotated_by(along_x()),
-            Mesh::from(ConicalFrustum {
-                radius_top: 0.12,
-                radius_bottom: 0.7,
-                height: 1.1,
-            })
-            .rotated_by(along_x())
-            .translated_by(Vec3::X * 1.65),
-        ])),
-        // A missile: slim body plus four tail fins.
-        BulletKind::Missile => {
-            let fin = |angle: f32| {
-                Mesh::from(Cuboid::new(0.8, 0.6, 0.08))
-                    .translated_by(Vec3::new(-1.25, 0.65, 0.0))
-                    .rotated_by(Quat::from_rotation_x(angle))
-            };
+        // The rocket's tube and bell nozzle, in dark painted metal.
+        BulletKind::Shell | BulletKind::Missile => {
+            let spec = rocket_spec(kind);
             Some(merged([
-                Mesh::from(Cylinder::new(0.5, 3.4)).rotated_by(along_x()),
-                fin(0.0),
-                fin(FRAC_PI_2),
-                fin(2.0 * FRAC_PI_2),
-                fin(3.0 * FRAC_PI_2),
+                Mesh::from(Cylinder::new(spec.radius, spec.tube_len)).rotated_by(along_x()),
+                Mesh::from(ConicalFrustum {
+                    radius_top: spec.radius * 0.8,
+                    radius_bottom: spec.nozzle_radius,
+                    height: spec.nozzle_len,
+                })
+                .rotated_by(along_x())
+                .translated_by(Vec3::X * (spec.tail_x() - spec.nozzle_len / 2.0)),
             ]))
         }
         _ => None,
     }
 }
 
+/// The painted parts of a rocket: nose cone, a band and the fins.
+pub fn accent_mesh(kind: BulletKind) -> Option<Mesh> {
+    if !matches!(kind, BulletKind::Shell | BulletKind::Missile) {
+        return None;
+    }
+    let spec = rocket_spec(kind);
+    let front = spec.tube_len / 2.0;
+    let mut parts = vec![
+        // Ogive nose: a wide frustum into a short sharp cone.
+        Mesh::from(ConicalFrustum {
+            radius_top: spec.radius * 0.62,
+            radius_bottom: spec.radius,
+            height: spec.nose_len * 0.55,
+        })
+        .rotated_by(along_x())
+        .translated_by(Vec3::X * (front + spec.nose_len * 0.275)),
+        Mesh::from(Cone {
+            radius: spec.radius * 0.62,
+            height: spec.nose_len * 0.45,
+        })
+        .rotated_by(along_x())
+        .translated_by(Vec3::X * (front + spec.nose_len * 0.775)),
+        // A painted band behind the warhead.
+        Mesh::from(Cylinder::new(spec.radius * 1.04, spec.tube_len * 0.06))
+            .rotated_by(along_x())
+            .translated_by(Vec3::X * (front - spec.tube_len * 0.18)),
+    ];
+    parts.extend(fins(spec.tail_x() + spec.fin.x * 0.55, spec.radius, spec.fin));
+    if let Some(canard) = spec.canard {
+        parts.extend(fins(front - spec.tube_len * 0.32, spec.radius, canard));
+    }
+    Some(merged(parts))
+}
+
 /// HDR colour of a kind's glow: warm for the player, magenta or cyan for
 /// enemy threats.
 pub fn glow_color(kind: BulletKind) -> LinearRgba {
     match kind {
-        BulletKind::Player => LinearRgba::rgb(6.0, 2.6, 0.6),
+        BulletKind::Player => LinearRgba::rgb(3.2, 1.4, 0.3),
         BulletKind::Orb => LinearRgba::rgb(6.0, 0.4, 4.0),
         BulletKind::Dart => LinearRgba::rgb(0.4, 4.0, 6.5),
         BulletKind::Shell => LinearRgba::rgb(0.4, 4.0, 6.0),
@@ -119,10 +216,13 @@ pub fn glow_color(kind: BulletKind) -> LinearRgba {
 /// White-hot core material, tinted towards the kind's glow colour.
 pub fn core_material(kind: BulletKind) -> StandardMaterial {
     let glow = glow_color(kind);
+    // Enemy cores burn white-hot; the player's stay warm amber so threats are
+    // the brightest thing on screen.
+    let white = if kind == BulletKind::Player { 1.5 } else { 4.0 };
     let hot = LinearRgba::rgb(
-        4.0 + glow.red * 1.2,
-        4.0 + glow.green * 1.2,
-        4.0 + glow.blue * 1.2,
+        white + glow.red * 1.2,
+        white + glow.green * 1.2,
+        white + glow.blue * 1.2,
     );
     // Unlit materials render `base_color` only, so the HDR colour goes there;
     // `emissive` keeps the same value for clarity.
@@ -165,12 +265,35 @@ pub fn glow_transform(kind: BulletKind) -> Transform {
         .with_scale(Vec3::new(half.x * 1.5 + 1.2, half.y.max(half.z) * 2.5 + 0.6, 1.0))
 }
 
-/// Gun-metal material for shell and missile bodies.
-pub fn body_material() -> StandardMaterial {
+/// Painted metal for rocket tubes: dark charcoal for the homing missile, olive
+/// drab for the tank rocket.
+pub fn body_material(kind: BulletKind) -> StandardMaterial {
+    let base_color = match kind {
+        BulletKind::Shell => Color::srgb(0.24, 0.27, 0.19),
+        _ => Color::srgb(0.13, 0.14, 0.16),
+    };
     StandardMaterial {
-        base_color: Color::srgb(0.42, 0.43, 0.46),
-        metallic: 0.85,
-        perceptual_roughness: 0.35,
+        base_color,
+        metallic: 0.55,
+        perceptual_roughness: 0.42,
+        clearcoat: 0.4,
+        fog_enabled: false,
+        ..default()
+    }
+}
+
+/// Paint for the nose, band and fins: signal red on the missile, hazard
+/// yellow on the tank rocket.
+pub fn accent_material(kind: BulletKind) -> StandardMaterial {
+    let base_color = match kind {
+        BulletKind::Shell => Color::srgb(0.86, 0.62, 0.10),
+        _ => Color::srgb(0.72, 0.08, 0.10),
+    };
+    StandardMaterial {
+        base_color,
+        metallic: 0.2,
+        perceptual_roughness: 0.38,
+        clearcoat: 0.6,
         fog_enabled: false,
         ..default()
     }
@@ -192,10 +315,10 @@ pub fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
 /// Bounds of everything drawn for a kind (core plus body).
 pub fn silhouette_bounds(kind: BulletKind) -> (Vec3, Vec3) {
     let (mut lo, mut hi) = mesh_bounds(&core_mesh(kind));
-    if let Some(body) = body_mesh(kind) {
-        let (blo, bhi) = mesh_bounds(&body);
-        lo = lo.min(blo);
-        hi = hi.max(bhi);
+    for part in [body_mesh(kind), accent_mesh(kind)].into_iter().flatten() {
+        let (plo, phi) = mesh_bounds(&part);
+        lo = lo.min(plo);
+        hi = hi.max(phi);
     }
     (lo, hi)
 }
@@ -248,32 +371,50 @@ mod tests {
     }
 
     #[test]
-    fn missile_has_fins_wider_than_its_body() {
-        let (lo, hi) = silhouette_bounds(BulletKind::Missile);
-        // Body diameter is 1.0.
-        assert!(hi.y - lo.y > 1.5 && hi.z - lo.z > 1.5, "fins in both planes");
+    fn rockets_have_fins_wider_than_their_tube() {
+        for kind in [BulletKind::Missile, BulletKind::Shell] {
+            let tube = 2.0 * rocket_spec(kind).radius;
+            let (lo, hi) = mesh_bounds(&accent_mesh(kind).unwrap());
+            assert!(hi.y - lo.y > 1.4 * tube && hi.z - lo.z > 1.4 * tube, "{kind:?} fins in both planes");
+        }
+    }
+
+    #[test]
+    fn exhaust_flame_trails_the_nozzle() {
+        for kind in [BulletKind::Missile, BulletKind::Shell] {
+            let (lo, _) = mesh_bounds(&core_mesh(kind));
+            assert!(lo.x < rocket_spec(kind).nozzle_x() - 0.8, "{kind:?}");
+        }
     }
 
     #[test]
     fn noses_point_forward() {
-        // The pointed end leads: missile warhead and shell nose are at +x.
+        // The pointed end leads: the painted nose reaches further forward
+        // than the tube and nozzle reach back.
         for kind in [BulletKind::Missile, BulletKind::Shell] {
-            let (lo, hi) = silhouette_bounds(kind);
-            assert!(hi.x > -lo.x - 0.5, "{kind:?} nose at +x");
+            let (_, nose) = mesh_bounds(&accent_mesh(kind).unwrap());
+            let (tail, _) = mesh_bounds(&body_mesh(kind).unwrap());
+            assert!(nose.x > -tail.x, "{kind:?} nose at +x");
         }
         let (lo, hi) = mesh_bounds(&core_mesh(BulletKind::Missile));
-        assert!(hi.x > 2.5 && lo.x < -1.5, "warhead tip and nozzle glow");
+        assert!(hi.x > 2.5 && lo.x < -2.5, "seeker tip and exhaust flame");
     }
 
     #[test]
     fn cores_are_white_hot() {
         // Unlit materials ignore `emissive`: the HDR colour must be the base,
-        // and every channel is bright so the core reads white-hot.
+        // and every channel is bright so the core reads white-hot. The
+        // player's core is dimmer than every enemy core.
+        let player = core_material(BulletKind::Player).base_color.to_linear();
         for kind in ALL_KINDS {
             let m = core_material(kind);
             assert!(m.unlit);
             let base = m.base_color.to_linear();
-            assert!(base.red.min(base.green).min(base.blue) >= 4.0, "{kind:?} {base:?}");
+            let floor = if kind == BulletKind::Player { 1.5 } else { 4.0 };
+            assert!(base.red.min(base.green).min(base.blue) >= floor, "{kind:?} {base:?}");
+            if kind != BulletKind::Player {
+                assert!(base.red + base.green + base.blue > player.red + player.green + player.blue, "{kind:?}");
+            }
             assert_eq!(base, m.emissive, "{kind:?}");
         }
     }

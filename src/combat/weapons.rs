@@ -52,6 +52,58 @@ impl WeaponLevel {
     }
 }
 
+/// Heat one volley adds; the meter runs from 0 (cold) to 1 (overheated).
+pub const HEAT_PER_VOLLEY: f32 = 0.011;
+/// Heat lost per second while the trigger is released or the guns are
+/// overheated. A full meter cools down in 2.5 s.
+pub const HEAT_COOL_RATE: f32 = 0.4;
+/// The guns fire again once an overheat has cooled to this level.
+pub const OVERHEAT_RECOVER: f32 = 0.3;
+/// How much slower the guns fire at full heat, on top of the normal interval:
+/// the interval is multiplied by `1 + HEAT_SLOWDOWN · heat²`.
+pub const HEAT_SLOWDOWN: f32 = 2.0;
+
+/// How hot the player's guns are.
+///
+/// Every volley adds heat, and hotter guns fire more slowly. At full heat the
+/// guns lock until they cool to [`OVERHEAT_RECOVER`]. Heat only drains while
+/// the trigger is released, so the player has to pause to cool down.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct WeaponHeat {
+    /// 0 is cold, 1 is overheated.
+    pub value: f32,
+    /// The guns are locked until they cool to [`OVERHEAT_RECOVER`].
+    pub overheated: bool,
+}
+
+impl WeaponHeat {
+    /// Multiplier on the weapon's fire interval at the current heat.
+    pub fn interval_multiplier(&self) -> f32 {
+        1.0 + HEAT_SLOWDOWN * self.value * self.value
+    }
+
+    /// Whether the guns may fire at all.
+    pub fn can_fire(&self) -> bool {
+        !self.overheated
+    }
+
+    /// Adds one volley's heat and locks the guns at the top.
+    pub fn add_volley(&mut self) {
+        self.value = (self.value + HEAT_PER_VOLLEY).min(1.0);
+        if self.value >= 1.0 {
+            self.overheated = true;
+        }
+    }
+
+    /// Drains heat for `dt` seconds and unlocks the guns once cool enough.
+    pub fn cool(&mut self, dt: f32) {
+        self.value = (self.value - HEAT_COOL_RATE * dt).max(0.0);
+        if self.overheated && self.value <= OVERHEAT_RECOVER {
+            self.overheated = false;
+        }
+    }
+}
+
 /// Builds one volley for the given weapon level.
 pub fn player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn> {
     let (core, angles): (&[(f32, f32)], &[f32]) = match level.clamp(1, MAX_WEAPON_LEVEL) {
@@ -98,6 +150,38 @@ pub fn player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heat_slows_fire_then_locks_until_cool() {
+        let mut heat = WeaponHeat::default();
+        assert_eq!(heat.interval_multiplier(), 1.0);
+
+        let mut volleys = 0;
+        while heat.can_fire() {
+            heat.add_volley();
+            volleys += 1;
+        }
+        assert_eq!(volleys, (1.0 / HEAT_PER_VOLLEY).ceil() as i32);
+        assert!(heat.overheated);
+        assert!((heat.interval_multiplier() - (1.0 + HEAT_SLOWDOWN)).abs() < 1e-5);
+
+        heat.cool(0.5);
+        assert!(!heat.can_fire(), "still locked above the recovery level");
+        heat.cool((1.0 - OVERHEAT_RECOVER) / HEAT_COOL_RATE);
+        assert!(heat.can_fire());
+        assert!(heat.value <= OVERHEAT_RECOVER + 1e-5);
+
+        heat.cool(10.0);
+        assert_eq!(heat.value, 0.0);
+    }
+
+    #[test]
+    fn hotter_guns_fire_more_slowly() {
+        let warm = WeaponHeat { value: 0.5, overheated: false };
+        let hot = WeaponHeat { value: 0.9, overheated: false };
+        assert!(warm.interval_multiplier() > 1.0);
+        assert!(hot.interval_multiplier() > warm.interval_multiplier());
+    }
 
     #[test]
     fn volley_counts() {

@@ -9,12 +9,14 @@
 use bevy::prelude::*;
 use bevy::time::Fixed;
 
-use crate::combat::weapons::WeaponLevel;
+use crate::combat::weapons::{WeaponHeat, WeaponLevel};
 use crate::combat::{Bullet, Faction, Invulnerable, PlayerHit};
 use crate::core::{GameSet, PLAY_HALF_H, PlanePos};
 use crate::level::terrain::{SPAWN_MARGIN, TERRAIN_CRASH_RADIUS, TerrainProfile};
 use crate::level::timeline::{CurrentSection, LevelClock, restart_from_section};
 use crate::mechanics::graze::GrazeMeter;
+use crate::mechanics::parry::ParryState;
+use crate::mechanics::wingmen::Wingman;
 use crate::mechanics::score::Score;
 use crate::player::{Player, spawn_player};
 use crate::state::AppState;
@@ -174,19 +176,38 @@ pub fn continue_game(world: &mut World) {
         .get_resource::<CurrentSection>()
         .map_or(0, |current| current.0);
     restart_from_section(world, section);
+    reset_run_resources(world);
 
-    match world.get_resource_mut::<Lives>() {
-        Some(mut lives) => lives.0 = STARTING_LIVES,
-        None => {
-            world.insert_resource(Lives::default());
-        }
+    if let Some(mut next) = world.get_resource_mut::<NextState<AppState>>() {
+        next.set(AppState::Playing);
+    } else {
+        world.insert_resource(NextState::<AppState>::Pending(AppState::Playing));
     }
-    match world.get_resource_mut::<Score>() {
-        Some(mut score) => *score = Score::default(),
-        None => {
-            world.insert_resource(Score::default());
-        }
+}
+
+/// Puts the level back at its start for a fresh run from the title screen.
+///
+/// Clears the field, the ship and any wingmen, and resets every run-scoped
+/// resource, including the weapon level. The ship is spawned again when
+/// gameplay starts.
+pub fn reset_run(world: &mut World) {
+    restart_from_section(world, 0);
+    let leftovers: Vec<Entity> = world
+        .query_filtered::<Entity, Or<(With<Player>, With<Wingman>)>>()
+        .iter(world)
+        .collect();
+    for entity in leftovers {
+        world.despawn(entity);
     }
+    reset_run_resources(world);
+    world.insert_resource(WeaponLevel::default());
+    world.insert_resource(ParryState::default());
+}
+
+/// Restores lives, score, graze and the respawn window.
+fn reset_run_resources(world: &mut World) {
+    world.insert_resource(Lives::default());
+    world.insert_resource(Score::default());
     match world.get_resource_mut::<GrazeMeter>() {
         Some(mut graze) => graze.value = 0.0,
         None => {
@@ -194,12 +215,7 @@ pub fn continue_game(world: &mut World) {
         }
     }
     world.insert_resource(RespawnState::default());
-
-    if let Some(mut next) = world.get_resource_mut::<NextState<AppState>>() {
-        next.set(AppState::Playing);
-    } else {
-        world.insert_resource(NextState::<AppState>::Pending(AppState::Playing));
-    }
+    world.insert_resource(WeaponHeat::default());
 }
 
 /// Wires up lives, hit resolution and respawning.

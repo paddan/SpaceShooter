@@ -7,6 +7,7 @@
 use bevy::prelude::*;
 
 use crate::boss::{BossHealth, sandworm::BossPart};
+use crate::render::enemy_motion::Collapse;
 use crate::combat::Bullet;
 use crate::enemies::{Enemy, SwarmRegistry};
 use crate::mechanics::powerups::Powerup;
@@ -124,7 +125,7 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
     let doomed: Vec<Entity> = {
         let mut query = world.query_filtered::<
             Entity,
-            Or<(With<Enemy>, With<Bullet>, With<Powerup>, With<BossPart>)>,
+            Or<(With<Enemy>, With<Bullet>, With<Powerup>, With<BossPart>, With<Collapse>)>,
         >();
         query.iter(world).collect()
     };
@@ -240,6 +241,28 @@ mod tests {
         assert_eq!(section_at(&data.sections, 54.9), 0);
         assert_eq!(section_at(&data.sections, 55.0), 1);
         assert_eq!(section_at(&data.sections, 300.0), 4);
+    }
+
+    #[test]
+    fn restart_clears_death_wrecks() {
+        use crate::render::enemy_motion::{Collapse, CollapseStyle};
+        let data = parse_level(DESERT).expect("desert.ron should parse");
+        let mut world = World::new();
+        world.insert_resource(data);
+        world.insert_resource(LevelClock::default());
+        world.insert_resource(CurrentSection(1));
+        let wreck = world
+            .spawn(Collapse {
+                age: 0.1,
+                style: CollapseStyle::Tumble,
+                velocity: Vec2::ZERO,
+                radius: 0.5,
+                start: Vec3::ZERO,
+                enemy: Entity::PLACEHOLDER,
+            })
+            .id();
+        restart_from_section(&mut world, 0);
+        assert!(world.get_entity(wreck).is_err(), "a wreck must not explode after a rewind");
     }
 
     #[test]

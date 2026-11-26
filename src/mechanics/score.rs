@@ -10,6 +10,7 @@ use bevy::prelude::*;
 
 use crate::combat::EnemyKilled;
 use crate::core::GameSet;
+use crate::state::AppState;
 
 /// Current run score and the multiplier applied to every award.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
@@ -45,8 +46,17 @@ pub struct HighScore(pub u64);
 pub struct HighScorePath(pub PathBuf);
 
 impl Default for HighScorePath {
+    /// Tests get a per-process temporary file so they never touch the
+    /// player's real record.
     fn default() -> Self {
-        Self(high_score_path())
+        if cfg!(test) {
+            Self(std::env::temp_dir().join(format!(
+                "spaceshooter-test-highscore-{}.ron",
+                std::process::id()
+            )))
+        } else {
+            Self(high_score_path())
+        }
     }
 }
 
@@ -93,6 +103,27 @@ fn load_high_score_at_startup(path: Res<HighScorePath>, mut high: ResMut<HighSco
     high.0 = load_high_score(&path.0);
 }
 
+/// Whether the run that just ended set a new high score.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NewHighScore(pub bool);
+
+/// Saves the run's score when it beats the record. Runs as a run ends, before
+/// a continue resets the score, so game overs count as well as victories.
+pub fn record_high_score(
+    score: Res<Score>,
+    path: Res<HighScorePath>,
+    mut high: ResMut<HighScore>,
+    mut new_record: ResMut<NewHighScore>,
+) {
+    new_record.0 = score.points > high.0;
+    if new_record.0 {
+        high.0 = score.points;
+        if let Err(error) = save_high_score(&path.0, high.0) {
+            warn!("Could not save the high score: {error}");
+        }
+    }
+}
+
 /// Wires up score, high score and its startup load.
 pub struct ScorePlugin;
 
@@ -101,7 +132,10 @@ impl Plugin for ScorePlugin {
         app.init_resource::<Score>()
             .init_resource::<HighScore>()
             .init_resource::<HighScorePath>()
+            .init_resource::<NewHighScore>()
             .add_systems(Startup, load_high_score_at_startup)
+            .add_systems(OnEnter(AppState::Victory), record_high_score)
+            .add_systems(OnEnter(AppState::GameOver), record_high_score)
             .add_systems(
                 FixedUpdate,
                 award_kill_score.in_set(GameSet::Resolve),

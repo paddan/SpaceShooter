@@ -2,7 +2,11 @@
 
 All third-party assets are listed here. Only CC0 or attribution licenses are allowed (see the design doc).
 
+## Audio
+- The sound effects in `assets/audio/` were synthesized for SpaceShooter from oscillators and filtered noise.
+
 ## Models
+- `assets/models/alien_reed.glb`, `alien_glider.glb`, `alien_skitterer.glb`, `spore_pod.glb` and `stinger_glider.glb`: modelled for the project in Blender by `art/blender/build_alien_life.py` from primitives. No third-party geometry or textures.
 - `assets/models/player_ship.glb` (Talon): modelled for the project in Blender. No third-party geometry or textures.
 
 

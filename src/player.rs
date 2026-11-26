@@ -82,6 +82,7 @@ pub fn spawn_player(commands: &mut Commands, pos: Vec2) -> Entity {
             Depth(0.0),
             ActionState::<Action>::default(),
             default_input_map(),
+            crate::render::ground_dust::KicksUpDust::new(crate::render::ground_dust::DustMode::Hover),
             Transform::from_xyz(pos.x, pos.y, 0.0),
         ))
         .id()

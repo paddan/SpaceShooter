@@ -1,0 +1,201 @@
+//! Mixes short, original sound effects from gameplay events.
+
+use bevy::audio::{AudioPlugin, Volume};
+use bevy::prelude::*;
+
+use crate::combat::{EnemyKilled, PlayerHit};
+use crate::mechanics::{
+    graze::GrazeEvent,
+    parry::ParryFired,
+    powerups::PowerupCollected,
+    wingmen::{WingmanLost, WingmanRescued},
+};
+use crate::render::vfx::LARGE_EXPLOSION_RADIUS;
+
+/// Cues from systems that have no dedicated gameplay event for the sound.
+#[derive(Message, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoundCue {
+    Shot,
+    Graze,
+    Parry,
+    Explosion,
+    HeavyImpact,
+    Hit,
+    Rescue,
+    WingmanLost,
+    Pickup,
+    BossEmerge,
+    BossPhase,
+    Menu,
+}
+
+impl SoundCue {
+    const ALL: [Self; 12] = [
+        Self::Shot,
+        Self::Graze,
+        Self::Parry,
+        Self::Explosion,
+        Self::HeavyImpact,
+        Self::Hit,
+        Self::Rescue,
+        Self::WingmanLost,
+        Self::Pickup,
+        Self::BossEmerge,
+        Self::BossPhase,
+        Self::Menu,
+    ];
+
+    fn settings(self) -> (&'static str, f32) {
+        match self {
+            Self::Shot => ("shot", 0.25),
+            Self::Graze => ("graze", 0.32),
+            Self::Parry => ("parry", 0.58),
+            Self::Explosion => ("explosion", 0.42),
+            Self::HeavyImpact => ("explosion_large", 0.63),
+            Self::Hit => ("hit", 0.63),
+            Self::Rescue => ("rescue", 0.52),
+            Self::WingmanLost => ("wingman_lost", 0.50),
+            Self::Pickup => ("pickup", 0.43),
+            Self::BossEmerge => ("boss_emerge", 0.54),
+            Self::BossPhase => ("boss_phase", 0.62),
+            Self::Menu => ("menu", 0.38),
+        }
+    }
+}
+
+#[derive(Resource)]
+struct Sounds([Handle<AudioSource>; SoundCue::ALL.len()]);
+
+fn load_sounds(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.insert_resource(Sounds(
+        SoundCue::ALL.map(|cue| assets.load(format!("audio/{}.ogg", cue.settings().0))),
+    ));
+}
+
+fn graze_pitch(combo: u32) -> f32 {
+    1.0 + 0.04 * combo.min(15) as f32
+}
+
+#[derive(Default)]
+struct LastSound {
+    shot: Option<f64>,
+    graze: Option<f64>,
+}
+
+fn allow_sound(last: &mut Option<f64>, now: f64, interval: f64) -> bool {
+    if last.is_none_or(|previous| now - previous >= interval) {
+        *last = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
+fn play_cues(
+    mut commands: Commands,
+    sounds: Res<Sounds>,
+    time: Res<Time<Real>>,
+    mut last: Local<LastSound>,
+    mut cues: MessageReader<SoundCue>,
+    mut grazes: MessageReader<GrazeEvent>,
+    mut parries: MessageReader<ParryFired>,
+    mut kills: MessageReader<EnemyKilled>,
+    collapsing: Option<Res<crate::render::enemy_motion::CollapsingEnemies>>,
+    mut hits: MessageReader<PlayerHit>,
+    mut rescues: MessageReader<WingmanRescued>,
+    mut losses: MessageReader<WingmanLost>,
+    mut pickups: MessageReader<PowerupCollected>,
+) {
+    let now = time.elapsed_secs_f64();
+    let mut pending = [false; SoundCue::ALL.len()];
+    for cue in cues.read() {
+        pending[*cue as usize] = true;
+    }
+    let combo = grazes.read().map(|graze| graze.combo).max();
+    pending[SoundCue::Graze as usize] |= combo.is_some();
+    if pending[SoundCue::Graze as usize] {
+        pending[SoundCue::Graze as usize] = allow_sound(&mut last.graze, now, 0.045);
+    }
+    if pending[SoundCue::Shot as usize] {
+        pending[SoundCue::Shot as usize] = allow_sound(&mut last.shot, now, 0.08);
+    }
+    // `|=` keeps cues that a system wrote directly as `SoundCue`.
+    pending[SoundCue::Parry as usize] |= parries.read().count() > 0;
+    pending[SoundCue::Hit as usize] |= hits.read().count() > 0;
+    pending[SoundCue::Rescue as usize] |= rescues.read().count() > 0;
+    pending[SoundCue::WingmanLost as usize] |= losses.read().count() > 0;
+    pending[SoundCue::Pickup as usize] |= pickups.read().count() > 0;
+    for kill in kills.read() {
+        // A collapsing wreck booms when it explodes, not at the moment of death.
+        if collapsing.as_ref().is_some_and(|c| c.0.contains(&kill.entity)) {
+            continue;
+        }
+        let cue = if kill.radius >= LARGE_EXPLOSION_RADIUS {
+            SoundCue::HeavyImpact
+        } else {
+            SoundCue::Explosion
+        };
+        pending[cue as usize] = true;
+    }
+    // The heavy blast already has a sharp transient for a volley of kills.
+    pending[SoundCue::Explosion as usize] &= !pending[SoundCue::HeavyImpact as usize];
+
+    for cue in SoundCue::ALL {
+        if !pending[cue as usize] {
+            continue;
+        }
+        let pitch = if cue == SoundCue::Graze {
+            graze_pitch(combo.unwrap_or(0))
+        } else {
+            1.0
+        };
+        let (_, volume) = cue.settings();
+        commands.spawn((
+            AudioPlayer::new(sounds.0[cue as usize].clone()),
+            PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(volume))
+                .with_speed(pitch),
+        ));
+    }
+}
+
+pub(crate) struct SoundPlugin;
+
+impl Plugin for SoundPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<SoundCue>();
+        if app.is_plugin_added::<AudioPlugin>() {
+            app.add_systems(Startup, load_sounds)
+                .add_systems(Update, play_cues.run_if(resource_exists::<Sounds>));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graze_pitch_scales_and_caps() {
+        assert_eq!(graze_pitch(0), 1.0);
+        assert!((graze_pitch(15) - 1.6).abs() < 1e-6);
+        assert_eq!(graze_pitch(40), graze_pitch(15));
+    }
+
+    #[test]
+    fn bundled_sounds_decode() {
+        use bevy::audio::Decodable;
+
+        for cue in SoundCue::ALL {
+            let name = cue.settings().0;
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/audio")
+                .join(format!("{name}.ogg"));
+            let bytes = std::fs::read(file).unwrap();
+            let source = AudioSource {
+                bytes: bytes.into(),
+            };
+            assert_eq!(source.decoder().take(1400).count(), 1400, "{name}");
+        }
+    }
+}

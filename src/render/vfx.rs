@@ -3,9 +3,10 @@
 //! Particles are GPU effects from `bevy_hanabi`. One-shot bursts (graze
 //! sparks, explosions, sand splashes) are short-lived effect entities spawned
 //! at the event position; engine flames are continuous effects parented to
-//! the player and wingmen; the sandstorm is one continuous emitter whose spawn
-//! volume lies entirely behind the gameplay plane ([`sandstorm_emitter`]), so
-//! dust never covers bullets or ships.
+//! the player and wingmen; the sandstorm is four continuous layers
+//! ([`sandstorm_layers`]) whose strength follows the storm and its gusts. Only
+//! the sparse front streaks reach the gameplay plane, so the dust never hides
+//! bullets or ships.
 //!
 //! Everything degrades gracefully headless: without the particle, mesh or
 //! material asset stores, the gameplay-facing state (screen shake, flash and
@@ -14,7 +15,7 @@
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as FxAlpha, Attribute, ColorOverLifetimeModifier, EffectAsset,
-    EffectMaterial, EffectSpawner, ExprWriter, Gradient as ParticleGradient, HanabiPlugin,
+    EffectMaterial, EffectProperties, EffectSpawner, ExprWriter, Gradient as ParticleGradient, HanabiPlugin,
     LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, ParticleTextureModifier,
     ScalarType, SetAttributeModifier, SimulationSpace, SizeOverLifetimeModifier, SlotDimension,
     SpawnerSettings, VectorType,
@@ -27,7 +28,7 @@ use crate::core::{Collider, PlanePos};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
 use crate::mechanics::graze::GrazeEvent;
-use crate::mechanics::parry::{PARRY_RADIUS, ParryFired};
+use crate::mechanics::parry::{PARRY_ACTIVE_SECS, PARRY_RADIUS, ParryFired};
 use crate::mechanics::wingmen::{WINGMAN_MODEL_SCALE, Wingman, WingmanLost, WingmanRescued};
 use crate::player::Player;
 
@@ -64,11 +65,9 @@ pub const MISSILE_EXHAUST_SPACE: SimulationSpace = SimulationSpace::Local;
 pub const MISSILE_TRAIL_SPACE: SimulationSpace = SimulationSpace::Global;
 const MISSILE_EXHAUST_VELOCITY: Vec3 = Vec3::new(-5.0, 0.0, 0.0);
 const MISSILE_EXHAUST_JITTER: Vec3 = Vec3::new(1.0, 0.6, 0.6);
-/// Nozzle position along the missile, in collider-radius units.
-const MISSILE_NOZZLE_X: f32 = -1.9;
 
-const LARGE_KILL_SHAKE_SECS: f32 = 0.15;
-const LARGE_KILL_SHAKE_AMPLITUDE: f32 = 0.08;
+pub(crate) const LARGE_KILL_SHAKE_SECS: f32 = 0.15;
+pub(crate) const LARGE_KILL_SHAKE_AMPLITUDE: f32 = 0.08;
 
 /// Ship-local velocity range of the flame particles.
 pub fn engine_flame_velocity_bounds() -> (Vec3, Vec3) {
@@ -82,30 +81,103 @@ pub fn engine_mount(is_wingman: bool) -> Transform {
     Transform::from_translation(ENGINE_OFFSET * scale).with_scale(Vec3::splat(scale))
 }
 
-/// The sandstorm dust emitter: an axis-aligned spawn box, a base velocity
-/// and a particle lifetime.
+/// One layer of the sandstorm: an axis-aligned spawn box in world space,
+/// its wind and its look. Four layers at different depths make the storm
+/// read as a volume instead of a haze.
 #[derive(Debug, Clone, Copy)]
-pub struct SandstormEmitter {
+pub struct SandstormLayer {
+    pub name: &'static str,
     pub min: Vec3,
     pub max: Vec3,
     pub velocity: Vec3,
     /// Random extra velocity, `±spread` per axis. Its z component is zero.
     pub spread: Vec3,
     pub lifetime: f32,
+    /// Particle quad size (x along the wind).
+    pub size: Vec3,
+    /// HDR colour and alpha.
+    pub color: Vec4,
+    /// Particles per second at full storm strength.
+    pub rate: f32,
+    /// Soft rotating puffs instead of thin streaks.
+    pub puffy: bool,
 }
 
-/// The sandstorm dust volume. It stays entirely behind the plane (`z < -1`):
-/// dust may hide the world and enemies still arriving from depth, never
-/// anything that can be shot or can hit the player.
-pub fn sandstorm_emitter() -> SandstormEmitter {
-    SandstormEmitter {
-        min: Vec3::new(-48.0, -14.0, -45.0),
-        max: Vec3::new(48.0, 18.0, -2.5),
-        velocity: Vec3::new(-20.0, -0.6, 0.0),
-        spread: Vec3::new(5.0, 1.2, 0.0),
-        lifetime: 3.0,
-    }
+/// The four sandstorm layers, front to back plus the ground sheet.
+///
+/// Only the sparse, faint front streaks reach the gameplay plane; the
+/// ground sheet stays behind it and below the playfield. The mid-plane dust keeps out of the playfield's centre, so
+/// bullets and ships stay readable.
+pub fn sandstorm_layers() -> [SandstormLayer; 4] {
+    use crate::core::PLAY_HALF_H;
+    [
+        SandstormLayer {
+            name: "storm_front",
+            min: Vec3::new(-30.0, -12.0, 1.5),
+            max: Vec3::new(36.0, 12.0, 8.0),
+            velocity: Vec3::new(-45.0, -1.2, 0.0),
+            spread: Vec3::new(6.0, 1.5, 0.0),
+            lifetime: 1.4,
+            // Dim, dusty and hair-thin: bright amber streaks would read as
+            // the player's own shots.
+            size: Vec3::new(2.6, 0.018, 0.018),
+            color: Vec4::new(0.85, 0.58, 0.32, 0.08),
+            rate: 900.0,
+            puffy: false,
+        },
+        SandstormLayer {
+            name: "storm_mid",
+            // High enough that even the slowest-rising puff never sinks
+            // into the playfield during its life.
+            min: Vec3::new(-44.0, 8.8, -2.5),
+            max: Vec3::new(50.0, 16.0, -1.5),
+            velocity: Vec3::new(-16.0, 0.1, 0.0),
+            spread: Vec3::new(3.0, 0.2, 0.0),
+            lifetime: 4.5,
+            size: Vec3::new(9.0, 3.5, 1.0),
+            color: Vec4::new(1.25, 0.78, 0.41, 0.16),
+            rate: 60.0,
+            puffy: true,
+        },
+        SandstormLayer {
+            name: "storm_back",
+            min: Vec3::new(-90.0, -14.0, -45.0),
+            max: Vec3::new(100.0, 28.0, -20.0),
+            velocity: Vec3::new(-24.0, -0.5, 0.0),
+            spread: Vec3::new(5.0, 1.5, 0.0),
+            lifetime: 6.0,
+            size: Vec3::new(26.0, 11.0, 1.0),
+            color: Vec4::new(1.15, 0.7, 0.37, 0.16),
+            rate: 110.0,
+            puffy: true,
+        },
+        SandstormLayer {
+            name: "storm_ground",
+            min: Vec3::new(-44.0, -PLAY_HALF_H - 3.0, -30.0),
+            // Behind the plane and sinking, so it never covers tanks or low
+            // bullets.
+            max: Vec3::new(50.0, -PLAY_HALF_H + 1.0, -1.5),
+            velocity: Vec3::new(-28.0, -0.1, 0.0),
+            spread: Vec3::new(6.0, 0.3, 0.0),
+            lifetime: 2.6,
+            size: Vec3::new(9.0, 1.6, 1.0),
+            color: Vec4::new(1.4, 0.9, 0.5, 0.24),
+            rate: 220.0,
+            puffy: true,
+        },
+    ]
 }
+
+/// Spawn-rate factor for the sandstorm layers this frame, or `None` while the
+/// air is clear. It follows the storm's intensity and gusts, so the dust fades
+/// in and out with the storm and thickens in each gust.
+pub fn sandstorm_spawning(storm: &super::weather::Storm) -> Option<f32> {
+    (storm.intensity > 0.01).then(|| (storm.intensity * storm.gust).clamp(0.0, 1.0))
+}
+
+/// The layer's nominal spawn rate, kept so the gusts can scale it.
+#[derive(Component, Debug, Clone, Copy)]
+struct SandstormRate(f32);
 
 /// Radius of the parry shockwave `t` seconds after the parry: an ease-out
 /// from 0 to [`PARRY_RADIUS`], so the ring visibly reaches the reflect range.
@@ -171,7 +243,7 @@ pub struct Shockwave {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct VfxLifetime(pub f32);
 
-/// Marker for the continuous sandstorm emitter.
+/// Marker for the sandstorm layer emitters.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SandstormParticles;
 
@@ -181,8 +253,9 @@ pub struct EngineFlame;
 
 /// Where a missile's exhaust and smoke attach: at the nozzle, with the
 /// bullet's radius scale undone so the effects are designed in world units.
-pub fn missile_trail_mount(radius: f32) -> Transform {
-    Transform::from_xyz(MISSILE_NOZZLE_X, 0.0, 0.0).with_scale(Vec3::splat(1.0 / radius.max(1e-3)))
+pub fn missile_trail_mount(kind: BulletKind, radius: f32) -> Transform {
+    let nozzle = crate::render::projectiles::rocket_spec(kind).nozzle_x();
+    Transform::from_xyz(nozzle, 0.0, 0.0).with_scale(Vec3::splat(1.0 / radius.max(1e-3)))
 }
 
 /// Marker for the exhaust and smoke attached to a missile.
@@ -202,8 +275,10 @@ pub struct VfxAssets {
     pub sparks_small: Option<Fx>,
     pub sparks_large: Option<Fx>,
     pub sand_splash: Option<Fx>,
+    pub ground_dust: Option<Fx>,
+    pub damage_smoke: Option<Fx>,
+    pub damage_sparks: Option<Fx>,
     pub engine_flame: Option<Fx>,
-    pub sandstorm: Option<Fx>,
     pub missile_exhaust: Option<Fx>,
     pub missile_trail: Option<Fx>,
     pub ring_mesh: Option<Handle<Mesh>>,
@@ -434,6 +509,30 @@ fn sand_splash_burst() -> Burst {
     }
 }
 
+/// A puff of sand kicked up from the ground by a low flyer or a vehicle.
+/// It is thrown up and back (the ground scrolls left) and settles.
+fn ground_dust_burst() -> Burst {
+    Burst {
+        name: "ground_dust",
+        count: 9.0,
+        speed: (0.8, 2.6),
+        lifetime: (0.6, 1.1),
+        size: 0.45,
+        size_end: 2.3,
+        stretch: 1.0,
+        colors: vec![
+            (0.0, Vec4::new(0.88, 0.68, 0.43, 0.5)),
+            (0.5, Vec4::new(0.8, 0.6, 0.38, 0.3)),
+            (1.0, Vec4::new(0.72, 0.53, 0.33, 0.0)),
+        ],
+        gravity: -7.0,
+        drag: 1.2,
+        bias: Vec3::new(-3.5, 2.6, 0.0),
+        sprite: ParticleSprite::Puff,
+        additive: false,
+    }
+}
+
 /// Visible radius of an explosion's fireball.
 pub fn explosion_radius(large: bool) -> f32 {
     fire_burst(large).reach()
@@ -583,21 +682,21 @@ fn missile_exhaust_effect() -> EffectAsset {
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.06).uniform(writer.lit(0.12)).expr(),
+        writer.lit(0.08).uniform(writer.lit(0.16)).expr(),
     );
     let (init_angle, init_spin, orient) = puff_rotation(&writer);
 
     let mut color = ParticleGradient::new();
-    color.add_key(0.0, Vec4::new(9.0, 7.0, 4.0, 1.0));
-    color.add_key(0.4, Vec4::new(7.0, 2.4, 0.5, 0.8));
-    color.add_key(1.0, Vec4::new(1.0, 0.2, 0.05, 0.0));
+    color.add_key(0.0, Vec4::new(12.0, 10.0, 7.0, 1.0));
+    color.add_key(0.3, Vec4::new(9.0, 3.2, 0.7, 0.9));
+    color.add_key(1.0, Vec4::new(1.2, 0.25, 0.05, 0.0));
     let mut size = ParticleGradient::new();
-    size.add_key(0.0, Vec3::splat(0.3));
-    size.add_key(1.0, Vec3::splat(0.08));
+    size.add_key(0.0, Vec3::splat(0.42));
+    size.add_key(1.0, Vec3::splat(0.1));
 
     let mut module = writer.finish();
     module.add_texture_slot("sprite", SlotDimension::D2);
-    EffectAsset::new(256, SpawnerSettings::rate(140.0.into()), module)
+    EffectAsset::new(512, SpawnerSettings::rate(200.0.into()), module)
         .with_name("missile_exhaust")
         .with_simulation_space(MISSILE_EXHAUST_SPACE)
         .with_alpha_mode(FxAlpha::Add)
@@ -630,21 +729,23 @@ fn missile_trail_effect() -> EffectAsset {
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.6).uniform(writer.lit(1.0)).expr(),
+        writer.lit(0.9).uniform(writer.lit(1.6)).expr(),
     );
     let (init_angle, init_spin, orient) = puff_rotation(&writer);
 
     let mut color = ParticleGradient::new();
-    color.add_key(0.0, Vec4::new(0.75, 0.72, 0.70, 0.0));
-    color.add_key(0.1, Vec4::new(0.70, 0.68, 0.66, 0.5));
-    color.add_key(1.0, Vec4::new(0.60, 0.58, 0.56, 0.0));
+    // Warm right behind the flame, then pale grey smoke that billows out.
+    color.add_key(0.0, Vec4::new(1.0, 0.72, 0.45, 0.0));
+    color.add_key(0.06, Vec4::new(0.92, 0.80, 0.68, 0.6));
+    color.add_key(0.35, Vec4::new(0.74, 0.72, 0.70, 0.42));
+    color.add_key(1.0, Vec4::new(0.62, 0.60, 0.58, 0.0));
     let mut size = ParticleGradient::new();
-    size.add_key(0.0, Vec3::splat(0.22));
-    size.add_key(1.0, Vec3::splat(0.75));
+    size.add_key(0.0, Vec3::splat(0.2));
+    size.add_key(1.0, Vec3::splat(1.05));
 
     let mut module = writer.finish();
     module.add_texture_slot("sprite", SlotDimension::D2);
-    EffectAsset::new(512, SpawnerSettings::rate(70.0.into()), module)
+    EffectAsset::new(1024, SpawnerSettings::rate(90.0.into()), module)
         .with_name("missile_trail")
         .with_simulation_space(MISSILE_TRAIL_SPACE)
         .init(init_pos)
@@ -662,49 +763,150 @@ fn missile_trail_effect() -> EffectAsset {
         })
 }
 
-fn sandstorm_effect(emitter: SandstormEmitter) -> EffectAsset {
+fn sandstorm_layer_effect(layer: &SandstormLayer) -> EffectAsset {
     let writer = ExprWriter::new();
-    let extent = emitter.max - emitter.min;
+    // 0..1: storm strength right now. Gusts push the dust faster.
+    let strength = writer.add_property("strength", 1.0.into());
+    let extent = layer.max - layer.min;
     let init_pos = SetAttributeModifier::new(
         Attribute::POSITION,
-        (writer.lit(emitter.min) + writer.rand(VectorType::VEC3F) * writer.lit(extent)).expr(),
+        (writer.lit(layer.min) + writer.rand(VectorType::VEC3F) * writer.lit(extent)).expr(),
     );
     let jitter = (writer.rand(VectorType::VEC3F) * writer.lit(2.0) - writer.lit(Vec3::ONE))
-        * writer.lit(emitter.spread);
+        * writer.lit(layer.spread);
+    let gusting = writer.lit(0.6) + writer.prop(strength) * writer.lit(0.4);
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
-        (writer.lit(emitter.velocity) + jitter).expr(),
+        (writer.lit(layer.velocity) * gusting + jitter).expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime =
-        SetAttributeModifier::new(Attribute::LIFETIME, writer.lit(emitter.lifetime).expr());
+        SetAttributeModifier::new(Attribute::LIFETIME, writer.lit(layer.lifetime).expr());
 
+    let rgb = layer.color.truncate();
     let mut color = ParticleGradient::new();
-    // Warm, sun-lit dust above 1.0 so it reads orange through the tonemapper
-    // instead of grey; long thin streaks along the wind.
-    color.add_key(0.0, Vec4::new(1.6, 0.95, 0.45, 0.0));
-    color.add_key(0.15, Vec4::new(1.6, 0.95, 0.45, 0.35));
-    color.add_key(0.85, Vec4::new(1.4, 0.85, 0.40, 0.35));
-    color.add_key(1.0, Vec4::new(1.4, 0.85, 0.40, 0.0));
+    color.add_key(0.0, rgb.extend(0.0));
+    color.add_key(0.2, layer.color);
+    color.add_key(0.8, (rgb * 0.92).extend(layer.color.w));
+    color.add_key(1.0, (rgb * 0.92).extend(0.0));
     let mut size = ParticleGradient::new();
-    size.add_key(0.0, Vec3::new(0.6, 0.05, 0.05));
-    size.add_key(1.0, Vec3::new(0.6, 0.05, 0.05));
+    size.add_key(0.0, layer.size * if layer.puffy { 0.7 } else { 1.0 });
+    size.add_key(1.0, layer.size);
 
+    let (init_angle, init_spin, orient) = puff_rotation(&writer);
     let mut module = writer.finish();
     module.add_texture_slot("sprite", SlotDimension::D2);
-    EffectAsset::new(16_384, SpawnerSettings::rate(2_400.0.into()), module)
-        .with_name("sandstorm")
+    let mut effect = EffectAsset::new(16_384, SpawnerSettings::rate(layer.rate.into()), module)
+        .with_name(layer.name)
         .with_simulation_space(SimulationSpace::Global)
         .init(init_pos)
         .init(init_vel)
         .init(init_age)
-        .init(init_lifetime)
+        .init(init_lifetime);
+    if layer.puffy {
+        effect = effect.init(init_angle).init(init_spin).render(orient);
+    }
+    effect
         .render(ParticleTextureModifier::new(0))
         .render(ColorOverLifetimeModifier::new(color))
         .render(SizeOverLifetimeModifier {
             gradient: size,
             screen_space_size: false,
         })
+}
+
+/// A continuous emitter in world space: puffs rise from a moving source and
+/// stay behind as it flies on. Used for damage smoke and sparks.
+fn trailing_effect(
+    name: &'static str,
+    rate: f32,
+    lifetime: (f32, f32),
+    velocity: Vec3,
+    jitter: f32,
+    size: (f32, f32),
+    colors: &[(f32, Vec4)],
+    additive: bool,
+) -> EffectAsset {
+    let writer = ExprWriter::new();
+    let init_pos = SetAttributeModifier::new(
+        Attribute::POSITION,
+        (writer.rand(VectorType::VEC3F) * writer.lit(0.3) - writer.lit(Vec3::splat(0.15))).expr(),
+    );
+    let spread = writer.rand(VectorType::VEC3F) * writer.lit(2.0 * jitter) - writer.lit(Vec3::splat(jitter));
+    let init_vel = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        (writer.lit(velocity) + spread * writer.lit(Vec3::new(1.0, 1.0, 0.0))).expr(),
+    );
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        writer.lit(lifetime.0).uniform(writer.lit(lifetime.1)).expr(),
+    );
+    let (init_angle, init_spin, orient) = puff_rotation(&writer);
+    let mut color = ParticleGradient::new();
+    for (key, value) in colors {
+        color.add_key(*key, *value);
+    }
+    let mut sizes = ParticleGradient::new();
+    sizes.add_key(0.0, Vec3::splat(size.0));
+    sizes.add_key(1.0, Vec3::splat(size.1));
+    let mut module = writer.finish();
+    module.add_texture_slot("sprite", SlotDimension::D2);
+    let mut effect = EffectAsset::new(1024, SpawnerSettings::rate(rate.into()), module)
+        .with_name(name)
+        .with_simulation_space(SimulationSpace::Global);
+    if additive {
+        effect = effect.with_alpha_mode(FxAlpha::Add);
+    }
+    effect
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .init(init_angle)
+        .init(init_spin)
+        .render(orient)
+        .render(ParticleTextureModifier::new(0))
+        .render(ColorOverLifetimeModifier::new(color))
+        .render(SizeOverLifetimeModifier {
+            gradient: sizes,
+            screen_space_size: false,
+        })
+}
+
+/// Dark smoke streaming from a damaged enemy.
+fn damage_smoke_effect() -> EffectAsset {
+    trailing_effect(
+        "damage_smoke",
+        16.0,
+        (0.9, 1.5),
+        Vec3::new(1.2, 1.4, 0.0),
+        0.5,
+        (0.35, 1.5),
+        &[
+            (0.0, Vec4::new(0.10, 0.08, 0.07, 0.0)),
+            (0.15, Vec4::new(0.12, 0.10, 0.09, 0.65)),
+            (1.0, Vec4::new(0.28, 0.25, 0.22, 0.0)),
+        ],
+        false,
+    )
+}
+
+/// Sparks spitting from a badly damaged enemy.
+fn damage_sparks_effect() -> EffectAsset {
+    trailing_effect(
+        "damage_sparks",
+        9.0,
+        (0.25, 0.5),
+        Vec3::new(0.5, 2.5, 0.0),
+        3.0,
+        (0.12, 0.04),
+        &[
+            (0.0, Vec4::new(9.0, 5.0, 1.5, 1.0)),
+            (1.0, Vec4::new(3.0, 0.8, 0.1, 0.0)),
+        ],
+        true,
+    )
 }
 
 /// Builds the effect assets, sprites and shared meshes when the stores exist.
@@ -763,6 +965,15 @@ fn setup_vfx(
     vfx.sparks_small = fx(spark_burst(false));
     vfx.sparks_large = fx(spark_burst(true));
     vfx.sand_splash = fx(sand_splash_burst());
+    vfx.ground_dust = fx(ground_dust_burst());
+    vfx.damage_smoke = Some(Fx {
+        effect: effects.add(damage_smoke_effect()),
+        image: smoke_puff.clone(),
+    });
+    vfx.damage_sparks = Some(Fx {
+        effect: effects.add(damage_sparks_effect()),
+        image: spark.clone(),
+    });
     vfx.engine_flame = Some(Fx {
         effect: effects.add(engine_flame_effect()),
         image: fire_puff.clone(),
@@ -775,26 +986,28 @@ fn setup_vfx(
         effect: effects.add(missile_trail_effect()),
         image: smoke_puff.clone(),
     });
-    let sandstorm = effects.add(sandstorm_effect(sandstorm_emitter()));
-    vfx.sandstorm = Some(Fx {
-        effect: sandstorm.clone(),
-        image: spark.clone(),
-    });
-
-    commands.spawn((
-        Name::new("sandstorm_particles"),
-        SandstormParticles,
-        ParticleEffect::new(sandstorm),
-        EffectMaterial {
-            images: vec![spark],
-        },
-        Transform::IDENTITY,
-    ));
+    for layer in sandstorm_layers() {
+        let image = if layer.puffy { smoke_puff.clone() } else { spark.clone() };
+        commands.spawn((
+            Name::new(layer.name),
+            SandstormParticles,
+            SandstormRate(layer.rate),
+            ParticleEffect::new(effects.add(sandstorm_layer_effect(&layer))),
+            EffectMaterial { images: vec![image] },
+            Transform::IDENTITY,
+        ));
+    }
 }
 
 /// Spawns a one-shot effect; `depth` pushes it back (negative) or forward so
 /// smoke sorts behind fire.
-fn spawn_burst(commands: &mut Commands, fx: &Option<Fx>, pos: Vec2, depth: f32, secs: f32) {
+pub(crate) fn spawn_burst(
+    commands: &mut Commands,
+    fx: &Option<Fx>,
+    pos: Vec2,
+    depth: f32,
+    secs: f32,
+) {
     if let Some(fx) = fx {
         commands.spawn((
             ParticleEffect::new(fx.effect.clone()),
@@ -838,6 +1051,7 @@ fn near_ground(terrain: Option<&TerrainProfile>, clock: Option<&LevelClock>, pos
 /// Spawns particle bursts and shockwaves for this frame's gameplay messages.
 fn spawn_event_effects(
     mut commands: Commands,
+    collapsing: Option<Res<super::enemy_motion::CollapsingEnemies>>,
     vfx: Res<VfxAssets>,
     time: Res<Time>,
     terrain: Option<Res<TerrainProfile>>,
@@ -891,6 +1105,14 @@ fn spawn_event_effects(
 
     for kill in kills.read() {
         let large = kill.radius >= LARGE_EXPLOSION_RADIUS;
+        // A collapsing enemy explodes, shakes and booms when its collapse
+        // ends (`enemy_motion::tick_collapses`).
+        if collapsing
+            .as_ref()
+            .is_some_and(|collapsing| collapsing.0.contains(&kill.entity))
+        {
+            continue;
+        }
         spawn_explosion(&mut commands, &vfx, kill.pos, large);
         if large {
             shake.trigger(LARGE_KILL_SHAKE_SECS, LARGE_KILL_SHAKE_AMPLITUDE);
@@ -980,15 +1202,38 @@ fn tick_hit_flashes(
     }
 }
 
+/// Brightness of the parry ring while it holds at full radius, relative to
+/// the initial burst.
+const SHOCKWAVE_HOLD_GLOW: f32 = 0.35;
+
+/// Ring brightness over the pulse: a full burst while it expands, a steady
+/// glow while the pulse is active, and a fade over the last
+/// [`SHOCKWAVE_SECS`].
+pub fn shockwave_glow(age: f32) -> f32 {
+    if age < SHOCKWAVE_SECS {
+        1.0 - (1.0 - SHOCKWAVE_HOLD_GLOW) * age / SHOCKWAVE_SECS
+    } else {
+        let left = (PARRY_ACTIVE_SECS - age).max(0.0);
+        SHOCKWAVE_HOLD_GLOW * (left / SHOCKWAVE_SECS).min(1.0)
+    }
+}
+
+/// Grows the parry ring, then keeps it around the ship for the active window.
 fn tick_shockwaves(
     mut commands: Commands,
     time: Res<Time>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    players: Query<&Transform, (With<Player>, Without<Shockwave>)>,
     mut rings: Query<(Entity, &mut Shockwave, &mut Transform)>,
 ) {
+    let player = players.iter().next().map(|transform| transform.translation);
     for (entity, mut ring, mut transform) in &mut rings {
         ring.age += time.delta_secs();
-        if ring.age >= SHOCKWAVE_SECS {
+        if let Some(player) = player {
+            transform.translation.x = player.x;
+            transform.translation.y = player.y;
+        }
+        if ring.age >= PARRY_ACTIVE_SECS {
             if let (Some(materials), Some(handle)) = (materials.as_mut(), ring.material.as_ref()) {
                 materials.remove(handle);
             }
@@ -999,7 +1244,7 @@ fn tick_shockwaves(
         if let (Some(materials), Some(handle)) = (materials.as_mut(), ring.material.as_ref())
             && let Some(mut material) = materials.get_mut(handle)
         {
-            let fade = 1.0 - ring.age / SHOCKWAVE_SECS;
+            let fade = shockwave_glow(ring.age);
             material.emissive = LinearRgba::rgb(4.0, 9.0, 12.0) * fade;
             material.base_color = Color::srgba(0.7 * fade, 0.95 * fade, fade, fade);
         }
@@ -1049,7 +1294,7 @@ fn attach_missile_trails(
     missiles: Query<(Entity, &BulletVisual, &Collider), Added<BulletVisual>>,
 ) {
     for (missile, visual, collider) in &missiles {
-        if visual.0 != BulletKind::Missile {
+        if !visual.0.is_rocket() {
             continue;
         }
         for fx in [&vfx.missile_exhaust, &vfx.missile_trail].into_iter().flatten() {
@@ -1059,22 +1304,32 @@ fn attach_missile_trails(
                 EffectMaterial {
                     images: vec![fx.image.clone()],
                 },
-                missile_trail_mount(collider.radius),
+                missile_trail_mount(visual.0, collider.radius),
                 ChildOf(missile),
             ));
         }
     }
 }
 
-/// Emits sandstorm dust only while the current lighting is a sandstorm.
-fn toggle_sandstorm(
-    lighting: Res<SceneLighting>,
-    mut spawners: Query<&mut EffectSpawner, With<SandstormParticles>>,
+/// Fades the sandstorm layers in and out with the storm and lets each gust
+/// thicken and speed up the dust.
+fn update_sandstorm_strength(
+    storm: Res<super::weather::Storm>,
+    mut layers: Query<
+        (&SandstormRate, &mut EffectSpawner, Option<&mut EffectProperties>),
+        With<SandstormParticles>,
+    >,
 ) {
-    let active = lighting.current().sandstorm;
-    for mut spawner in &mut spawners {
+    let spawning = sandstorm_spawning(&storm);
+    for (rate, mut spawner, properties) in &mut layers {
+        let active = spawning.is_some();
         if spawner.active != active {
             spawner.active = active;
+        }
+        let factor = spawning.unwrap_or(0.0);
+        spawner.settings.set_count((rate.0 * factor).into());
+        if let Some(properties) = properties {
+            EffectProperties::set_if_changed(properties, "strength", factor.into());
         }
     }
 }
@@ -1111,7 +1366,7 @@ impl Plugin for VfxPlugin {
                     tick_lifetimes,
                     attach_engine_flames,
                     attach_missile_trails,
-                    toggle_sandstorm,
+                    update_sandstorm_strength.run_if(resource_exists::<super::weather::Storm>),
                 ),
             );
     }
@@ -1121,14 +1376,93 @@ impl Plugin for VfxPlugin {
 mod tests {
     use super::*;
 
+    fn layer(name: &str) -> SandstormLayer {
+        sandstorm_layers()
+            .into_iter()
+            .find(|layer| layer.name == name)
+            .unwrap_or_else(|| panic!("no layer {name}"))
+    }
+
     #[test]
-    fn sandstorm_particles_behind_plane() {
-        let emitter = sandstorm_emitter();
-        // The spawn box itself is behind the plane...
-        assert!(emitter.max.z < -1.0, "spawn volume max z = {}", emitter.max.z);
-        // ...and no particle drifts forward into it during its lifetime.
-        let drift = (emitter.velocity.z + emitter.spread.z.abs()).max(0.0) * emitter.lifetime;
-        assert!(emitter.max.z + drift < -1.0);
+    fn sandstorm_has_four_layers() {
+        let names = sandstorm_layers().map(|layer| layer.name);
+        assert_eq!(names, ["storm_front", "storm_mid", "storm_back", "storm_ground"]);
+    }
+
+    #[test]
+    fn front_layer_is_sparse() {
+        let front = layer("storm_front");
+        assert!(front.color.w <= 0.12, "front alpha {}", front.color.w);
+        assert!(front.min.z > 1.0, "front layer sits in front of the plane");
+    }
+
+    #[test]
+    fn mid_layer_never_drifts_into_the_playfield() {
+        let mid = layer("storm_mid");
+        // Slowest downward speed: the gust factor is 0.6..1.0.
+        let fall = (mid.velocity.y.min(0.0) - mid.spread.y) * mid.lifetime;
+        let lowest = mid.min.y + fall - mid.size.y / 2.0;
+        assert!(lowest >= 6.0, "mid dust reaches y = {lowest}");
+    }
+
+    #[test]
+    fn ground_layer_stays_behind_the_plane_and_low() {
+        let ground = layer("storm_ground");
+        assert!(ground.max.z < -1.0, "ground sheet max z {}", ground.max.z);
+        assert!(ground.velocity.y <= 0.0, "ground sheet rises");
+    }
+
+    #[test]
+    fn ground_dust_is_soft() {
+        let alpha = ground_dust_burst().colors[0].1.w;
+        assert!(alpha <= 0.55, "ground dust starts at alpha {alpha}");
+    }
+
+    #[test]
+    fn mid_layer_keeps_the_playfield_clear() {
+        for band in sandstorm_layers()
+            .into_iter()
+            .filter(|layer| layer.name == "storm_mid")
+        {
+            assert!(
+                band.min.y >= 6.0 || band.max.y <= -6.0,
+                "mid dust spawns over the playfield: y {}..{}",
+                band.min.y,
+                band.max.y
+            );
+        }
+    }
+
+    #[test]
+    fn only_front_and_ground_layers_reach_the_plane() {
+        for layer in sandstorm_layers() {
+            if layer.name != "storm_front" && layer.name != "storm_ground" {
+                assert!(layer.max.z < -1.0, "{} max z {}", layer.name, layer.max.z);
+            }
+        }
+    }
+
+    #[test]
+    fn no_layer_drifts_forward() {
+        for layer in sandstorm_layers() {
+            assert!(layer.velocity.z + layer.spread.z <= 0.0, "{}", layer.name);
+        }
+    }
+
+    #[test]
+    fn sandstorm_fades_with_intensity() {
+        use crate::render::weather::Storm;
+        let calm = Storm { intensity: 0.0, gust: 1.0, wind: 0.0, clock: 0.0 };
+        assert_eq!(sandstorm_spawning(&calm), None);
+        let light = Storm { intensity: 0.5, gust: 0.6, wind: 0.3, clock: 0.0 };
+        let gusty = Storm { intensity: 0.5, gust: 1.0, wind: 0.5, clock: 0.0 };
+        let full = Storm { intensity: 1.0, gust: 1.0, wind: 1.0, clock: 0.0 };
+        let (Some(light), Some(gusty), Some(full)) =
+            (sandstorm_spawning(&light), sandstorm_spawning(&gusty), sandstorm_spawning(&full))
+        else {
+            panic!("a storm above 0.01 spawns dust");
+        };
+        assert!(light < gusty && gusty < full && full <= 1.0);
     }
 
     #[test]
@@ -1215,9 +1549,18 @@ mod tests {
         // Bullets are scaled by their radius; the trail is designed in world
         // units, so its mount undoes that scale and sits at the nozzle.
         let radius = 0.2;
-        let mount = missile_trail_mount(radius);
+        let mount = missile_trail_mount(BulletKind::Missile, radius);
         assert!((mount.scale * radius - Vec3::ONE).length() < 1e-5);
         assert!(mount.translation.x < -1.5, "at the tail, x = {}", mount.translation.x);
+    }
+
+    #[test]
+    fn shockwave_glows_for_the_active_window() {
+        assert!((shockwave_glow(0.0) - 1.0).abs() < 1e-6);
+        assert!((shockwave_glow(SHOCKWAVE_SECS) - SHOCKWAVE_HOLD_GLOW).abs() < 1e-5);
+        assert!((shockwave_glow(PARRY_ACTIVE_SECS * 0.5) - SHOCKWAVE_HOLD_GLOW).abs() < 1e-5);
+        assert!(shockwave_glow(PARRY_ACTIVE_SECS - SHOCKWAVE_SECS * 0.5) < SHOCKWAVE_HOLD_GLOW);
+        assert_eq!(shockwave_glow(PARRY_ACTIVE_SECS), 0.0);
     }
 
     #[test]

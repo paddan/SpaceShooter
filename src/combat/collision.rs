@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::{
     Bullet, CaptiveKind, Damaged, DropKind, EnemyKilled, Faction, Health, Hostile, Invulnerable,
-    PlayerHit, ScoreValue, ScriptedDeath, ShotBlocker,
+    PlayerHit, ScoreValue, ScriptedDeath, Shootable, ShotBlocker,
 };
 use crate::core::{Collider, InPlane, PlanePos, geom};
 use crate::enemies::SwarmMember;
@@ -125,6 +125,58 @@ pub fn player_bullets_hit_hostiles(
     }
 }
 
+/// Score for shooting down an enemy rocket.
+pub const MISSILE_SHOOT_DOWN_SCORE: u32 = 25;
+/// A player shot destroys a missile within this distance of its centre. Wider
+/// than the missile's own collider so it is a fair target to hit.
+pub const MISSILE_SHOOT_DOWN_RADIUS: f32 = 0.45;
+
+/// Player shots destroy enemy rockets: homing missiles and tank rockets.
+///
+/// Both the shot and the missile are removed. The missile is reported as a
+/// small [`EnemyKilled`] so the score, explosion and sound follow the usual
+/// kill path. Runs before [`player_bullets_hit_hostiles`], so a shot that
+/// stops a missile never also damages the enemy behind it.
+pub fn player_bullets_hit_missiles(
+    mut commands: Commands,
+    shots: Query<(Entity, &Bullet, &PlanePos, &Collider)>,
+    missiles: Query<(Entity, &Bullet, &PlanePos, &Collider), With<Shootable>>,
+    mut killed: MessageWriter<EnemyKilled>,
+) {
+    let mut destroyed: Vec<Entity> = Vec::new();
+    for (shot_entity, shot, shot_pos, shot_collider) in &shots {
+        if shot.faction != Faction::Player {
+            continue;
+        }
+        for (missile_entity, missile, missile_pos, missile_collider) in &missiles {
+            if missile.faction != Faction::Enemy || destroyed.contains(&missile_entity) {
+                continue;
+            }
+            if geom::swept_hit(
+                shot_pos.prev,
+                shot_pos.curr,
+                shot_collider.radius,
+                missile_pos.curr,
+                missile_collider.radius.max(MISSILE_SHOOT_DOWN_RADIUS),
+            ) {
+                destroyed.push(missile_entity);
+                commands.entity(shot_entity).despawn();
+                commands.entity(missile_entity).despawn();
+                killed.write(EnemyKilled {
+                    entity: missile_entity,
+                    pos: missile_pos.curr,
+                    score: MISSILE_SHOOT_DOWN_SCORE,
+                    drop: None,
+                    captive: None,
+                    swarm: None,
+                    radius: missile_collider.radius,
+                });
+                break;
+            }
+        }
+    }
+}
+
 /// Enemy bullets hit the player unless the player is invulnerable.
 pub fn enemy_bullets_hit_player(
     mut commands: Commands,
@@ -236,6 +288,67 @@ mod tests {
         query
             .single(app.world())
             .expect("the player is spawned on entering Playing")
+    }
+
+    fn spawn_missile(app: &mut App, pos: Vec2) -> Entity {
+        let missile = spawn_bullet_at(app, pos, Faction::Enemy, 1);
+        app.world_mut()
+            .entity_mut(missile)
+            .insert(Shootable);
+        missile
+    }
+
+    fn kills(app: &mut App) -> Vec<EnemyKilled> {
+        app.world_mut()
+            .resource_mut::<Messages<EnemyKilled>>()
+            .drain()
+            .collect()
+    }
+
+    #[test]
+    fn player_shot_destroys_missile() {
+        let mut app = test_app();
+        let missile = spawn_missile(&mut app, Vec2::new(5.0, 3.0));
+        let shot = spawn_bullet_at(&mut app, Vec2::new(5.3, 3.0), Faction::Player, 1);
+
+        tick(&mut app);
+
+        assert!(app.world().get_entity(missile).is_err(), "missile destroyed");
+        assert!(app.world().get_entity(shot).is_err(), "shot consumed");
+        let kills = kills(&mut app);
+        assert_eq!(kills.len(), 1);
+        assert_eq!(kills[0].score, MISSILE_SHOOT_DOWN_SCORE);
+        assert_eq!(kills[0].drop, None);
+    }
+
+    #[test]
+    fn shots_ignore_plain_enemy_bullets() {
+        let mut app = test_app();
+        let orb = spawn_bullet_at(&mut app, Vec2::new(5.0, 3.0), Faction::Enemy, 1);
+        let shot = spawn_bullet_at(&mut app, Vec2::new(5.0, 3.0), Faction::Player, 1);
+
+        tick(&mut app);
+
+        assert!(app.world().get_entity(orb).is_ok());
+        assert!(app.world().get_entity(shot).is_ok());
+    }
+
+    #[test]
+    fn one_shot_stops_one_missile_and_spares_the_enemy_behind() {
+        let mut app = test_app();
+        let enemy = spawn_enemy(&mut app, Vec2::new(5.0, 3.0), 1, true);
+        let first = spawn_missile(&mut app, Vec2::new(5.0, 3.0));
+        let second = spawn_missile(&mut app, Vec2::new(5.1, 3.0));
+        spawn_bullet_at(&mut app, Vec2::new(5.0, 3.0), Faction::Player, 1);
+
+        tick(&mut app);
+
+        let alive = [first, second]
+            .iter()
+            .filter(|missile| app.world().get_entity(**missile).is_ok())
+            .count();
+        assert_eq!(alive, 1);
+        assert!(app.world().get_entity(enemy).is_ok());
     }
 
     #[test]

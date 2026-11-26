@@ -46,7 +46,7 @@ pub const SCENERY_LEFT_EDGE: f32 = -100.0;
 ///
 /// Spelled out instead of scanning the directory at runtime so the library is
 /// deterministic and works the same in tests and release builds.
-pub const ALL_MODELS: [&str; 26] = [
+pub const ALL_MODELS: [&str; 31] = [
     "player_ship",
     "enemy_drone",
     "enemy_gunship",
@@ -73,6 +73,11 @@ pub const ALL_MODELS: [&str; 26] = [
     "mesa_arch",
     "wreck_talon_a",
     "wreck_talon_b",
+    "alien_reed",
+    "alien_glider",
+    "alien_skitterer",
+    "spore_pod",
+    "stinger_glider",
 ];
 
 /// Loaded glTF scene handles, keyed by model name.
@@ -151,6 +156,12 @@ pub struct PlaceholderModel {
     /// Name of the model that was requested.
     pub name: String,
 }
+
+/// Marks the fixed environment scenery, so other props that scroll as
+/// [`SceneryProp`] (the wildlife) cannot hide it from [`spawn_scenery`]'s
+/// spawn-once guard.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EnvironmentScenery;
 
 /// A background prop that scrolls with the level.
 #[derive(Component, Debug, Clone, Copy)]
@@ -277,7 +288,7 @@ pub fn spawn_model(commands: &mut Commands, lib: &ModelLibrary, name: &str) -> E
 }
 
 /// Spawns an environment model, which keeps the scene's distance fog.
-fn spawn_model_with_fog(commands: &mut Commands, lib: &ModelLibrary, name: &str) -> Entity {
+pub(crate) fn spawn_model_with_fog(commands: &mut Commands, lib: &ModelLibrary, name: &str) -> Entity {
     spawn_model_inner(commands, lib, name, true)
 }
 
@@ -412,7 +423,7 @@ fn spawn_scenery(
     models: Res<ModelLibrary>,
     terrain: Option<Res<TerrainProfile>>,
     clock: Option<Res<LevelClock>>,
-    existing: Query<(), With<SceneryProp>>,
+    existing: Query<(), With<EnvironmentScenery>>,
 ) {
     if !existing.is_empty() {
         return;
@@ -428,6 +439,7 @@ fn spawn_scenery(
             SceneryProp {
                 level_x: spec.level_x,
             },
+            EnvironmentScenery,
             Transform::from_xyz(spec.level_x - distance, ground + spec.y_offset, spec.z)
                 .with_rotation(Quat::from_rotation_y(spec.yaw_deg.to_radians()))
                 .with_scale(Vec3::splat(spec.scale)),
@@ -479,6 +491,24 @@ impl Plugin for ModelsPlugin {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn scenery_spawns_even_when_wildlife_is_already_there() {
+        let data = crate::level::data::parse_level(include_str!("../../assets/levels/desert.ron"))
+            .expect("desert.ron should parse");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, ModelsPlugin))
+            .insert_resource(crate::level::terrain::TerrainProfile::from_def(&data.terrain));
+        // A reed or sand runner scrolls as a scenery prop too.
+        app.world_mut().spawn(SceneryProp { level_x: 5.0 });
+        app.update();
+        let world = app.world_mut();
+        let scenery = world
+            .query_filtered::<(), With<EnvironmentScenery>>()
+            .iter(world)
+            .count();
+        assert_eq!(scenery, scenery_layout().len());
+    }
 
     #[test]
     fn model_fallback_when_glb_missing() {

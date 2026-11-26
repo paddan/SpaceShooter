@@ -6,6 +6,7 @@ use std::f32::consts::TAU;
 use bevy::prelude::*;
 use serde::Deserialize;
 
+use crate::audio::SoundCue;
 use crate::combat::{
     Bullet, BulletAssets, Faction, Health, Hostile, Invulnerable, ScriptedDeath, ShotBlocker,
 };
@@ -239,6 +240,7 @@ fn move_worm(
         Without<Sandworm>,
     >,
     vfx: Res<VfxAssets>,
+    mut sound: MessageWriter<SoundCue>,
 ) {
     let Ok((head, mut worm, mut head_pos, mut head_transform)) = heads.single_mut() else {
         return;
@@ -281,6 +283,7 @@ fn move_worm(
     if above_ground != worm.above_ground {
         if above_ground {
             commands.entity(head).insert(InPlane);
+            sound.write(SoundCue::BossEmerge);
         } else {
             commands.entity(head).remove::<InPlane>();
         }
@@ -356,6 +359,7 @@ fn resolve_worm(
     mut score: ResMut<Score>,
     lives: Res<Lives>,
     mut next: ResMut<NextState<AppState>>,
+    mut sound: MessageWriter<SoundCue>,
 ) {
     let Ok((head, mut worm, health, pos)) = heads.single_mut() else {
         return;
@@ -375,11 +379,17 @@ fn resolve_worm(
             let order = worm.def.segments - segment.index;
             if duration >= (order as f32 + 1.0) / (count + 1.0) * DEATH_SECS {
                 vfx::spawn_explosion(&mut commands, &vfx, pos.curr, order.is_multiple_of(3));
+                sound.write(if order.is_multiple_of(3) {
+                    SoundCue::HeavyImpact
+                } else {
+                    SoundCue::Explosion
+                });
                 commands.entity(entity).despawn();
             }
         }
         if duration + 1e-4 >= DEATH_SECS && lives.0 > 0 {
             vfx::spawn_explosion(&mut commands, &vfx, pos.curr, true);
+            sound.write(SoundCue::HeavyImpact);
             commands.entity(head).despawn();
             commands.remove_resource::<BossHealth>();
             add_score(&mut score, 10_000);
@@ -396,6 +406,7 @@ fn resolve_worm(
         }
         clear_enemy_bullets(&mut commands, &bullets);
         vfx::spawn_explosion(&mut commands, &vfx, pos.curr, true);
+        sound.write(SoundCue::HeavyImpact);
         return;
     }
 
@@ -411,6 +422,7 @@ fn resolve_worm(
     });
     clear_enemy_bullets(&mut commands, &bullets);
     shake.trigger(vfx::BOSS_PHASE_SHAKE_SECS, vfx::MAX_SHAKE_AMPLITUDE);
+    sound.write(SoundCue::BossPhase);
 
     for (entity, mut segment, pos, transform) in &mut segments {
         if phase == 1 && segment.index % 2 != 0 {
@@ -635,6 +647,11 @@ mod tests {
     #[test]
     fn boss_death_leads_to_victory() {
         let (mut app, head) = encounter();
+        let score_path = std::env::temp_dir().join(format!(
+            "spaceshooter-boss-score-{}.ron",
+            std::process::id()
+        ));
+        app.insert_resource(crate::mechanics::score::HighScorePath(score_path.clone()));
         tick(&mut app, 250);
         let pos = app.world().get::<PlanePos>(head).unwrap().curr;
         app.world_mut().get_mut::<Health>(head).unwrap().hp = 1;
@@ -655,6 +672,11 @@ mod tests {
         assert!(app.world().get_entity(head).is_err());
         assert!(!app.world().contains_resource::<BossHealth>());
         assert!(app.world().resource::<Score>().points >= 10_000);
+        assert_eq!(
+            crate::mechanics::score::load_high_score(&score_path),
+            app.world().resource::<Score>().points
+        );
+        std::fs::remove_file(score_path).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Procedural sand and cliff meshes built from the level's [`TerrainProfile`].
 //!
 //! The terrain is a height field per 32-unit chunk. The foreground rows at
-//! `z = +20..+1` and the plane rows at `z = 0` and `z = -1` sit exactly on
+//! `z > 0` and the plane rows at `z = 0` and `z = -1` sit exactly on
 //! `ground_y(x)`, so the mesh fills the frame below the playfield and what it
 //! shows at the gameplay plane is exactly what the player collides with.
 //! Behind the plane the surface gains fBm dune detail whose amplitude grows
@@ -30,6 +30,8 @@ use crate::level::timeline::{LevelClock, render_distance};
 pub const CHUNK_WIDTH: f32 = 32.0;
 /// Level distance covered by the terrain chunks.
 pub const TERRAIN_LENGTH: f32 = 1200.0;
+/// Extends sand behind the opening camera, including the title screen.
+const TERRAIN_START: f32 = -3.0 * CHUNK_WIDTH;
 /// How deep the sand mesh reaches behind the gameplay plane.
 pub const TERRAIN_DEPTH: f32 = 80.0;
 
@@ -50,9 +52,9 @@ const CRYSTAL_COLORS: [Color; 3] = [
 /// distance. The foreground rows (positive `z`) are flat at `ground_y`, which
 /// fills the frame below the near edge of the playfield instead of showing the
 /// atmosphere's ground band.
-const Z_ROWS: [f32; 17] = [
-    20.0, 10.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -8.0, -12.0, -18.0, -26.0, -36.0, -48.0,
-    -64.0, -80.0,
+const Z_ROWS: [f32; 21] = [
+    200.0, 120.0, 60.0, 36.0, 20.0, 10.0, 4.0, 2.0, 1.0, 0.0, -1.0, -2.0, -4.0, -8.0,
+    -12.0, -18.0, -26.0, -36.0, -48.0, -64.0, -80.0,
 ];
 
 /// Shared terrain and cave crystal materials.
@@ -466,7 +468,7 @@ pub fn spawn_terrain_chunks(
         .filter(|(start, end)| end > start)
         .collect::<Vec<_>>();
 
-    let mut start_x = 0.0;
+    let mut start_x = TERRAIN_START;
     while start_x < TERRAIN_LENGTH {
         let positions = terrain_vertices(&profile, start_x);
         let colors = cave_shading(&positions, start_x, &spans, false);
@@ -530,7 +532,7 @@ mod tests {
         let data = parse_level(DESERT).expect("desert.ron should parse");
         let profile = TerrainProfile::from_def(&data.terrain);
 
-        for start_x in [0.0, CHUNK_WIDTH, 4.0 * CHUNK_WIDTH, 30.0 * CHUNK_WIDTH] {
+        for start_x in [TERRAIN_START, 0.0, CHUNK_WIDTH, 4.0 * CHUNK_WIDTH, 30.0 * CHUNK_WIDTH] {
             let vertices = terrain_vertices(&profile, start_x);
             assert!(
                 !vertices.is_empty(),

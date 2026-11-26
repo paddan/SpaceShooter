@@ -42,15 +42,29 @@ The game finds `assets/` through `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (s
 | Parry (costs 50 % of the graze meter) | K / Right Shift | East (B / Circle), RB | Right button |
 | Focus (slower, shows the hitbox and graze ring) | Left Shift | LB / LT | – |
 | Pause | Esc | Start | – |
-| Start the game from the menu | Enter | – | – |
+| Start the game from the menu | Enter | South (A / Cross) | Click Start game |
+| Game over: continue / title screen | Enter / Esc | South / East | – |
+| Victory: back to the title screen | Enter | South | – |
 | Fullscreen | Cmd+F | – | – |
 
 The game pauses automatically when the window loses focus or a gamepad is disconnected.
 The pointer is captured during play. Escape pauses and releases it, and pressing Escape again resumes and captures it. Victory and game over also release the pointer.
 
-**Graze and parry.** Fly close to an enemy bullet to earn graze charge. Focus shows the white hitbox and the cyan graze ring. At 50% charge, wait until enemy bullets are near the ship and press Parry to send them back. A lightning pickup adds 25% charge.
+**Graze and parry.** Fly close to an enemy bullet to earn graze charge. Focus shows the white hitbox and the cyan graze ring. At 50% charge, wait until enemy bullets are near the ship and press Parry to send them back. The pulse reaches 7 units around the ship and keeps reflecting every enemy shot that enters it for three seconds, shown by the cyan ring around the ship. A lightning pickup adds 25% charge.
+
+**Gun heat.** Every volley heats the guns, and the hotter they get the more slowly they fire. At full heat they overheat and stay silent until they have cooled to 30 %. Heat only drains while you release fire, so pause between bursts. The HEAT bar in the HUD shows the level.
+
+**Rockets.** Enemy rockets, both the red homing missiles and the yellow-tipped tank rockets, can be shot down for a small score bonus.
 
 **Pickups.** The double chevrons upgrade the weapon, the lightning bolt charges graze, and the plus sign grants an extra life. The six weapons are Pulse, Trident, Fan, Twin Lance, Crossfire and Storm.
+
+The sky drifts and changes with the wind, the sandstorm blows in gusts across several layers of dust, and sand whirls up under anything that flies low or drives over the dunes.
+
+Enemies bank into their turns, walk, flutter and aim; they smoke and spark as they take damage and tumble or collapse before they explode.
+
+Alien life fills the desert: glowing reeds sway in the wind and lean away from a low pass, sand runners bolt from your shadow and glider flocks scatter from explosions. Two creatures fight back: rooted spore pods that open to spray slow fans of spores, and stinger gliders that sweep in on membrane wings.
+
+The title screen shows your best score; a run counts when it ends in victory or game over, and continuing after a game over starts a new score from the checkpoint. Sound effects mark firing, grazing, parrying, pickups, impacts and boss phase changes.
 
 ## Development
 
@@ -75,7 +89,8 @@ cargo clippy --all-targets
 | `src/mechanics` | Lives, score, graze, parry, powerups, wingmen |
 | `src/level` | Level data, timeline and checkpoints, terrain profile |
 | `src/render` | Scene, lighting, models, terrain mesh |
-| `src/ui` | Temporary HUD and menus (replaced in Task 16) |
+| `src/audio.rs` | Sound effects triggered by gameplay events |
+| `src/ui` | Title screen (`menu.rs`) and the temporary HUD and overlays (`temp.rs`, replaced in Task 16) |
 | `assets/` | Level data, GLB models, textures, skies |
 | `art/` | Blender files and preview images |
 | `docs/` | Design and implementation plan |

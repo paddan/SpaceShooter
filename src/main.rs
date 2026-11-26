@@ -11,11 +11,17 @@ fn main() {
             primary_window: Some(Window {
                 title: "SpaceShooter".to_string(),
                 resolution: WindowResolution::new(1920, 1080),
+                // Queue only one frame ahead of the GPU, so a click shows up
+                // on screen a frame sooner.
+                desired_maximum_frame_latency: std::num::NonZeroU32::new(1),
                 ..default()
             }),
             ..default()
         }))
         .add_plugins(GamePlugin)
+        // Read the mouse buttons from the hardware state: Bevy's event path
+        // delivers quick clicks late on macOS.
+        .insert_resource(space_shooter::input::PollMouseHardware)
         // Level loading and timeline live outside `GamePlugin` so gameplay
         // unit tests do not read level files or spawn level content.
         .add_plugins(LevelPlugin)

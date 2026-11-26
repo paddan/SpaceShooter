@@ -1,0 +1,559 @@
+//! The alien flora and fauna: swaying reeds, gliding flocks and skittering
+//! sand runners that react to the player, plus the models the creature
+//! enemies share.
+//!
+//! None of it takes part in the game: no colliders, no score. The layout is
+//! deterministic, scrolls with the level like the other scenery and keeps
+//! behind the gameplay plane.
+
+use std::f32::consts::TAU;
+
+use bevy::prelude::*;
+use bevy::world_serialization::WorldInstanceReady;
+
+use crate::combat::EnemyKilled;
+use crate::core::PlanePos;
+use crate::level::terrain::TerrainProfile;
+use crate::level::timeline::LevelClock;
+use crate::player::Player;
+use crate::render::enemy_motion::{Part, leg_swing, wing_rotation};
+use crate::render::models::{ModelLibrary, SCENERY_RECYCLE, SceneryProp, spawn_model_with_fog};
+use crate::render::terrain_mesh::terrain_height;
+use crate::render::weather::Storm;
+
+/// Kinds of ambient life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wild {
+    Reed,
+    Skitterer,
+    Glider,
+}
+
+impl Wild {
+    fn model(self) -> &'static str {
+        match self {
+            Wild::Reed => "alien_reed",
+            Wild::Skitterer => "alien_skitterer",
+            Wild::Glider => "alien_glider",
+        }
+    }
+}
+
+/// One placed piece of ambient life.
+#[derive(Debug, Clone, Copy)]
+pub struct WildSpec {
+    pub kind: Wild,
+    /// Position on the level's x axis (gliders: start x on screen).
+    pub level_x: f32,
+    /// Height for gliders; ground life sits on the terrain.
+    pub y: f32,
+    /// Depth behind the plane (negative).
+    pub z: f32,
+    pub scale: f32,
+    pub phase: f32,
+}
+
+/// Tiny deterministic generator so the layout is the same every run.
+struct Lcg(u32);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+    }
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next()
+    }
+}
+
+/// Where the reeds, critters and flocks live along the level.
+pub fn wildlife_layout() -> Vec<WildSpec> {
+    let mut rng = Lcg(0x5eed_a11e);
+    let mut specs = Vec::new();
+
+    // Reed clusters on the dunes behind the plane.
+    let mut x = 10.0;
+    while x < SCENERY_RECYCLE - 10.0 {
+        let count = 2 + (rng.next() * 3.0) as usize;
+        let z = rng.range(-18.0, -2.5);
+        for _ in 0..count {
+            specs.push(WildSpec {
+                kind: Wild::Reed,
+                level_x: x + rng.range(-1.6, 1.6),
+                y: 0.0,
+                z: (z + rng.range(-1.2, 1.2)).min(-2.0),
+                scale: rng.range(1.0, 1.7),
+                phase: rng.range(0.0, TAU),
+            });
+        }
+        x += rng.range(14.0, 30.0);
+    }
+
+    // Small groups of sand runners just behind the plane.
+    let mut x = 40.0;
+    while x < SCENERY_RECYCLE - 20.0 {
+        for _ in 0..2 + (rng.next() * 2.0) as usize {
+            specs.push(WildSpec {
+                kind: Wild::Skitterer,
+                level_x: x + rng.range(-2.0, 2.0),
+                y: 0.0,
+                z: rng.range(-2.4, -1.3),
+                // The model is a palm-sized critter; scaled up so it reads
+                // at gameplay distance.
+                scale: rng.range(2.2, 2.8),
+                phase: rng.range(0.0, TAU),
+            });
+        }
+        x += rng.range(70.0, 110.0);
+    }
+
+    // Glider flocks crossing the far sky. The playfield fills the frame, so
+    // they keep to its top band on screen, above where enemies usually fly.
+    for flock in 0..4 {
+        let base_x = -60.0 + flock as f32 * 37.0;
+        let z = rng.range(-42.0, -25.0);
+        let base_y = rng.range(6.9, 7.8) * (CAMERA_DISTANCE - z) / CAMERA_DISTANCE;
+        for i in 0..5 {
+            specs.push(WildSpec {
+                kind: Wild::Glider,
+                level_x: base_x + i as f32 * 1.6 + rng.range(-0.6, 0.6),
+                y: base_y + (i % 2) as f32 * 0.9 + rng.range(0.0, 0.4),
+                z,
+                scale: rng.range(1.0, 1.4),
+                phase: rng.range(0.0, TAU),
+            });
+        }
+    }
+    specs
+}
+
+/// Signed lean of a reed towards +x: a sway that grows and quickens with the
+/// wind, plus a downwind lean (the wind blows towards −x).
+pub fn reed_bend(t: f32, phase: f32, wind: f32) -> f32 {
+    -0.10 * wind + (0.04 + 0.22 * wind) * (TAU * t * (0.35 + 0.6 * wind) + phase).sin()
+}
+
+/// Extra lean away from a ship flying low past a reed.
+pub fn reed_push(reed_x: f32, ground_y: f32, ship: Vec2) -> f32 {
+    let dx = reed_x - ship.x;
+    if dx.abs() > 5.0 || ship.y - ground_y > 4.0 {
+        return 0.0;
+    }
+    0.35 * (1.0 - dx.abs() / 5.0) * if dx >= 0.0 { 1.0 } else { -1.0 }
+}
+
+/// Which way a sand runner bolts from a ship that comes low and close, if
+/// it does.
+pub fn flee_direction(critter_x: f32, ground_y: f32, ship: Vec2) -> Option<f32> {
+    let dx = critter_x - ship.x;
+    if dx.abs() > 7.0 || ship.y - ground_y > 4.0 {
+        return None;
+    }
+    Some(if dx >= 0.0 { 1.0 } else { -1.0 })
+}
+
+/// Push a blast gives a glider: away from it, fading out at 15 units.
+pub fn scatter_velocity(glider: Vec2, blast: Vec2) -> Vec2 {
+    let away = glider - blast;
+    let distance = away.length();
+    if distance > 15.0 || distance < 1e-4 {
+        return Vec2::ZERO;
+    }
+    away / distance * 8.0 * (1.0 - distance / 15.0)
+}
+
+/// Distance from the camera to the gameplay plane at the default 16:9 fit,
+/// used to place the far flocks by where they appear on screen.
+pub const CAMERA_DISTANCE: f32 = 33.6;
+
+/// A point on the gameplay plane carried back to depth `z` along the
+/// camera's line of sight, so it lines up on screen with things at that depth.
+pub fn project_to_depth(blast: Vec2, z: f32) -> Vec2 {
+    blast * (CAMERA_DISTANCE - z) / CAMERA_DISTANCE
+}
+
+/// Eases a scattered glider back to its flock's height.
+pub fn settle_toward(y: f32, home: f32, dt: f32) -> f32 {
+    y + (home - y) * (1.0 - (-0.8 * dt).exp())
+}
+
+/// A swaying reed; its stem segments bend in turn.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Reed {
+    phase: f32,
+    push: f32,
+}
+
+/// A sand runner wandering about its home spot.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Skitterer {
+    phase: f32,
+    z: f32,
+    flee: f32,
+    flee_left: f32,
+    gait: f32,
+}
+
+/// A glider crossing the far sky with its flock.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Glider {
+    phase: f32,
+    pos: Vec2,
+    scatter: Vec2,
+    home_y: f32,
+    z: f32,
+}
+
+/// The named moving parts of an ambient creature or plant, with rest poses.
+#[derive(Component, Debug, Default, Clone)]
+pub struct WildRig {
+    stems: Vec<(Entity, Transform)>,
+    parts: Vec<(Part, Entity, Transform)>,
+}
+
+/// Glider speed across the sky, and the width it wraps around in.
+const GLIDER_SPEED: f32 = 5.5;
+const GLIDER_WRAP: f32 = 150.0;
+/// Sand runner speeds.
+const WANDER_SPEED: f32 = 0.9;
+const FLEE_SPEED: f32 = 8.0;
+const FLEE_SECS: f32 = 1.3;
+
+/// Places the ambient life once the terrain and models are available.
+fn spawn_wildlife(
+    mut commands: Commands,
+    models: Res<ModelLibrary>,
+    terrain: Res<TerrainProfile>,
+    clock: Option<Res<LevelClock>>,
+    existing: Query<(), Or<(With<Reed>, With<Skitterer>, With<Glider>)>>,
+) {
+    if !existing.is_empty() || !models.has(Wild::Reed.model()) {
+        return;
+    }
+    let distance = clock.as_ref().map_or(0.0, |clock| clock.distance);
+    for spec in wildlife_layout() {
+        let entity = spawn_model_with_fog(&mut commands, &models, spec.kind.model());
+        let scale = Vec3::splat(spec.scale);
+        match spec.kind {
+            Wild::Reed | Wild::Skitterer => {
+                let ground = terrain_height(&terrain, spec.level_x, spec.z);
+                let transform =
+                    Transform::from_xyz(spec.level_x - distance, ground, spec.z).with_scale(scale);
+                commands.entity(entity).insert((SceneryProp { level_x: spec.level_x }, transform));
+                if spec.kind == Wild::Reed {
+                    commands.entity(entity).insert(Reed { phase: spec.phase, push: 0.0 });
+                } else {
+                    commands.entity(entity).insert(Skitterer {
+                        phase: spec.phase,
+                        z: spec.z,
+                        flee: 1.0,
+                        flee_left: 0.0,
+                        gait: 0.0,
+                    });
+                }
+            }
+            Wild::Glider => {
+                let pos = Vec2::new(spec.level_x, spec.y);
+                commands.entity(entity).insert((
+                    Glider {
+                        phase: spec.phase,
+                        pos,
+                        scatter: Vec2::ZERO,
+                        home_y: spec.y,
+                        z: spec.z,
+                    },
+                    Transform::from_translation(pos.extend(spec.z)).with_scale(scale),
+                ));
+            }
+        }
+    }
+}
+
+/// Collects the moving parts once a creature's or plant's scene is ready.
+fn rig_wildlife(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    wild: Query<(), Or<(With<Reed>, With<Skitterer>, With<Glider>)>>,
+    children: Query<&Children>,
+    named: Query<(&Name, &Transform)>,
+) {
+    if wild.get(ready.entity).is_err() {
+        return;
+    }
+    let mut rig = WildRig::default();
+    for entity in children.iter_descendants(ready.entity) {
+        let Ok((name, transform)) = named.get(entity) else {
+            continue;
+        };
+        if let Some(index) = name.as_str().strip_prefix("Stem_") {
+            if index.parse::<u8>().is_ok() {
+                rig.stems.push((entity, *transform));
+            }
+        } else if let Some(part) = crate::render::enemy_motion::part_for_name(name.as_str()) {
+            rig.parts.push((part, entity, *transform));
+        }
+    }
+    commands.entity(ready.entity).try_insert(rig);
+}
+
+/// Bends the reeds in the wind and away from a low ship.
+fn sway_reeds(
+    time: Res<Time>,
+    storm: Option<Res<Storm>>,
+    players: Query<&PlanePos, With<Player>>,
+    mut reeds: Query<(&mut Reed, &Transform, &WildRig)>,
+    mut parts: Query<&mut Transform, Without<Reed>>,
+) {
+    let t = time.elapsed_secs();
+    let dt = time.delta_secs();
+    let wind = storm.map_or(0.0, |storm| storm.wind);
+    let ship = players.iter().next().map(|pos| pos.curr);
+    for (mut reed, transform, rig) in &mut reeds {
+        let target = ship.map_or(0.0, |ship| {
+            reed_push(transform.translation.x, transform.translation.y, ship)
+        });
+        reed.push += (target - reed.push) * (1.0 - (-5.0 * dt).exp());
+        let bend = reed_bend(t, reed.phase, wind) + reed.push;
+        let per_joint = Quat::from_rotation_z(-bend / rig.stems.len().max(1) as f32);
+        for (entity, rest) in &rig.stems {
+            if let Ok(mut part) = parts.get_mut(*entity) {
+                part.rotation = rest.rotation * per_joint;
+            }
+        }
+    }
+}
+
+/// Lets the sand runners wander, bolt from a low ship and walk on the dunes.
+fn move_skitterers(
+    time: Res<Time>,
+    terrain: Option<Res<TerrainProfile>>,
+    players: Query<&PlanePos, With<Player>>,
+    mut critters: Query<(&mut Skitterer, &mut SceneryProp, &mut Transform, Option<&WildRig>)>,
+    mut parts: Query<&mut Transform, Without<Skitterer>>,
+) {
+    let Some(terrain) = terrain else {
+        return;
+    };
+    let t = time.elapsed_secs();
+    let dt = time.delta_secs();
+    let ship = players.iter().next().map(|pos| pos.curr);
+    for (mut critter, mut prop, mut transform, rig) in &mut critters {
+        if critter.flee_left <= 0.0
+            && let Some(dir) =
+                ship.and_then(|ship| flee_direction(transform.translation.x, transform.translation.y, ship))
+        {
+            critter.flee = dir;
+            critter.flee_left = FLEE_SECS;
+        }
+        let speed = if critter.flee_left > 0.0 {
+            critter.flee_left -= dt;
+            FLEE_SPEED * critter.flee
+        } else {
+            WANDER_SPEED * (0.7 * t + critter.phase).sin()
+        };
+        prop.level_x += speed * dt;
+        critter.gait += TAU * speed.abs() * dt / 0.5;
+        transform.translation.y = terrain_height(&terrain, prop.level_x, critter.z);
+        // Face the way it runs (the model's nose points along −x).
+        transform.rotation = Quat::from_rotation_y(if speed > 0.0 { std::f32::consts::PI } else { 0.0 });
+        let Some(rig) = rig else {
+            continue;
+        };
+        for (part, entity, rest) in &rig.parts {
+            if let (Part::Leg { side: Some(side), index }, Ok(mut leg)) = (part, parts.get_mut(*entity)) {
+                leg.rotation = rest.rotation * Quat::from_rotation_z(leg_swing(critter.gait, *index, *side));
+            }
+        }
+    }
+}
+
+/// Flies the glider flocks across the sky, scattering them from blasts.
+fn fly_gliders(
+    time: Res<Time>,
+    mut kills: MessageReader<EnemyKilled>,
+    mut gliders: Query<(&mut Glider, &mut Transform, Option<&WildRig>)>,
+    mut parts: Query<&mut Transform, Without<Glider>>,
+) {
+    let t = time.elapsed_secs();
+    let dt = time.delta_secs();
+    let blasts: Vec<Vec2> = kills.read().map(|kill| kill.pos).collect();
+    for (mut glider, mut transform, rig) in &mut gliders {
+        for blast in &blasts {
+            let push = scatter_velocity(glider.pos, project_to_depth(*blast, glider.z));
+            glider.scatter += push;
+        }
+        glider.scatter *= (-1.2 * dt).exp();
+        let drift = Vec2::new(-GLIDER_SPEED, 0.35 * (0.8 * t + glider.phase).cos());
+        let step = (drift + glider.scatter) * dt;
+        glider.pos += step;
+        glider.pos.y = settle_toward(glider.pos.y, glider.home_y, dt);
+        if glider.pos.x < -GLIDER_WRAP / 2.0 {
+            glider.pos.x += GLIDER_WRAP;
+        }
+        transform.translation.x = glider.pos.x;
+        transform.translation.y = glider.pos.y;
+        let Some(rig) = rig else {
+            continue;
+        };
+        let flap = 0.5 * (TAU * 2.2 * t + glider.phase).sin() + 0.25 * glider.scatter.length().min(1.0);
+        for (part, entity, rest) in &rig.parts {
+            if let (Part::Wing(side), Ok(mut wing)) = (part, parts.get_mut(*entity)) {
+                wing.rotation = rest.rotation * wing_rotation(*side, flap);
+            }
+        }
+    }
+}
+
+/// Wires up the ambient wildlife.
+pub struct WildlifePlugin;
+
+impl Plugin for WildlifePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_observer(rig_wildlife).add_systems(
+            Update,
+            (
+                spawn_wildlife
+                    .run_if(resource_exists::<TerrainProfile>)
+                    .run_if(resource_exists::<ModelLibrary>),
+                sway_reeds,
+                move_skitterers,
+                fly_gliders,
+            ),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_is_deterministic_and_stays_off_the_playfield() {
+        let a = wildlife_layout();
+        let b = wildlife_layout();
+        assert_eq!(a.len(), b.len());
+        let reeds = a.iter().filter(|s| s.kind == Wild::Reed).count();
+        let critters = a.iter().filter(|s| s.kind == Wild::Skitterer).count();
+        let gliders = a.iter().filter(|s| s.kind == Wild::Glider).count();
+        assert!(reeds >= 40 && critters >= 8 && gliders >= 10, "{reeds} {critters} {gliders}");
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!((x.level_x, x.z), (y.level_x, y.z));
+            match x.kind {
+                Wild::Reed => assert!(x.z <= -2.0, "reed at z {}", x.z),
+                Wild::Skitterer => assert!(x.z <= -1.2, "critter at z {}", x.z),
+                Wild::Glider => assert!(x.z <= -20.0 && x.y >= 5.0, "glider {x:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn flocks_fly_above_the_playfield_on_screen() {
+        for spec in wildlife_layout().into_iter().filter(|s| s.kind == Wild::Glider) {
+            let on_screen = spec.y * CAMERA_DISTANCE / (CAMERA_DISTANCE - spec.z);
+            assert!((6.8..=8.8).contains(&on_screen), "glider at y {} z {} shows at {on_screen}", spec.y, spec.z);
+        }
+    }
+
+    #[test]
+    fn blasts_are_projected_to_the_glider_depth() {
+        let far = project_to_depth(Vec2::new(0.0, 4.0), -CAMERA_DISTANCE);
+        assert!((far - Vec2::new(0.0, 8.0)).length() < 1e-4, "{far}");
+        assert_eq!(project_to_depth(Vec2::new(3.0, 1.0), 0.0), Vec2::new(3.0, 1.0));
+    }
+
+    #[test]
+    fn scattered_gliders_return_to_their_flock() {
+        let home = 15.0;
+        let mut y: f32 = home + 6.0;
+        for _ in 0..600 {
+            y = settle_toward(y, home, 1.0 / 60.0);
+        }
+        assert!((y - home).abs() < 0.3, "still at {y}");
+    }
+
+    #[test]
+    fn reed_bulbs_do_not_look_like_graze_pickups() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models/alien_reed.glb");
+        let bytes = std::fs::read(path).unwrap();
+        let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+        for material in json["materials"].as_array().unwrap() {
+            let Some(e) = material["emissiveFactor"].as_array() else {
+                continue;
+            };
+            let (r, b) = (e[0].as_f64().unwrap(), e[2].as_f64().unwrap());
+            if r + b > 0.0 {
+                assert!(r > b, "{} glows cyan like a Graze pickup: {e:?}", material["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn reeds_sway_more_in_the_wind() {
+        let peak = |wind: f32| (0..400).map(|i| reed_bend(i as f32 * 0.03, 0.7, wind).abs()).fold(0.0, f32::max);
+        assert!(peak(1.0) > 2.0 * peak(0.0), "calm {} windy {}", peak(0.0), peak(1.0));
+        assert!(peak(1.0) < 0.6, "even a storm keeps the bend modest");
+    }
+
+    #[test]
+    fn reeds_lean_away_from_a_close_ship() {
+        let ground = -6.0;
+        assert!(reed_push(0.0, ground, Vec2::new(-2.0, ground + 1.0)) > 0.0);
+        assert!(reed_push(0.0, ground, Vec2::new(2.0, ground + 1.0)) < 0.0);
+        assert_eq!(reed_push(0.0, ground, Vec2::new(-9.0, ground + 1.0)), 0.0);
+        assert_eq!(reed_push(0.0, ground, Vec2::new(-1.0, ground + 6.0)), 0.0);
+    }
+
+    #[test]
+    fn critters_flee_from_a_low_ship() {
+        let ground = -6.0;
+        assert_eq!(flee_direction(0.0, ground, Vec2::new(-2.0, ground + 1.5)), Some(1.0));
+        assert_eq!(flee_direction(0.0, ground, Vec2::new(3.0, ground + 1.5)), Some(-1.0));
+        assert_eq!(flee_direction(0.0, ground, Vec2::new(-12.0, ground + 1.5)), None);
+        assert_eq!(flee_direction(0.0, ground, Vec2::new(-1.0, ground + 6.0)), None);
+    }
+
+    #[test]
+    fn gliders_scatter_away_from_blasts() {
+        let v = scatter_velocity(Vec2::new(0.0, 10.0), Vec2::new(-3.0, 8.0));
+        assert!(v.x > 0.0 && v.y > 0.0, "{v}");
+        assert_eq!(scatter_velocity(Vec2::new(0.0, 10.0), Vec2::new(-40.0, 8.0)), Vec2::ZERO);
+    }
+    fn glb_node_names(name: &str) -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/models")
+            .join(format!("{name}.glb"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+        json["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| node["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn alien_models_have_named_parts() {
+        let expected: [(&str, &[&str]); 5] = [
+            ("alien_reed", &["Body", "Stem_0", "Stem_1", "Stem_2", "Stem_3", "Bulb_Glow"]),
+            ("alien_glider", &["Body", "Wing_L", "Wing_R"]),
+            (
+                "alien_skitterer",
+                &["Body", "Leg_L0", "Leg_L1", "Leg_L2", "Leg_R0", "Leg_R1", "Leg_R2"],
+            ),
+            (
+                "spore_pod",
+                &["Body", "Core_Glow", "Petal_0", "Petal_1", "Petal_2", "Petal_3", "Petal_4"],
+            ),
+            ("stinger_glider", &["Body", "Wing_L", "Wing_R", "Tail"]),
+        ];
+        for (model, parts) in expected {
+            let names = glb_node_names(model);
+            for part in parts {
+                assert!(names.iter().any(|n| n == part), "{model} lacks {part}: {names:?}");
+            }
+        }
+    }
+}
