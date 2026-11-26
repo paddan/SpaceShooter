@@ -45,6 +45,42 @@ struct CaptureState {
     handed_off: bool,
     /// The next level's clock has started.
     in_next: bool,
+    /// Section of the next level to jump to, from
+    /// `SPACESHOOTER_CAPTURE_SECTION`.
+    section: Option<usize>,
+    jumped: bool,
+    /// Boss health fraction to set once the boss appears, from
+    /// `SPACESHOOTER_CAPTURE_BOSS_HP`, to capture its later phases.
+    boss_hp: Option<f32>,
+    boss_set: bool,
+}
+
+/// Jumps the next level to the configured section once it has started.
+fn capture_jump(world: &mut World) {
+    let Some(state) = world.get_resource::<CaptureState>() else {
+        return;
+    };
+    let (Some(section), true, false) = (state.section, state.in_next, state.jumped) else {
+        return;
+    };
+    info!("capture: jumping to section {section}");
+    world.resource_mut::<CaptureState>().jumped = true;
+    crate::level::timeline::restart_from_section(world, section);
+}
+
+/// Wounds the boss to the configured fraction as soon as it appears.
+fn capture_boss_hp(
+    mut state: ResMut<CaptureState>,
+    mut bosses: Query<&mut crate::combat::Health, With<crate::boss::Boss>>,
+) {
+    let (Some(frac), false) = (state.boss_hp, state.boss_set) else {
+        return;
+    };
+    if let Some(mut health) = bosses.iter_mut().next() {
+        health.hp = (health.max as f32 * frac).round() as i32;
+        state.boss_set = true;
+        info!("capture: boss health set to {frac}");
+    }
 }
 
 /// Ends the first level at the configured time so the captures show the next.
@@ -229,6 +265,8 @@ impl Plugin for CapturePlugin {
         app.insert_resource(CaptureState {
             times: capture_times(),
             handoff: std::env::var("SPACESHOOTER_CAPTURE_HANDOFF").ok().and_then(|t| t.parse().ok()),
+            section: std::env::var("SPACESHOOTER_CAPTURE_SECTION").ok().and_then(|t| t.parse().ok()),
+            boss_hp: std::env::var("SPACESHOOTER_CAPTURE_BOSS_HP").ok().and_then(|t| t.parse().ok()),
             ..default()
         })
             .add_systems(
@@ -237,7 +275,7 @@ impl Plugin for CapturePlugin {
             )
             .add_systems(
                 Update,
-                (prepare_player, test_explosions, test_shots, capture_handoff, take_screenshots)
+                (prepare_player, test_explosions, test_shots, capture_handoff, capture_jump, capture_boss_hp, take_screenshots)
                     .chain()
                     .run_if(in_state(AppState::Playing)),
             );

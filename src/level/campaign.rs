@@ -277,27 +277,120 @@ mod tests {
     }
 
     #[test]
-    fn savanna_file_is_linked_and_ends() {
+    fn savanna_file_is_linked_and_ends_with_its_boss() {
         let desert = parse_level(DESERT).unwrap();
         assert_eq!(desert.next.as_deref(), Some("savanna"));
         let savanna = load_level(level_file_for("savanna")).expect("savanna.ron loads");
-        assert!(matches!(savanna.events.last().map(|e| &e.kind), Some(EventKind::End)));
+        assert!(matches!(savanna.events.last().map(|e| &e.kind), Some(EventKind::Boss)));
     }
 
     const SAVANNA: &str = include_str!("../../assets/levels/savanna.ron");
 
+    /// Every enemy a wave of `event` puts on screen, with where it enters.
+    fn wave_spawns(level: &LevelData, event: &crate::level::data::LevelEvent) -> Vec<(String, Vec2)> {
+        match &event.kind {
+            EventKind::Spawn { enemy, at, count, spacing, .. } => {
+                (0..*count).map(|i| (enemy.clone(), *at + *spacing * i as f32)).collect()
+            }
+            EventKind::Flock { leader, member, at, count, formation, spacing, .. } => {
+                let led = u32::from(leader.is_some());
+                leader
+                    .iter()
+                    .map(|id| (id.clone(), *at))
+                    .chain((0..*count).map(|i| {
+                        (member.clone(), *at + crate::flock::formation_offset(*formation, i + led, *spacing))
+                    }))
+                    .collect()
+            }
+            _ => {
+                let _ = level;
+                Vec::new()
+            }
+        }
+    }
+
+    fn boss_t(level: &LevelData) -> f32 {
+        level
+            .events
+            .iter()
+            .find(|e| matches!(e.kind, EventKind::Boss))
+            .expect("the savanna has a boss")
+            .t
+    }
+
     #[test]
-    fn savanna_parses_and_ends() {
+    fn savanna_parses_and_ends_with_the_herd_leader() {
         let level = parse_level(SAVANNA).expect("savanna.ron parses");
         assert_eq!(level.biome, crate::level::biome::Biome::Savanna);
         assert!(level.next.is_none());
         assert!(level.scroll_speed > 4.0 * 1.3 && level.scroll_speed < 4.0 * 1.4 + 1e-4);
-        assert!(matches!(level.events.last().map(|e| &e.kind), Some(EventKind::End)));
-        assert!(!level.events.iter().any(|e| matches!(e.kind, EventKind::Boss)));
-        assert!(level.sections.len() >= 3);
+        assert!(matches!(level.events.last().map(|e| &e.kind), Some(EventKind::Boss)));
+        assert!(!level.events.iter().any(|e| matches!(e.kind, EventKind::End)));
+        assert!(level.herd_leader.is_some() && level.boss.is_none());
+        let t = boss_t(&level);
+        assert!((220.0..=260.0).contains(&t), "boss at {t}");
+        assert_eq!(level.sections.len(), 5);
+        assert_eq!(level.sections[4].start, t, "the boss is its own checkpoint");
         assert!(level.sections.iter().all(|s| !s.sandstorm));
-        let waves = level.events.iter().filter(|e| matches!(e.kind, EventKind::Spawn { .. })).count();
-        assert!(waves >= 8, "{waves} waves");
+    }
+
+    #[test]
+    fn savanna_waves_reference_known_enemies_and_reward() {
+        let level = parse_level(SAVANNA).unwrap();
+        let known = |id: &str| assert!(level.enemies.contains_key(id), "unknown enemy {id}");
+        for event in &level.events {
+            for (id, _) in wave_spawns(&level, event) {
+                known(&id);
+            }
+            let reward = match &event.kind {
+                EventKind::Spawn { enemy, .. } => level.enemies[enemy].drop,
+                EventKind::Flock { leader: Some(id), .. } => level.enemies[id].drop,
+                EventKind::Flock { member, .. } => level.enemies[member].drop,
+                _ => continue,
+            };
+            assert!(reward.is_some(), "the wave at t={} gives no reward", event.t);
+        }
+        let leader = level.herd_leader.as_ref().unwrap();
+        for phase in &leader.phases {
+            if let Some(herd) = &phase.herd {
+                known(&herd.enemy);
+            }
+            if let Some(flock) = &phase.flock {
+                known(&flock.member);
+                if let Some(id) = &flock.leader {
+                    known(id);
+                }
+            }
+        }
+        assert!(leader.phases.last().unwrap().charge, "phase 3 charges");
+    }
+
+    #[test]
+    fn savanna_spawns_enough_and_builds_up() {
+        use crate::level::timeline::section_at;
+        let level = parse_level(SAVANNA).unwrap();
+        let waves: Vec<_> = level
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Spawn { .. } | EventKind::Flock { .. }))
+            .collect();
+        assert!(waves.len() >= 45, "{} waves", waves.len());
+        let mut totals = vec![0usize; level.sections.len()];
+        for event in &waves {
+            totals[section_at(&level.sections, event.t)] += wave_spawns(&level, event).len();
+        }
+        let total: usize = totals.iter().sum();
+        assert!(total >= 320, "{total} enemies");
+        for pair in totals[..4].windows(2) {
+            assert!(pair[0] < pair[1], "each section must be busier than the last: {totals:?}");
+        }
+        let flocks: Vec<_> = waves.iter().filter(|e| matches!(e.kind, EventKind::Flock { .. })).collect();
+        assert!(flocks.len() >= 12, "{} flocks", flocks.len());
+        let led = flocks
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Flock { leader: Some(_), .. }))
+            .count();
+        assert!(led >= 4, "{led} flocks have a leader");
     }
 
     #[test]
@@ -324,19 +417,77 @@ mod tests {
     #[test]
     fn savanna_spawns_off_screen_and_in_bounds() {
         use crate::core::{PLAY_HALF_H, PLAY_HALF_W};
+        use crate::enemies::PathDef;
         let level = parse_level(SAVANNA).unwrap();
         let profile = TerrainProfile::from_def(&level.terrain);
+        let mut starts: Vec<(f32, Vec2)> = Vec::new();
         for event in &level.events {
-            let EventKind::Spawn { enemy, at, count, spacing, .. } = &event.kind else {
-                continue;
-            };
-            let def = level.enemies.get(enemy).unwrap_or_else(|| panic!("unknown enemy {enemy}"));
-            for i in 0..*count {
-                let p = *at + *spacing * i as f32;
+            let spawns = wave_spawns(&level, event);
+            for (enemy, p) in &spawns {
+                let def = &level.enemies[enemy];
                 assert!(p.x >= PLAY_HALF_W + 0.5, "{enemy} at t={} pops in at x {}", event.t, p.x);
+                if matches!(def.path, PathDef::Ground { .. }) {
+                    continue;
+                }
                 assert!(p.y.abs() <= PLAY_HALF_H - def.radius, "{enemy} at t={} leaves the field", event.t);
                 assert!(p.y - def.radius > profile.ground_y(0.0) + 1.0, "{enemy} at t={} spawns in the ground", event.t);
             }
+            if let Some((_, first)) = spawns.first() {
+                for (t, other) in &starts {
+                    assert!(
+                        (event.t - t).abs() >= 0.6 || first.distance(*other) >= 1.0,
+                        "waves at t={t} and t={} start on top of each other",
+                        event.t
+                    );
+                }
+                starts.push((event.t, *first));
+            }
         }
     }
+
+    #[test]
+    fn savanna_boss_death_saves_the_high_score_and_shows_victory() {
+        use crate::boss::herd_leader::HerdLeader;
+        use crate::combat::{Bullet, Faction, Health};
+        use crate::core::{Collider, PlanePos};
+        use crate::mechanics::score::HighScore;
+        use bevy::state::app::StatesPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin, crate::level::LevelPlugin));
+        app.update();
+        app.update();
+        let savanna = load_level(level_file_for("savanna")).unwrap();
+        let boss_section = savanna.sections.len() - 1;
+        hand_over(app.world_mut(), "savanna".into(), savanna);
+        crate::level::timeline::restart_from_section(app.world_mut(), boss_section);
+        app.world_mut().resource_mut::<NextState<AppState>>().set(AppState::Playing);
+        app.update();
+        let tick = |app: &mut App, n: usize| {
+            for _ in 0..n {
+                let world = app.world_mut();
+                world
+                    .resource_mut::<Time<bevy::time::Fixed>>()
+                    .advance_by(std::time::Duration::from_secs_f32(1.0 / 120.0));
+                world.run_schedule(FixedUpdate);
+            }
+        };
+        tick(&mut app, 240);
+        let world = app.world_mut();
+        let leader = world.query_filtered::<Entity, With<HerdLeader>>().single(world).expect("the herd leader");
+        world.resource_mut::<Score>().points = 50_000;
+        world.get_mut::<Health>(leader).unwrap().hp = 1;
+        let pos = world.get::<PlanePos>(leader).unwrap().curr;
+        world.spawn((
+            Bullet { faction: Faction::Player, vel: Vec2::ZERO, damage: 1 },
+            PlanePos::new(pos),
+            Collider { radius: 0.12 },
+        ));
+        tick(&mut app, 1 + 360);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Victory);
+        assert!(app.world().resource::<HighScore>().0 >= 50_000);
+    }
+
 }

@@ -296,7 +296,7 @@ pub(crate) fn spawn_herd_leader(
             .entity(model)
             .insert((Transform::default(), EnemyModel, ChildOf(root)));
     }
-    commands.insert_resource(BossHealth { frac: 1.0 });
+    commands.insert_resource(BossHealth { frac: 1.0, name: "HERD LEADER" });
 }
 
 fn move_leader(

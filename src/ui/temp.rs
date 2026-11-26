@@ -61,6 +61,9 @@ struct HudToast;
 struct HudBossMeter;
 #[derive(Component)]
 struct HudBossFill;
+/// The boss meter's name label.
+#[derive(Component)]
+struct HudBossName;
 /// Full-screen pause overlay root.
 #[derive(Component)]
 struct PauseOverlay;
@@ -165,7 +168,7 @@ fn spawn_hud(mut commands: Commands) {
                 },
             ))
             .with_children(|meter| {
-                meter.spawn((Text::new("SANDWORM"), text_font(16.0), TextColor(SAND)));
+                meter.spawn((Text::new(""), text_font(16.0), TextColor(SAND), HudBossName));
                 meter
                     .spawn((
                         Node {
@@ -200,7 +203,13 @@ fn update_boss_meter(
     health: Option<Res<BossHealth>>,
     mut meter: Query<&mut Node, With<HudBossMeter>>,
     mut fill: Query<&mut Node, (With<HudBossFill>, Without<HudBossMeter>)>,
+    mut label: Query<&mut Text, With<HudBossName>>,
 ) {
+    if let (Some(health), Ok(mut label)) = (&health, label.single_mut())
+        && label.0 != health.name
+    {
+        label.0 = health.name.to_string();
+    }
     let display = if health.is_some() {
         Display::Flex
     } else {
@@ -625,6 +634,21 @@ mod tests {
         app.update();
         app.update();
         (app, path)
+    }
+
+    #[test]
+    fn boss_meter_names_the_boss_in_play() {
+        let (mut app, _) = app_with_score_file("boss-name");
+        enter(&mut app, AppState::Playing);
+        app.insert_resource(BossHealth { frac: 0.5, name: "HERD LEADER" });
+        app.update();
+        let world = app.world_mut();
+        let labels: Vec<String> = world
+            .query_filtered::<&Text, With<HudBossName>>()
+            .iter(world)
+            .map(|text| text.0.clone())
+            .collect();
+        assert_eq!(labels, vec!["HERD LEADER".to_string()]);
     }
 
     fn enter(app: &mut App, state: AppState) {

@@ -49,9 +49,11 @@ pub struct PhaseDef {
     pub speed: f32,
 }
 
+/// The boss meter: health fraction and the name shown above it.
 #[derive(Resource, Debug)]
 pub struct BossHealth {
     pub frac: f32,
+    pub name: &'static str,
 }
 
 /// Roots removed when the level rewinds to a checkpoint.
@@ -215,7 +217,7 @@ pub(crate) fn spawn_sandworm(
         ));
     }
 
-    commands.insert_resource(BossHealth { frac: 1.0 });
+    commands.insert_resource(BossHealth { frac: 1.0, name: "SANDWORM" });
 }
 
 fn armor_mount() -> Transform {
