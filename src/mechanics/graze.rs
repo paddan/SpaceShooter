@@ -70,7 +70,9 @@ fn graze_system(
     mut combo: Local<ComboState>,
     players: Query<(&PlanePos, Option<&Invulnerable>), With<Player>>,
     bullets: Query<(Entity, &Bullet, &PlanePos, &Collider), Without<Grazed>>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
 ) {
+    let amp = perks.map_or(1.0, |perks| perks.graze_factor());
     combo.since_last += time.delta_secs();
     if combo.since_last > GRAZE_COMBO_WINDOW {
         combo.combo = 0;
@@ -92,8 +94,8 @@ fn graze_system(
         }
 
         commands.entity(entity).insert(Grazed);
-        meter.value = (meter.value + GRAZE_GAIN).min(GRAZE_METER_MAX);
-        score.multiplier = (score.multiplier + MULT_PER_GRAZE).min(MULT_MAX);
+        meter.value = (meter.value + GRAZE_GAIN * amp).min(GRAZE_METER_MAX);
+        score.multiplier = (score.multiplier + MULT_PER_GRAZE * amp).min(MULT_MAX);
 
         combo.combo += 1;
         combo.since_last = 0.0;

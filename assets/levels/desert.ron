@@ -22,6 +22,7 @@
             sun_color: (1.0, 0.70, 0.42),
             fog_density: 0.005,
             sandstorm: false,
+            camera: Some((pitch_deg: 4.0, yaw_deg: 6.0, zoom: 1.0)),
         ),
         (
             name: "Ravine",
@@ -30,6 +31,7 @@
             sun_color: (1.0, 0.78, 0.52),
             fog_density: 0.007,
             sandstorm: false,
+            camera: Some((pitch_deg: 1.0, yaw_deg: 3.0, zoom: 1.0)),
         ),
         (
             name: "Convoy",
@@ -38,6 +40,7 @@
             sun_color: (1.0, 0.84, 0.60),
             fog_density: 0.006,
             sandstorm: false,
+            camera: Some((pitch_deg: 9.0, yaw_deg: 2.0, zoom: 1.1)),
         ),
         (
             name: "Sandstorm",
@@ -46,6 +49,7 @@
             sun_color: (0.95, 0.60, 0.36),
             fog_density: 0.035,
             sandstorm: true,
+            camera: Some((pitch_deg: 3.0, yaw_deg: 8.0, zoom: 1.05)),
         ),
         (
             name: "Boss",
@@ -54,6 +58,7 @@
             sun_color: (1.0, 0.76, 0.50),
             fog_density: 0.010,
             sandstorm: false,
+            camera: Some((pitch_deg: 6.0, yaw_deg: -6.0, zoom: 1.15)),
         ),
     ],
     events: [
@@ -71,6 +76,8 @@
         (t: 41.0, kind: Spawn(enemy: "enemy_drone_easy", at: (17.0, -4.0), count: 6, spacing: (-1.0, 0.5), interval: 0.28)),
         (t: 48.0, kind: Spawn(enemy: "enemy_drone_easy", at: (17.0, 3.0), count: 7, spacing: (-1.0, -0.5), interval: 0.26)),
         (t: 52.0, kind: Spawn(enemy: "enemy_drone_easy", at: (17.0, -3.0), count: 7, spacing: (-1.0, 0.5), interval: 0.26)),
+        // First upgrade gate, just before the ravine closes in.
+        (t: 53.5, kind: PerkGate),
 
         // Ravine – more pressure: standard drones, ambushers and gunship
         // pairs, tightening the spacing as the section goes on.
@@ -79,6 +86,9 @@
         (t: 72.0, kind: Spawn(enemy: "stinger_glider", at: (18.5, 3.0), count: 2, spacing: (0.0, -3.0), interval: 1.2)),
         (t: 68.0, kind: Powerup(kind: Weapon, at: (8.0, -1.0))),
         (t: 71.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, -3.0), count: 8, spacing: (-1.0, 0.5), interval: 0.24)),
+        // Lancers park, shudder and then dash at the ship: dodge sideways.
+        (t: 82.0, kind: Spawn(enemy: "lancer", at: (18.5, 1.5), count: 2, spacing: (0.0, -2.5), interval: 0.8)),
+        (t: 103.0, kind: Spawn(enemy: "lancer", at: (18.5, 0.5), count: 2, spacing: (0.0, -2.5), interval: 0.6)),
         (t: 78.0, kind: Spawn(enemy: "enemy_ambusher", at: (14.0, 3.0), count: 2, spacing: (0.0, -2.0), interval: 0.7)),
         (t: 85.0, kind: Spawn(enemy: "enemy_drone", at: (17.0, 4.0), count: 8, spacing: (-1.0, -0.5), interval: 0.22)),
         (t: 92.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, -2.0), count: 2, spacing: (-2.0, 1.0), interval: 1.0)),
@@ -90,6 +100,7 @@
         // Convoy – carriers and tanks join the drone swarms. Both captive
         // carriers appear here.
         (t: 104.0, kind: Spawn(enemy: "spore_pod", at: (18.5, -4.0), count: 2, spacing: (0.0, 0.0), interval: 1.5)),
+        (t: 113.0, kind: PerkGate),
         (t: 116.0, kind: Spawn(enemy: "ground_tank", at: (18.0, -4.0), count: 2, spacing: (-3.0, 0.0), interval: 1.5)),
         (t: 124.0, kind: Spawn(enemy: "stinger_glider", at: (18.5, -1.0), count: 3, spacing: (0.0, 1.5), interval: 0.9)),
         (t: 119.0, kind: Powerup(kind: Weapon, at: (8.0, 2.0))),
@@ -103,6 +114,16 @@
         (t: 164.0, kind: Spawn(enemy: "enemy_ambusher", at: (14.0, 2.0), count: 3, spacing: (0.0, -2.0), interval: 0.6)),
         (t: 170.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, -2.0), count: 3, spacing: (-2.0, 1.0), interval: 0.8)),
         (t: 173.0, kind: Powerup(kind: Weapon, at: (8.0, 0.0))),
+        // New convoy threats: a brood pod that bursts into mites, lancers,
+        // a minelayer and the sentinel, a gun platform that parks and
+        // spins a spiral meant to be parried. The camera swings round to
+        // show it arrive.
+        (t: 131.0, kind: Spawn(enemy: "brood_pod", at: (18.5, -4.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 143.0, kind: Spawn(enemy: "lancer", at: (18.5, 3.0), count: 3, spacing: (0.0, -2.5), interval: 0.5)),
+        (t: 161.0, kind: Spawn(enemy: "minelayer", at: (18.5, 4.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 165.5, kind: Camera(pitch_deg: 4.0, yaw_deg: 9.0, zoom: 1.2, secs: 2.5)),
+        (t: 166.0, kind: Spawn(enemy: "sentinel", at: (19.0, 1.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 171.5, kind: PerkGate),
 
         // Sandstorm – dense elite waves, with ambushers and gunships layered
         // in while the fog is thickest.
@@ -120,6 +141,10 @@
         (t: 211.0, kind: Spawn(enemy: "enemy_drone_elite", at: (17.0, 3.0), count: 14, spacing: (-1.0, -0.5), interval: 0.16)),
         (t: 213.0, kind: Spawn(enemy: "enemy_gunship", at: (18.0, 2.0), count: 3, spacing: (-2.0, -1.0), interval: 0.8)),
         (t: 217.0, kind: Spawn(enemy: "enemy_ambusher", at: (14.0, 3.0), count: 4, spacing: (0.0, -2.0), interval: 0.5)),
+        (t: 184.0, kind: Spawn(enemy: "lancer", at: (18.5, 3.5), count: 3, spacing: (0.0, -2.5), interval: 0.5)),
+        (t: 199.0, kind: Spawn(enemy: "minelayer", at: (18.5, -1.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 204.0, kind: Spawn(enemy: "brood_pod", at: (18.5, -4.0), count: 2, spacing: (-4.0, 0.0), interval: 1.4)),
+        (t: 219.0, kind: Spawn(enemy: "lancer", at: (18.5, 4.0), count: 4, spacing: (0.0, -2.2), interval: 0.4)),
         (t: 222.0, kind: Spawn(enemy: "enemy_drone_elite", at: (17.0, -3.0), count: 15, spacing: (-1.0, 0.5), interval: 0.16)),
 
         (t: 225.0, kind: Boss),
@@ -183,6 +208,70 @@
         ],
     ),
     enemies: {
+        // Parks at the right, shudders and dashes straight at the ship.
+        "lancer": (
+            hp: 4,
+            radius: 0.7,
+            score: 220,
+            path: Hold(vel: (-7.0, 0.0), stop_x: 11.0, hold: 1.6, leave: (-6.0, 0.0)),
+            fire: None,
+            drop: Some(Graze),
+            model: "stinger_glider",
+            captive: None,
+            dash: Some((after: 1.3, windup: 0.55, speed: 17.0)),
+            scale: 0.85,
+        ),
+        // Hovers and lobs mines that stop and burst into rings. Shoot
+        // the mines before they burst.
+        "minelayer": (
+            hp: 16,
+            radius: 1.0,
+            score: 450,
+            path: Hold(vel: (-4.0, 0.0), stop_x: 9.0, hold: 6.0, leave: (-1.0, 2.5)),
+            fire: Some((pattern: Aimed(count: 2, spread_deg: 40.0, speed: 4.0), interval: 1.6, start_delay: 1.8, bullet: Shell,
+                fuse: Some((secs: 1.6, burst: Ring(count: 8, speed: 4.5, rotation_deg: 22.5))))),
+            drop: Some(Weapon),
+            model: "enemy_gunship",
+            captive: None,
+            scale: 1.15,
+        ),
+        // A rooted pod that bursts into a swarm of mites when killed.
+        "brood_pod": (
+            hp: 14,
+            radius: 1.1,
+            score: 400,
+            path: Ground(speed: 4.0),
+            fire: Some((pattern: Aimed(count: 3, spread_deg: 30.0, speed: 4.0), interval: 2.6, start_delay: 1.4, bullet: Orb)),
+            drop: Some(Graze),
+            model: "spore_pod",
+            captive: None,
+            split: Some((enemy: "spore_mite", count: 4, spread: 0.7)),
+            scale: 1.3,
+        ),
+        "spore_mite": (
+            hp: 1,
+            radius: 0.4,
+            score: 30,
+            path: Weave(vel: (-5.5, 1.6), amplitude: (0.3, 0.6), frequency: 1.1),
+            fire: None,
+            drop: None,
+            model: "enemy_drone",
+            captive: None,
+            scale: 0.6,
+        ),
+        // A mid-level gun platform: parks for eight seconds and spins a
+        // dense, slow spiral that is made to be parried.
+        "sentinel": (
+            hp: 40,
+            radius: 1.3,
+            score: 1200,
+            path: Hold(vel: (-3.0, 0.0), stop_x: 7.0, hold: 8.0, leave: (-1.5, 3.0)),
+            fire: Some((pattern: Spiral(arms: 4, step_deg: 13.0, speed: 4.5), interval: 0.22, start_delay: 3.0, bullet: Orb)),
+            drop: Some(Weapon),
+            model: "enemy_gunship",
+            captive: None,
+            scale: 1.5,
+        ),
         "enemy_drone": (
             hp: 3,
             radius: 0.55,

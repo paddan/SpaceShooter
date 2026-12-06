@@ -89,7 +89,12 @@ impl WeaponHeat {
 
     /// Adds one volley's heat and locks the guns at the top.
     pub fn add_volley(&mut self) {
-        self.value = (self.value + HEAT_PER_VOLLEY).min(1.0);
+        self.add_scaled_volley(1.0);
+    }
+
+    /// Adds `factor` times one volley's heat, e.g. with cooler guns.
+    pub fn add_scaled_volley(&mut self, factor: f32) {
+        self.value = (self.value + HEAT_PER_VOLLEY * factor).min(1.0);
         if self.value >= 1.0 {
             self.overheated = true;
         }
@@ -102,6 +107,23 @@ impl WeaponHeat {
             self.overheated = false;
         }
     }
+}
+
+/// How fast a seeker turns towards its target, in radians per second.
+pub const SEEKER_TURN_RATE: f32 = 6.0;
+/// Speed of a seeker.
+pub const SEEKER_SPEED: f32 = 22.0;
+
+/// Two homing seekers launched up and down from the ship.
+pub fn seeker_salvo(origin: Vec2, damage: i32) -> [BulletSpawn; 2] {
+    [55.0_f32, -55.0].map(|angle: f32| BulletSpawn {
+        pos: origin + Vec2::new(0.2, angle.signum() * 0.35),
+        vel: Vec2::from_angle(angle.to_radians()) * SEEKER_SPEED,
+        radius: BULLET_RADIUS * 1.4,
+        damage,
+        faction: Faction::Player,
+        kind: BulletKind::Player,
+    })
 }
 
 /// Builds one volley for the given weapon level.

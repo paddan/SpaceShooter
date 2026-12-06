@@ -67,11 +67,16 @@ pub fn tick_parry(st: &mut ParryState, dt: f32) {
 /// is charged, the active window opens and the cooldown is set to the active
 /// window plus [`PARRY_COOLDOWN_SECS`].
 pub fn try_parry(meter: &mut GrazeMeter, st: &mut ParryState) -> bool {
-    if meter.value < PARRY_COST || st.cooldown > 0.0 {
+    try_parry_costing(meter, st, PARRY_COST)
+}
+
+/// [`try_parry`] with a different meter cost.
+pub fn try_parry_costing(meter: &mut GrazeMeter, st: &mut ParryState, cost: f32) -> bool {
+    if meter.value < cost || st.cooldown > 0.0 {
         return false;
     }
 
-    meter.value -= PARRY_COST;
+    meter.value -= cost;
     st.active = PARRY_ACTIVE_SECS;
     st.cooldown = PARRY_ACTIVE_SECS + PARRY_COOLDOWN_SECS;
     true
@@ -162,14 +167,16 @@ fn player_parry(
         With<Player>,
     >,
     hostiles: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
 ) {
     tick_parry(&mut state, time.delta_secs());
+    let cost = perks.map_or(PARRY_COST, |perks| perks.parry_cost());
 
     let Some((entity, actions, pos, invulnerable)) = players.iter().next() else {
         return;
     };
     let pressed = actions.just_pressed(&Action::Parry) || std::mem::take(&mut triggers.parry_tapped);
-    if pressed && try_parry(&mut meter, &mut state) {
+    if pressed && try_parry_costing(&mut meter, &mut state, cost) {
         fired.write(ParryFired { pos: pos.curr });
 
         // Keep a longer existing invulnerability window; never shorten it.

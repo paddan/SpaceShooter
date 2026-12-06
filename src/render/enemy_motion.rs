@@ -968,6 +968,7 @@ mod tests {
                     path: PathDef::Ground { speed: 0.0 },
                     fire: None,
                     model: "enemy_drone".into(),
+                    scale: 1.0,
                 },
                 Health { hp, max: hp },
                 Hostile,

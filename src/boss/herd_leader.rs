@@ -355,6 +355,7 @@ fn move_leader(
                 interval: 0.0,
                 start_delay: 0.0,
                 bullet: BulletKind::Orb,
+                fuse: None,
             };
             fire_pattern(&mut commands, &assets, &ring, landing, landing - Vec2::X, 0);
             vfx::spawn_sand_splash(&mut commands, &vfx, Vec2::new(landing.x, landing.y - radius));

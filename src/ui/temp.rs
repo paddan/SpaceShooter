@@ -15,7 +15,9 @@ use crate::combat::PlayerHit;
 use crate::combat::weapons::{WeaponHeat, WeaponLevel};
 use crate::mechanics::graze::{GRAZE_GAIN, GRAZE_METER_MAX, GrazeEvent, GrazeMeter};
 use crate::mechanics::lives::{Lives, continue_game};
+use crate::core::PlanePos;
 use crate::mechanics::parry::{PARRY_COST, ParryFired, ParryState};
+use crate::mechanics::perks::{Perk, PerkChosen, PerkPickup, Perks, ShieldBroken};
 use crate::mechanics::powerups::{GRAZE_POWERUP_GAIN, PowerupCollected, PowerupKind};
 use crate::mechanics::score::{NewHighScore, Score, record_high_score};
 use crate::mechanics::wingmen::{WingmanLost, WingmanRescued};
@@ -29,6 +31,8 @@ const GRAZE_CYAN: Color = Color::srgb_u8(0x7E, 0xDF, 0xF2);
 /// Warm and overheated colours of the gun heat bar.
 const HEAT_WARM: Color = Color::srgb_u8(0xF2, 0xA1, 0x4B);
 const HEAT_HOT: Color = Color::srgb_u8(0xF2, 0x4B, 0x3A);
+/// Perk lines in the HUD.
+const PERK_GOLD: Color = Color::srgb_u8(0xF5, 0xD7, 0x7A);
 
 /// How long an event toast stays on screen.
 const TOAST_SECS: f32 = 1.5;
@@ -40,6 +44,14 @@ const END_SCREEN_INPUT_DELAY: f32 = 1.0;
 /// The HUD root, despawned when gameplay is left.
 #[derive(Component)]
 struct HudRoot;
+
+/// The owned perks and shield line.
+#[derive(Component)]
+struct HudPerks;
+
+/// The upgrade gate legend.
+#[derive(Component)]
+struct HudGate;
 /// Lives/score/weapon/graze/multiplier line.
 #[derive(Component)]
 struct HudStatus;
@@ -190,6 +202,7 @@ fn spawn_hud(mut commands: Commands) {
                         ));
                     });
             });
+            root.spawn((HudPerks, Text::new(""), text_font(14.0), TextColor(PERK_GOLD)));
             root.spawn((
                 HudToast,
                 Text::new(""),
@@ -197,6 +210,70 @@ fn spawn_hud(mut commands: Commands) {
                 TextColor(Color::WHITE),
             ));
         });
+
+    // The upgrade gate legend, centred at the top while a gate is on screen.
+    commands.spawn((
+        HudRoot,
+        HudGate,
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(14.0),
+            right: Val::Px(18.0),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+            display: Display::None,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.024, 0.035, 0.055, 0.82)),
+        Text::new(""),
+        text_font(17.0),
+        TextColor(PERK_GOLD),
+    ));
+}
+
+/// Lists the perks owned and the gate on screen.
+fn update_perk_hud(
+    perks: Res<Perks>,
+    badges: Query<(&PerkPickup, &PlanePos)>,
+    mut owned: Query<&mut Text, (With<HudPerks>, Without<HudGate>)>,
+    mut gate: Query<(&mut Text, &mut Node), With<HudGate>>,
+) {
+    if let Ok(mut text) = owned.single_mut() {
+        let mut line = String::new();
+        if !perks.owned.is_empty() {
+            line.push_str("PERKS ");
+            line.push_str(&perks.owned.iter().map(|perk| perk.name()).collect::<Vec<_>>().join(" · "));
+        }
+        if perks.has(Perk::Plating) {
+            let shield = if perks.shield_up {
+                "   SHIELD UP".to_string()
+            } else {
+                format!("   SHIELD {:.0}s", perks.shield_recharge.ceil())
+            };
+            line.push_str(&shield);
+        }
+        if text.0 != line {
+            text.0 = line;
+        }
+    }
+    if let Ok((mut text, mut node)) = gate.single_mut() {
+        let mut offered: Vec<_> = badges.iter().collect();
+        offered.sort_by(|a, b| b.1.curr.y.total_cmp(&a.1.curr.y));
+        let display = if offered.is_empty() { Display::None } else { Display::Flex };
+        if node.display != display {
+            node.display = display;
+        }
+        let rows = ["TOP", "MID", "LOW"];
+        let line = std::iter::once("UPGRADE - fly into one".to_string())
+            .chain(offered.iter().enumerate().map(|(i, (badge, _))| {
+                format!("{:<4}{}  - {}", rows.get(i).unwrap_or(&""), badge.perk.name(), badge.perk.blurb())
+            }))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.0 != line {
+            text.0 = line;
+        }
+    }
 }
 
 fn update_boss_meter(
@@ -243,6 +320,7 @@ fn update_hud(
     weapon: Res<WeaponLevel>,
     graze: Res<GrazeMeter>,
     parry_state: Res<ParryState>,
+    perks: Option<Res<Perks>>,
     mut status: Query<&mut Text, With<HudStatus>>,
     mut parry: Query<(&mut Text, &mut TextColor), (With<HudParry>, Without<HudStatus>)>,
     mut fill: Query<&mut Node, With<HudGrazeFill>>,
@@ -280,7 +358,8 @@ fn update_hud(
         }
     }
 
-    let ready = graze.value >= PARRY_COST && parry_state.cooldown <= 0.0;
+    let cost = perks.map_or(PARRY_COST, |perks| perks.parry_cost());
+    let ready = graze.value >= cost && parry_state.cooldown <= 0.0;
 
     if let Ok(mut text) = status.single_mut() {
         let line = format!(
@@ -312,7 +391,7 @@ fn update_hud(
         } else {
             hints.charge = (hints.charge - dt).max(0.0);
             if hints.charge > 0.0 {
-                "Fly close to bullets to charge. Parry costs 50%.\nHold Left Shift or LB to see the graze ring."
+                "Fly close to bullets to charge. A parry costs part of the meter.\nHold Left Shift or LB to see the graze ring."
             } else {
                 ""
             }
@@ -341,11 +420,15 @@ fn toast_events(
     mut pickups: MessageReader<PowerupCollected>,
     mut rescued: MessageReader<WingmanRescued>,
     mut lost: MessageReader<WingmanLost>,
+    mut perks_taken: MessageReader<PerkChosen>,
+    mut shields: MessageReader<ShieldBroken>,
+    perks: Option<Res<Perks>>,
 ) {
     let count = grazes.read().count();
     let mut next = (count > 0).then(|| format!("GRAZE +{:.0}", count as f32 * GRAZE_GAIN));
     if parries.read().count() > 0 {
-        next = Some(format!("PARRY -{PARRY_COST:.0}%"));
+        let cost = perks.as_ref().map_or(PARRY_COST, |perks| perks.parry_cost());
+        next = Some(format!("PARRY -{cost:.0}%"));
     }
 
     for _ in hits.read() {
@@ -363,6 +446,12 @@ fn toast_events(
     }
     for _ in lost.read() {
         next = Some("WINGMAN LOST".to_string());
+    }
+    for PerkChosen(perk) in perks_taken.read() {
+        next = Some(format!("UPGRADE  {}  - {}", perk.name(), perk.blurb()));
+    }
+    for _ in shields.read() {
+        next = Some("SHIELD ABSORBED THE HIT".to_string());
     }
 
     if let Some(text) = next {
@@ -594,7 +683,7 @@ impl Plugin for TempUiPlugin {
             .add_systems(OnExit(AppState::Playing), despawn_hud)
             .add_systems(
                 Update,
-                (update_hud, update_boss_meter, (toast_events, tick_toast).chain())
+                (update_hud, update_perk_hud, update_boss_meter, (toast_events, tick_toast).chain())
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(OnEnter(AppState::Paused), spawn_pause_overlay)

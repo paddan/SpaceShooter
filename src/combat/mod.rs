@@ -455,6 +455,8 @@ fn player_fire(
     mut cooldown: Local<f32>,
     mut sound: MessageWriter<crate::audio::SoundCue>,
     players: Query<(&ActionState<Action>, &PlanePos), With<Player>>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
+    mut volleys: Local<u32>,
 ) {
     let dt = time.delta_secs();
     let player = players.iter().next();
@@ -476,14 +478,28 @@ fn player_fire(
         return;
     }
     *cooldown = level.fire_interval() * heat.interval_multiplier();
-    heat.add_volley();
+    let perks = perks.as_deref();
+    heat.add_scaled_volley(perks.map_or(1.0, |perks| perks.heat_factor()));
     sound.write(crate::audio::SoundCue::Shot);
+    let bonus = perks.map_or(0, |perks| perks.bonus_damage());
+    *volleys = volleys.wrapping_add(1);
 
     // Just past the ship's nose, so the first shot is visible on the very
     // frame it is fired instead of being born inside the hull.
     let origin = pos.curr + Vec2::new(1.1, 0.0);
-    for shot in weapons::player_volley(level.clamped_level(), origin) {
+    for mut shot in weapons::player_volley(level.clamped_level(), origin) {
+        if bonus > 0 {
+            shot.damage += bonus;
+            shot.radius *= 1.2;
+        }
         spawn_bullet(&mut commands, &shot, &assets);
+    }
+    let seekers = perks.is_some_and(|perks| perks.has(crate::mechanics::perks::Perk::Seekers));
+    if seekers && volleys.is_multiple_of(crate::mechanics::perks::SEEKER_EVERY) {
+        for shot in weapons::seeker_salvo(pos.curr, 1 + bonus) {
+            let entity = spawn_bullet(&mut commands, &shot, &assets);
+            commands.entity(entity).insert(Homing { turn_rate: weapons::SEEKER_TURN_RATE });
+        }
     }
 }
 

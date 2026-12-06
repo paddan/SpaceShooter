@@ -16,6 +16,7 @@ pub mod mechanics;
 pub mod player;
 pub mod render;
 pub mod state;
+pub mod tactics;
 pub mod ui;
 
 use std::time::Duration;
@@ -57,6 +58,7 @@ impl Plugin for GamePlugin {
             combat::CombatPlugin,
             boss::BossPlugin,
             enemies::EnemyPlugin,
+            tactics::TacticsPlugin,
             flock::FlockPlugin,
             level::terrain::TerrainPlugin,
             mechanics::MechanicsPlugin,

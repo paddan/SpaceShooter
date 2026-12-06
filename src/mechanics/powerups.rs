@@ -133,7 +133,7 @@ pub fn apply_powerup(
 }
 
 /// Draws thick polyline strokes in the camera-facing XY plane.
-fn icon_mesh(strokes: &[&[[f32; 2]]]) -> Mesh {
+pub(crate) fn icon_mesh(strokes: &[&[[f32; 2]]]) -> Mesh {
     let mut vertices = Vec::new();
     for stroke in strokes {
         for edge in stroke.windows(2) {
@@ -194,8 +194,15 @@ fn setup_powerup_assets(
 fn drift_powerups(
     time: Res<Time<Fixed>>,
     clock: Option<Res<LevelClock>>,
-    mut powerups: Query<&mut PlanePos, With<Powerup>>,
+    mut powerups: Query<&mut PlanePos, (With<Powerup>, Without<Player>)>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
+    players: Query<&PlanePos, With<Player>>,
 ) {
+    use crate::mechanics::perks::{MAGNET_PULL_RADIUS, MAGNET_PULL_SPEED, Perk};
+    let magnet = perks
+        .is_some_and(|perks| perks.has(Perk::Magnet))
+        .then(|| players.iter().next().map(|pos| pos.curr))
+        .flatten();
     let speed = clock
         .map(|clock| clock.speed)
         .filter(|speed| *speed > 0.0)
@@ -203,7 +210,13 @@ fn drift_powerups(
     let step = speed * time.delta_secs();
 
     for mut pos in &mut powerups {
-        let next = pos.curr - Vec2::X * step;
+        let mut next = pos.curr - Vec2::X * step;
+        if let Some(ship) = magnet
+            && next.distance(ship) < MAGNET_PULL_RADIUS
+        {
+            let pull = (ship - next).clamp_length_max(MAGNET_PULL_SPEED * time.delta_secs());
+            next += pull;
+        }
         pos.set(next);
     }
 }
@@ -284,13 +297,15 @@ fn collect_powerups(
     mut collected: MessageWriter<PowerupCollected>,
     players: Query<&PlanePos, With<Player>>,
     powerups: Query<(Entity, &Powerup, &PlanePos)>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
 ) {
     let Some(ship) = players.iter().next() else {
         return;
     };
+    let reach = perks.map_or(PICKUP_RADIUS, |perks| perks.pickup_radius());
 
     for (entity, powerup, pos) in &powerups {
-        if pos.curr.distance(ship.curr) > PICKUP_RADIUS {
+        if pos.curr.distance(ship.curr) > reach {
             continue;
         }
 
@@ -476,6 +491,9 @@ mod tests {
             model: "enemy_drone".to_string(),
             captive: None,
             leap: None,
+            dash: None,
+            split: None,
+            scale: 1.0,
         };
         let enemy = app
             .world_mut()

@@ -68,6 +68,9 @@ pub struct SectionDef {
     /// Fog colour (sRGB); the desert's warm haze when omitted.
     #[serde(default)]
     pub fog_color: Option<[f32; 3]>,
+    /// How the camera frames this section; side-on when omitted.
+    #[serde(default)]
+    pub camera: Option<crate::render::scene::Framing>,
 }
 
 /// One thing that happens at level time `t`.
@@ -94,6 +97,11 @@ pub enum EventKind {
     Powerup { kind: PowerupKind, at: Vec2 },
     /// The level is complete: the campaign moves on to `next` or to Victory.
     End,
+    /// An upgrade gate: three perk badges to choose from.
+    PerkGate,
+    /// Reframes the camera: pitch (look down), yaw (look along the flight)
+    /// and zoom (above 1 pulls back), eased over `secs`.
+    Camera { pitch_deg: f32, yaw_deg: f32, zoom: f32, secs: f32 },
     /// A flock: an optional `leader` at `at` and `count` members at
     /// [`formation_offset`](crate::flock::formation_offset) slots behind it,
     /// spawned `interval` seconds apart. The whole flock is one swarm wave.
@@ -217,6 +225,33 @@ mod tests {
             data.enemies.values().any(|enemy| enemy.captive.is_some()),
             "at least one enemy must carry a captive wingman"
         );
+    }
+
+    #[test]
+    fn both_levels_have_upgrade_gates_cameras_and_valid_broods() {
+        const SAVANNA: &str = include_str!("../../assets/levels/savanna.ron");
+        for text in [DESERT, SAVANNA] {
+            let data = parse_level(text).expect("level parses");
+            let gates = data.events.iter().filter(|e| matches!(e.kind, EventKind::PerkGate)).count();
+            assert!(gates >= 3, "{} has only {gates} upgrade gates", data.name);
+            assert!(
+                data.sections.iter().all(|section| section.camera.is_some()),
+                "every {} section frames the camera",
+                data.name
+            );
+            for (id, def) in &data.enemies {
+                if let Some(split) = &def.split {
+                    assert!(data.enemies.contains_key(&split.enemy), "{id} splits into unknown {}", split.enemy);
+                }
+            }
+            for event in &data.events {
+                if let EventKind::Spawn { enemy, .. } = &event.kind {
+                    assert!(data.enemies.contains_key(enemy), "{} t={} unknown {enemy}", data.name, event.t);
+                }
+            }
+            let tactics = data.enemies.values().filter(|def| def.dash.is_some() || def.split.is_some()).count();
+            assert!(tactics >= 2, "{} uses the new enemy tactics", data.name);
+        }
     }
 
     #[test]
