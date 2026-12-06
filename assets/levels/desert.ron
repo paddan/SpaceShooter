@@ -337,7 +337,7 @@
             radius: 1.1,
             score: 400,
             path: Ground(speed: 2.0),
-            fire: Some((pattern: Aimed(count: 5, spread_deg: 20.0, speed: 6.0), interval: 1.8, start_delay: 1.1, bullet: Shell)),
+            fire: Some((pattern: Aimed(count: 2, spread_deg: 6.0, speed: 9.5), interval: 1.3, start_delay: 1.1, bullet: Shell)),
             drop: Some(Graze),
             model: "ground_tank",
             captive: None,

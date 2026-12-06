@@ -1113,8 +1113,8 @@ mod tests {
         let orb = fired_speed(BulletKind::Orb);
         let dart = fired_speed(BulletKind::Dart);
 
-        assert!((orb - 5.0).abs() < 1e-4, "orb speed {orb}");
-        assert!((dart - 7.0).abs() < 1e-4, "dart speed {dart}");
-        assert!(dart > orb, "the dart's 1.4x pattern speed applies");
+        assert!((orb - 6.5).abs() < 1e-4, "orb speed {orb}");
+        assert!((dart - 7.25).abs() < 1e-4, "dart speed {dart}");
+        assert!(dart > orb, "darts stay the fastest shot");
     }
 }

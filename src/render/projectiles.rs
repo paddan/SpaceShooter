@@ -41,15 +41,22 @@ pub fn core_mesh(kind: BulletKind) -> Mesh {
         // A thin tracer streak. Kept slimmer and shorter than the enemy shots
         // so a full volley does not hide the bullets the player must dodge.
         BulletKind::Player => bolt(0.3, 7.0),
-        // A plasma bolt: bright head, tapering tail.
+        // A plasma shard: a sharp double-pointed spindle with a thin
+        // streak behind it, so it reads as small and fast.
         BulletKind::Orb => merged([
-            bolt(0.8, 2.4).translated_by(Vec3::X * 0.4),
             Mesh::from(Cone {
-                radius: 0.7,
-                height: 2.6,
+                radius: 0.75,
+                height: 1.3,
+            })
+            .rotated_by(along_x())
+            .translated_by(Vec3::X * 0.65),
+            Mesh::from(Cone {
+                radius: 0.75,
+                height: 3.0,
             })
             .rotated_by(Quat::from_rotation_z(FRAC_PI_2))
-            .translated_by(Vec3::X * -1.6),
+            .translated_by(Vec3::X * -1.5),
+            bolt(0.16, 5.0).translated_by(Vec3::X * -3.5),
         ]),
         // A thin, fast needle.
         BulletKind::Dart => bolt(0.3, 6.0),
@@ -59,7 +66,7 @@ pub fn core_mesh(kind: BulletKind) -> Mesh {
             let spec = rocket_spec(kind);
             // A short white-hot plume; the orange exhaust particles carry
             // the rest of the flame.
-            let flame_len = spec.radius * 2.6;
+            let flame_len = spec.radius * 3.2;
             let nozzle_end = spec.tail_x() - spec.nozzle_len;
             merged([
                 Mesh::from(Cone {
@@ -112,23 +119,25 @@ impl RocketSpec {
 /// A slim homing missile with canards, or a stubby, heavy tank rocket.
 pub fn rocket_spec(kind: BulletKind) -> RocketSpec {
     match kind {
+        // Small enough to read as a projectile, not a ship: about half a
+        // world unit long at the collider radius.
         BulletKind::Shell => RocketSpec {
-            radius: 0.55,
-            tube_len: 3.0,
-            nose_len: 1.15,
-            nozzle_len: 0.35,
-            nozzle_radius: 0.42,
-            fin: Vec2::new(1.0, 0.42),
+            radius: 0.42,
+            tube_len: 1.5,
+            nose_len: 0.6,
+            nozzle_len: 0.22,
+            nozzle_radius: 0.32,
+            fin: Vec2::new(0.55, 0.3),
             canard: None,
         },
         _ => RocketSpec {
-            radius: 0.36,
-            tube_len: 3.8,
-            nose_len: 1.25,
-            nozzle_len: 0.3,
-            nozzle_radius: 0.3,
-            fin: Vec2::new(0.95, 0.5),
-            canard: Some(Vec2::new(0.45, 0.28)),
+            radius: 0.3,
+            tube_len: 1.7,
+            nose_len: 0.6,
+            nozzle_len: 0.2,
+            nozzle_radius: 0.24,
+            fin: Vec2::new(0.5, 0.32),
+            canard: Some(Vec2::new(0.25, 0.18)),
         },
     }
 }
@@ -206,7 +215,7 @@ pub fn accent_mesh(kind: BulletKind) -> Option<Mesh> {
 pub fn glow_color(kind: BulletKind) -> LinearRgba {
     match kind {
         BulletKind::Player => LinearRgba::rgb(3.2, 1.4, 0.3),
-        BulletKind::Orb => LinearRgba::rgb(6.0, 0.4, 4.0),
+        BulletKind::Orb => LinearRgba::rgb(7.0, 0.35, 4.6),
         BulletKind::Dart => LinearRgba::rgb(0.4, 4.0, 6.5),
         BulletKind::Shell => LinearRgba::rgb(0.4, 4.0, 6.0),
         BulletKind::Missile => LinearRgba::rgb(6.0, 0.4, 3.6),
@@ -258,11 +267,151 @@ pub fn glow_mesh() -> Mesh {
 /// Places the glow quad around the core: centred on it, a little longer and
 /// much wider, so the sprite's soft falloff surrounds the hot core.
 pub fn glow_transform(kind: BulletKind) -> Transform {
-    let (lo, hi) = mesh_bounds(&core_mesh(kind));
+    // The shard gets a tight glow so it stays crisp, not a soft blob.
+    let width = if kind == BulletKind::Orb { 1.8 } else { 2.5 };
+    glow_around(&core_mesh(kind), width)
+}
+
+fn glow_around(core: &Mesh, width: f32) -> Transform {
+    let (lo, hi) = mesh_bounds(core);
     let center = (lo + hi) / 2.0;
     let half = (hi - lo) / 2.0;
     Transform::from_translation(Vec3::new(center.x, center.y, 0.0))
-        .with_scale(Vec3::new(half.x * 1.5 + 1.2, half.y.max(half.z) * 2.5 + 0.6, 1.0))
+        .with_scale(Vec3::new(half.x * 1.5 + 1.2, half.y.max(half.z) * width + 0.6, 1.0))
+}
+
+/// How the player's shots look. Every weapon level has its own colour and
+/// shape, and the heavy core shots of the upper levels differ from the light
+/// ones, so an upgrade is visible in the volley itself. The colours stay
+/// warm or green, away from the enemies' magenta and cyan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShotStyle {
+    /// Level 1: a thin amber tracer.
+    AmberTracer,
+    /// Level 2: lime plasma bolts with a streak.
+    LimeBolt,
+    /// Level 3: short golden arrowheads.
+    GoldPellet,
+    /// Level 4 heavy: a long ember-red lance.
+    EmberLance,
+    /// Level 5 light: slim mint needles.
+    MintNeedle,
+    /// Level 5 heavy: a long mint lance.
+    MintLance,
+    /// Level 6 heavy: a white-gold nova bolt.
+    NovaBolt,
+    /// Level 6 light: crimson needles.
+    CrimsonNeedle,
+    /// The Seekers perk's homing missiles.
+    Seeker,
+}
+
+impl ShotStyle {
+    pub const ALL: [ShotStyle; 9] = [
+        ShotStyle::AmberTracer,
+        ShotStyle::LimeBolt,
+        ShotStyle::GoldPellet,
+        ShotStyle::EmberLance,
+        ShotStyle::MintNeedle,
+        ShotStyle::MintLance,
+        ShotStyle::NovaBolt,
+        ShotStyle::CrimsonNeedle,
+        ShotStyle::Seeker,
+    ];
+
+    /// The style of a shot in a volley of weapon `level`.
+    pub fn for_volley(level: u8, heavy: bool) -> Self {
+        match (level, heavy) {
+            (0..=1, _) => ShotStyle::AmberTracer,
+            (2, _) => ShotStyle::LimeBolt,
+            (3, _) => ShotStyle::GoldPellet,
+            (4, true) => ShotStyle::EmberLance,
+            (4, false) => ShotStyle::AmberTracer,
+            (5, true) => ShotStyle::MintLance,
+            (5, false) => ShotStyle::MintNeedle,
+            (_, true) => ShotStyle::NovaBolt,
+            (_, false) => ShotStyle::CrimsonNeedle,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|style| *style == self).unwrap_or(0)
+    }
+
+    /// HDR glow colour of the style.
+    pub fn color(self) -> LinearRgba {
+        match self {
+            ShotStyle::AmberTracer => LinearRgba::rgb(3.2, 1.4, 0.3),
+            ShotStyle::LimeBolt => LinearRgba::rgb(1.6, 3.6, 0.3),
+            ShotStyle::GoldPellet => LinearRgba::rgb(3.6, 2.6, 0.25),
+            ShotStyle::EmberLance => LinearRgba::rgb(4.0, 0.9, 0.2),
+            ShotStyle::MintNeedle | ShotStyle::MintLance => LinearRgba::rgb(0.5, 3.6, 1.3),
+            ShotStyle::NovaBolt => LinearRgba::rgb(3.8, 3.2, 1.6),
+            ShotStyle::CrimsonNeedle => LinearRgba::rgb(4.0, 0.35, 0.3),
+            ShotStyle::Seeker => LinearRgba::rgb(4.0, 1.8, 0.2),
+        }
+    }
+
+    /// The glowing shape, along `+x` in collider-radius units.
+    pub fn mesh(self) -> Mesh {
+        let arrow = |radius: f32, height: f32| Mesh::from(Cone { radius, height }).rotated_by(along_x());
+        match self {
+            ShotStyle::AmberTracer => bolt(0.3, 7.0),
+            ShotStyle::LimeBolt => merged([
+                bolt(0.5, 3.0).translated_by(Vec3::X * 1.0),
+                bolt(0.18, 6.0).translated_by(Vec3::X * -2.5),
+            ]),
+            ShotStyle::GoldPellet => merged([
+                arrow(0.75, 1.6).translated_by(Vec3::X * 0.8),
+                bolt(0.25, 3.0).translated_by(Vec3::X * -1.4),
+            ]),
+            ShotStyle::EmberLance | ShotStyle::MintLance => merged([
+                bolt(0.45, 9.0),
+                arrow(0.45, 1.4).translated_by(Vec3::X * 5.2),
+            ]),
+            ShotStyle::MintNeedle | ShotStyle::CrimsonNeedle => bolt(0.2, 8.0),
+            ShotStyle::NovaBolt => merged([
+                bolt(0.75, 4.0).translated_by(Vec3::X * 0.8),
+                bolt(0.3, 8.0).translated_by(Vec3::X * -2.5),
+            ]),
+            ShotStyle::Seeker => merged([
+                arrow(0.55, 1.2).translated_by(Vec3::X * 1.6),
+                bolt(0.4, 2.6),
+                bolt(0.15, 5.0).translated_by(Vec3::X * -3.0),
+            ]),
+        }
+    }
+
+    /// Core material: warm white tinted with the style colour, dimmer than
+    /// any enemy core.
+    pub fn core_material(self) -> StandardMaterial {
+        let glow = self.color();
+        let hot = LinearRgba::rgb(1.5 + glow.red * 0.9, 1.5 + glow.green * 0.9, 1.5 + glow.blue * 0.9);
+        StandardMaterial {
+            base_color: Color::LinearRgba(hot),
+            emissive: hot,
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        }
+    }
+
+    pub fn glow_material(self, sprite: Handle<Image>) -> StandardMaterial {
+        StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba { alpha: 1.0, ..self.color() * 1.4 }),
+            base_color_texture: Some(sprite),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            double_sided: true,
+            cull_mode: None,
+            fog_enabled: false,
+            ..default()
+        }
+    }
+
+    pub fn glow_transform(self) -> Transform {
+        glow_around(&self.mesh(), 2.2)
+    }
 }
 
 /// Painted metal for rocket tubes: dark charcoal for the homing missile, olive
@@ -396,8 +545,55 @@ mod tests {
             let (tail, _) = mesh_bounds(&body_mesh(kind).unwrap());
             assert!(nose.x > -tail.x, "{kind:?} nose at +x");
         }
+        let spec = rocket_spec(BulletKind::Missile);
         let (lo, hi) = mesh_bounds(&core_mesh(BulletKind::Missile));
-        assert!(hi.x > 2.5 && lo.x < -2.5, "seeker tip and exhaust flame");
+        assert!(hi.x > spec.tube_len / 2.0 && lo.x < spec.nozzle_x(), "seeker tip and exhaust flame");
+    }
+
+    #[test]
+    fn rockets_are_projectiles_not_ships() {
+        // At their collider radius a rocket, flame included, is well under a
+        // world unit long; the player ship is about two.
+        for (kind, radius) in [
+            (BulletKind::Missile, crate::combat::MISSILE_RADIUS),
+            (BulletKind::Shell, crate::combat::SHELL_RADIUS),
+        ] {
+            let (lo, hi) = silhouette_bounds(kind);
+            assert!((hi.x - lo.x) * radius < 0.85, "{kind:?} is {} long", (hi.x - lo.x) * radius);
+        }
+    }
+
+    #[test]
+    fn every_weapon_level_looks_different() {
+        use std::collections::HashSet;
+        let light: HashSet<_> = (1..=6).map(|level| ShotStyle::for_volley(level, false)).collect();
+        let heavy: HashSet<_> = (4..=6).map(|level| ShotStyle::for_volley(level, true)).collect();
+        assert!(light.len() >= 5, "{light:?}");
+        assert_eq!(heavy.len(), 3);
+        let colours: HashSet<_> = ShotStyle::ALL.iter().map(|style| format!("{:?}", style.color())).collect();
+        assert!(colours.len() >= 7);
+    }
+
+    #[test]
+    fn player_styles_stay_out_of_the_threat_palette_and_dimmer_than_threats() {
+        let dimmest_enemy = [BulletKind::Orb, BulletKind::Dart, BulletKind::Missile, BulletKind::Shell]
+            .map(|kind| {
+                let c = core_material(kind).base_color.to_linear();
+                c.red + c.green + c.blue
+            })
+            .into_iter()
+            .fold(f32::MAX, f32::min);
+        for style in ShotStyle::ALL {
+            let c = style.color();
+            // Not magenta (red and blue over green) and not cyan (green and
+            // blue over red): blue never leads.
+            assert!(c.blue < c.red.max(c.green), "{style:?} {c:?}");
+            let core = style.core_material().base_color.to_linear();
+            assert!(core.red + core.green + core.blue < dimmest_enemy, "{style:?}");
+            let (lo, hi) = mesh_bounds(&style.mesh());
+            assert!((hi.y - lo.y) / 2.0 <= 1.0, "{style:?} honest to its hitbox");
+            assert!(hi.x - lo.x >= 2.0 * (hi.y - lo.y), "{style:?} elongated");
+        }
     }
 
     #[test]
