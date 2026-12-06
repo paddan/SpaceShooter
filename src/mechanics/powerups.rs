@@ -494,6 +494,7 @@ mod tests {
             dash: None,
             split: None,
             scale: 1.0,
+            tint: None,
         };
         let enemy = app
             .world_mut()

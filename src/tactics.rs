@@ -463,6 +463,7 @@ mod tests {
                 dash: Some(DashDef { after: 0.1, windup: 0.2, speed: 30.0 }),
                 split: None,
                 scale: 1.0,
+            tint: None,
             };
             app.world_mut()
                 .run_system_once(move |mut commands: Commands| {
@@ -483,5 +484,58 @@ mod tests {
         assert_eq!(mine_pulse(2.0, 2.0), 1.0);
         let late = (0..200).map(|i| mine_pulse(0.2 - i as f32 * 0.001, 2.0)).fold(0.0, f32::max);
         assert!(late > 1.1 && late <= 1.25);
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use crate::enemies::{PathDef, path_pos, triangle_wave};
+    use crate::render::models::ModelTint;
+    use bevy::prelude::*;
+
+    #[test]
+    fn loop_returns_to_its_course_after_a_full_turn() {
+        let path = PathDef::Loop { vel: Vec2::new(-4.0, 0.0), radius: 2.0, period: 2.0 };
+        let spawn = Vec2::new(10.0, 0.0);
+        assert!(path_pos(&path, spawn, 0.0).0.distance(spawn) < 1e-5);
+        // Half way round it is a full diameter above its course.
+        let top = path_pos(&path, spawn, 1.0).0;
+        assert!((top.y - 4.0).abs() < 1e-4);
+        assert!(path_pos(&path, spawn, 2.0).0.distance(Vec2::new(2.0, 0.0)) < 1e-4);
+    }
+
+    #[test]
+    fn zigzag_turns_sharply_between_its_extremes() {
+        assert!(triangle_wave(0.0).abs() < 1e-5);
+        assert!((triangle_wave(0.25) - 1.0).abs() < 1e-5);
+        assert!(triangle_wave(0.5).abs() < 1e-5);
+        assert!((triangle_wave(0.75) + 1.0).abs() < 1e-5);
+        let path = PathDef::Zigzag { vel: Vec2::new(-5.0, 0.0), amp: 2.0, period: 1.0 };
+        let up = path_pos(&path, Vec2::ZERO, 0.25).0;
+        assert!((up.y - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn arc_dives_and_climbs_back() {
+        let path = PathDef::Arc { vel: Vec2::new(-6.0, 0.0), drop: 5.0, secs: 2.0 };
+        let spawn = Vec2::new(12.0, 4.0);
+        assert!((path_pos(&path, spawn, 1.0).0.y - -1.0).abs() < 1e-4);
+        assert!((path_pos(&path, spawn, 2.0).0.y - 4.0).abs() < 1e-4);
+        assert!((path_pos(&path, spawn, 3.0).0.y - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tint_recolours_and_adds_glow() {
+        let tint = ModelTint { color: LinearRgba::rgb(1.0, 0.5, 0.0), glow: LinearRgba::rgb(0.0, 0.0, 2.0) };
+        let base = StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::rgb(0.8, 0.8, 0.8)),
+            emissive: LinearRgba::rgb(0.1, 0.1, 0.1),
+            ..default()
+        };
+        let tinted = tint.apply(&base);
+        let c = tinted.base_color.to_linear();
+        assert!((c.red - 0.8).abs() < 1e-5 && (c.green - 0.4).abs() < 1e-5 && c.blue.abs() < 1e-5);
+        assert!((tinted.emissive.blue - 2.1).abs() < 1e-5);
+        assert!(!tinted.fog_enabled);
     }
 }

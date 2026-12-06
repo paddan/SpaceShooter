@@ -969,6 +969,7 @@ mod tests {
                     fire: None,
                     model: "enemy_drone".into(),
                     scale: 1.0,
+                    tint: None,
                 },
                 Health { hp, max: hp },
                 Hostile,
