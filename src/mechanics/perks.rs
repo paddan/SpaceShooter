@@ -345,8 +345,8 @@ fn setup_perk_assets(
         .chain(Perk::FILLERS)
         .map(|perk| {
             let ink = StandardMaterial {
-                base_color: Color::BLACK,
-                emissive: perk.colour() * 0.35,
+                base_color: Color::LinearRgba(perk.colour() * 0.4),
+                emissive: perk.colour() * 1.6,
                 unlit: true,
                 fog_enabled: false,
                 ..default()

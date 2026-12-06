@@ -242,7 +242,7 @@ fn update_perk_hud(
         let mut line = String::new();
         if !perks.owned.is_empty() {
             line.push_str("PERKS ");
-            line.push_str(&perks.owned.iter().map(|perk| perk.name()).collect::<Vec<_>>().join(" · "));
+            line.push_str(&perks.owned.iter().map(|perk| perk.name()).collect::<Vec<_>>().join(", "));
         }
         if perks.has(Perk::Plating) {
             let shield = if perks.shield_up {
