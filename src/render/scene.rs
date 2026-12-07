@@ -389,6 +389,15 @@ pub fn framed_distance(base_distance: f32, pitch_rad: f32, yaw_rad: f32, zoom: f
     (tilt_distance(base_distance, pitch_rad) + PLAY_HALF_W * yaw_rad.sin().abs() * 1.15) * zoom.max(1.0)
 }
 
+/// View depth of the playfield's farthest corner for a framing. Pitch and
+/// yaw tilt the plane away from the lens, so its far edge lies up to
+/// `PLAY_HALF_W·sin|yaw| + PLAY_HALF_H·sin|pitch|` beyond the centre.
+pub fn plane_far_depth(base_distance: f32, pitch_rad: f32, yaw_rad: f32, zoom: f32) -> f32 {
+    framed_distance(base_distance, pitch_rad, yaw_rad, zoom)
+        + PLAY_HALF_W * yaw_rad.sin().abs()
+        + PLAY_HALF_H * pitch_rad.sin().abs()
+}
+
 /// Camera transform for a framing: on a sphere around the playfield centre,
 /// above by `pitch_rad` and behind the flight (to the left) by `yaw_rad`,
 /// always looking at the centre.

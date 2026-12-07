@@ -24,7 +24,7 @@ use bevy::render::view::{
 };
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
-use super::scene::{CameraRig, CameraTilt, SceneCamera, SceneLighting, tilt_distance};
+use super::scene::{CameraFraming, CameraRig, CameraTilt, SceneCamera, SceneLighting, plane_far_depth};
 
 /// UV offset amplitude of the shimmer.
 pub const HAZE_STRENGTH: f32 = 0.002;
@@ -59,10 +59,19 @@ fn update_heat_haze(
     time: Res<Time>,
     rig: Res<CameraRig>,
     tilt: Res<CameraTilt>,
+    framing: Option<Res<CameraFraming>>,
     lighting: Res<SceneLighting>,
     mut cameras: Query<&mut HeatHaze, With<SceneCamera>>,
 ) {
-    let distance = tilt_distance(rig.base_distance, tilt.current_pitch_deg.to_radians());
+    // The whole playfield, including its far corner under a framed camera,
+    // must stay in front of the haze threshold.
+    let frame = framing.map(|framing| framing.current()).unwrap_or_default();
+    let distance = plane_far_depth(
+        rig.base_distance,
+        (frame.pitch_deg + tilt.current_pitch_deg).to_radians(),
+        frame.yaw_deg.to_radians(),
+        frame.zoom,
+    );
     for mut haze in &mut cameras {
         haze.strength = haze_strength(lighting.current().sandstorm);
         haze.behind_depth = behind_plane_depth(CAMERA_NEAR, distance);
@@ -294,6 +303,39 @@ fn heat_haze_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framed_playfield_never_shimmers() {
+        use crate::core::camera_fit::camera_distance;
+        use crate::core::{PLAY_HALF_H, PLAY_HALF_W};
+        use crate::render::scene::{
+            FOV_DEG, MAX_FRAMING_PITCH_DEG, MAX_FRAMING_YAW_DEG, MAX_FRAMING_ZOOM, MAX_TILT_DEG,
+            framed_transform,
+        };
+        let base = camera_distance(FOV_DEG.to_radians(), 16.0 / 9.0);
+        let pitch_max = MAX_FRAMING_PITCH_DEG + MAX_TILT_DEG;
+        for pitch in [0.0, pitch_max, -pitch_max] {
+            for yaw in [0.0, MAX_FRAMING_YAW_DEG, -MAX_FRAMING_YAW_DEG] {
+                for zoom in [1.0, MAX_FRAMING_ZOOM] {
+                    let (p, y) = (f32::to_radians(pitch), f32::to_radians(yaw));
+                    let camera = framed_transform(base, p, y, zoom);
+                    let threshold = behind_plane_depth(CAMERA_NEAR, plane_far_depth(base, p, y, zoom));
+                    for corner in [
+                        Vec3::new(-PLAY_HALF_W, -PLAY_HALF_H, 0.0),
+                        Vec3::new(PLAY_HALF_W, -PLAY_HALF_H, 0.0),
+                        Vec3::new(-PLAY_HALF_W, PLAY_HALF_H, 0.0),
+                        Vec3::new(PLAY_HALF_W, PLAY_HALF_H, 0.0),
+                    ] {
+                        let depth = (corner - camera.translation).dot(*camera.forward());
+                        assert!(
+                            CAMERA_NEAR / depth > threshold,
+                            "corner {corner:?} would shimmer at pitch {pitch}, yaw {yaw}, zoom {zoom}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn haze_strength_off_in_sandstorm() {

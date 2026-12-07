@@ -146,7 +146,9 @@ pub fn reflect_bullets_in_radius(
         bullet.faction = Faction::Player;
         bullet.damage = REFLECT_DAMAGE;
         bullet.vel = reflect(pos.curr, bullet.vel, nearest_enemy);
-        commands.entity(entity).remove::<Grazed>();
+        // A reflected mine is defused, or it would still burst into enemy
+        // shots wherever it ends up.
+        commands.entity(entity).remove::<(Grazed, crate::tactics::Fuse)>();
         reflected += 1;
     }
 
@@ -268,6 +270,32 @@ mod tests {
                 Transform::from_xyz(pos.x, pos.y, 0.0),
             ))
             .id()
+    }
+
+    #[test]
+    fn parry_defuses_a_reflected_mine() {
+        use crate::tactics::{Fuse, FuseDef};
+        let mut app = test_app();
+        app.insert_resource(GrazeMeter { value: 100.0 });
+        let at = player_pos(&mut app) + Vec2::new(2.0, 0.0);
+        let mine = spawn_enemy_bullet(&mut app, at, Vec2::new(-1.0, 0.0));
+        app.world_mut().entity_mut(mine).insert(Fuse::new(&FuseDef {
+            secs: 0.3,
+            burst: crate::combat::patterns::Pattern::Ring { count: 8, speed: 4.0, rotation_deg: 0.0 },
+            bullet: crate::combat::BulletKind::Orb,
+        }));
+
+        press_parry(&mut app);
+        tick(&mut app);
+        assert_eq!(app.world().get::<Bullet>(mine).expect("reflected").faction, Faction::Player);
+        assert!(app.world().get::<Fuse>(mine).is_none(), "the mine is defused");
+
+        for _ in 0..60 {
+            tick(&mut app);
+        }
+        let world = app.world_mut();
+        let enemy_shots = world.query::<&Bullet>().iter(world).filter(|b| b.faction == Faction::Enemy).count();
+        assert_eq!(enemy_shots, 0, "no burst of enemy shots");
     }
 
     #[test]
