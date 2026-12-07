@@ -107,6 +107,9 @@ pub(crate) fn enqueue_level_events(
     mut flocks: ResMut<FlockIds>,
     mut done: MessageWriter<campaign::LevelComplete>,
     mut commands: Commands,
+    mut perks: Option<ResMut<crate::mechanics::perks::Perks>>,
+    perk_assets: Option<Res<crate::mechanics::perks::PerkAssets>>,
+    mut framing: Option<ResMut<crate::render::scene::CameraFraming>>,
 ) {
     // A boss on the checkpoint boundary must return when that checkpoint is
     // restarted. Regular events keep their half-open interval semantics.
@@ -200,6 +203,26 @@ pub(crate) fn enqueue_level_events(
             EventKind::Boss => {}
             EventKind::End => {
                 done.write(campaign::LevelComplete);
+            }
+            EventKind::PerkGate => {
+                if let (Some(perks), Some(perk_assets)) = (perks.as_deref_mut(), perk_assets.as_deref()) {
+                    crate::mechanics::perks::open_gate(
+                        &mut commands,
+                        perks,
+                        perk_assets,
+                        terrain.as_deref(),
+                        clock.distance,
+                    );
+                }
+            }
+            EventKind::Camera { pitch_deg, yaw_deg, zoom, secs } => {
+                if let Some(framing) = framing.as_deref_mut() {
+                    framing.set(crate::render::scene::Framing {
+                        pitch_deg: *pitch_deg,
+                        yaw_deg: *yaw_deg,
+                        zoom: *zoom,
+                    }, *secs);
+                }
             }
         }
     }

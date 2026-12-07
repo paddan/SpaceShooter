@@ -148,6 +148,84 @@ pub fn model_file_path(name: &str) -> String {
     format!("{MODEL_ROOT}/{name}.glb")
 }
 
+/// Recolours a glb scene: every material's base colour is multiplied by
+/// `color` and `glow` is added to its emissive, so one model can play several
+/// enemies in different liveries.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct ModelTint {
+    pub color: LinearRgba,
+    pub glow: LinearRgba,
+}
+
+impl ModelTint {
+    /// The material `base` recoloured by this tint.
+    pub fn apply(&self, base: &StandardMaterial) -> StandardMaterial {
+        let c = base.base_color.to_linear();
+        let mut tinted = base.clone();
+        tinted.base_color = Color::LinearRgba(LinearRgba {
+            red: c.red * self.color.red,
+            green: c.green * self.color.green,
+            blue: c.blue * self.color.blue,
+            alpha: c.alpha,
+        });
+        tinted.emissive = LinearRgba::rgb(
+            base.emissive.red + self.glow.red,
+            base.emissive.green + self.glow.green,
+            base.emissive.blue + self.glow.blue,
+        );
+        tinted.fog_enabled = false;
+        tinted
+    }
+
+    fn key(&self) -> [u32; 6] {
+        [self.color.red, self.color.green, self.color.blue, self.glow.red, self.glow.green, self.glow.blue]
+            .map(f32::to_bits)
+    }
+}
+
+/// Tinted copies of model materials, shared by every instance with the
+/// same tint.
+#[derive(Resource, Debug, Default)]
+pub struct TintedMaterials(
+    HashMap<(AssetId<StandardMaterial>, [u32; 6]), Handle<StandardMaterial>>,
+);
+
+/// Swaps the materials of a tinted scene for tinted copies once it is ready.
+fn apply_model_tint(
+    ready: On<WorldInstanceReady>,
+    tints: Query<&ModelTint>,
+    children: Query<&Children>,
+    mut materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut cache: ResMut<TintedMaterials>,
+    mut assets: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let Ok(tint) = tints.get(ready.entity) else {
+        return;
+    };
+    let Some(assets) = assets.as_mut() else {
+        return;
+    };
+    let descendants: Vec<Entity> = children.iter_descendants(ready.entity).collect();
+    for descendant in descendants {
+        let Ok(mut material) = materials.get_mut(descendant) else {
+            continue;
+        };
+        let key = (material.0.id(), tint.key());
+        let handle = match cache.0.get(&key) {
+            Some(handle) => handle.clone(),
+            None => {
+                let Some(tinted) = assets.get(&material.0).map(|base| tint.apply(base)) else {
+                    continue;
+                };
+                let handle = assets.add(tinted);
+                cache.0.insert(key, handle.clone());
+                handle
+            }
+        };
+        material.0 = handle;
+    }
+}
+
 /// Marks a glb scene root whose materials must ignore distance fog.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct NoFogScene;
@@ -643,7 +721,9 @@ impl Plugin for ModelsPlugin {
                     attach_placeholder_visuals,
                 ),
             )
-            .add_observer(disable_scene_fog);
+            .init_resource::<TintedMaterials>()
+            .add_observer(disable_scene_fog)
+            .add_observer(apply_model_tint);
     }
 }
 

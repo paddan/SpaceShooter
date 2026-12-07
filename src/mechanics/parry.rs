@@ -67,11 +67,16 @@ pub fn tick_parry(st: &mut ParryState, dt: f32) {
 /// is charged, the active window opens and the cooldown is set to the active
 /// window plus [`PARRY_COOLDOWN_SECS`].
 pub fn try_parry(meter: &mut GrazeMeter, st: &mut ParryState) -> bool {
-    if meter.value < PARRY_COST || st.cooldown > 0.0 {
+    try_parry_costing(meter, st, PARRY_COST)
+}
+
+/// [`try_parry`] with a different meter cost.
+pub fn try_parry_costing(meter: &mut GrazeMeter, st: &mut ParryState, cost: f32) -> bool {
+    if meter.value < cost || st.cooldown > 0.0 {
         return false;
     }
 
-    meter.value -= PARRY_COST;
+    meter.value -= cost;
     st.active = PARRY_ACTIVE_SECS;
     st.cooldown = PARRY_ACTIVE_SECS + PARRY_COOLDOWN_SECS;
     true
@@ -141,7 +146,9 @@ pub fn reflect_bullets_in_radius(
         bullet.faction = Faction::Player;
         bullet.damage = REFLECT_DAMAGE;
         bullet.vel = reflect(pos.curr, bullet.vel, nearest_enemy);
-        commands.entity(entity).remove::<Grazed>();
+        // A reflected mine is defused, or it would still burst into enemy
+        // shots wherever it ends up.
+        commands.entity(entity).remove::<(Grazed, crate::tactics::Fuse)>();
         reflected += 1;
     }
 
@@ -162,14 +169,16 @@ fn player_parry(
         With<Player>,
     >,
     hostiles: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
 ) {
     tick_parry(&mut state, time.delta_secs());
+    let cost = perks.map_or(PARRY_COST, |perks| perks.parry_cost());
 
     let Some((entity, actions, pos, invulnerable)) = players.iter().next() else {
         return;
     };
     let pressed = actions.just_pressed(&Action::Parry) || std::mem::take(&mut triggers.parry_tapped);
-    if pressed && try_parry(&mut meter, &mut state) {
+    if pressed && try_parry_costing(&mut meter, &mut state, cost) {
         fired.write(ParryFired { pos: pos.curr });
 
         // Keep a longer existing invulnerability window; never shorten it.
@@ -261,6 +270,32 @@ mod tests {
                 Transform::from_xyz(pos.x, pos.y, 0.0),
             ))
             .id()
+    }
+
+    #[test]
+    fn parry_defuses_a_reflected_mine() {
+        use crate::tactics::{Fuse, FuseDef};
+        let mut app = test_app();
+        app.insert_resource(GrazeMeter { value: 100.0 });
+        let at = player_pos(&mut app) + Vec2::new(2.0, 0.0);
+        let mine = spawn_enemy_bullet(&mut app, at, Vec2::new(-1.0, 0.0));
+        app.world_mut().entity_mut(mine).insert(Fuse::new(&FuseDef {
+            secs: 0.3,
+            burst: crate::combat::patterns::Pattern::Ring { count: 8, speed: 4.0, rotation_deg: 0.0 },
+            bullet: crate::combat::BulletKind::Orb,
+        }));
+
+        press_parry(&mut app);
+        tick(&mut app);
+        assert_eq!(app.world().get::<Bullet>(mine).expect("reflected").faction, Faction::Player);
+        assert!(app.world().get::<Fuse>(mine).is_none(), "the mine is defused");
+
+        for _ in 0..60 {
+            tick(&mut app);
+        }
+        let world = app.world_mut();
+        let enemy_shots = world.query::<&Bullet>().iter(world).filter(|b| b.faction == Faction::Enemy).count();
+        assert_eq!(enemy_shots, 0, "no burst of enemy shots");
     }
 
     #[test]

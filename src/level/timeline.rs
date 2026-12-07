@@ -155,7 +155,7 @@ pub fn section_at(sections: &[SectionDef], t: f32) -> usize {
 
 /// Rewinds the level to the start of section `idx`.
 ///
-/// Despawns enemies, bullets, powerups and boss parts, drops queued spawns, moves the
+/// Despawns enemies, bullets, powerups, perk badges and boss parts, drops queued spawns, moves the
 /// clock to the section start and publishes [`SectionChanged`]. The caller is
 /// responsible for anything else that should reset (score, player state).
 pub fn restart_from_section(world: &mut World, idx: usize) {
@@ -178,7 +178,14 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
     let doomed: Vec<Entity> = {
         let mut query = world.query_filtered::<
             Entity,
-            Or<(With<Enemy>, With<Bullet>, With<Powerup>, With<BossPart>, With<Collapse>)>,
+            Or<(
+                With<Enemy>,
+                With<Bullet>,
+                With<Powerup>,
+                With<crate::mechanics::perks::PerkPickup>,
+                With<BossPart>,
+                With<Collapse>,
+            )>,
         >();
         query.iter(world).collect()
     };

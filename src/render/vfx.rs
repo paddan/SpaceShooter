@@ -691,7 +691,7 @@ fn missile_exhaust_effect() -> EffectAsset {
     color.add_key(0.3, Vec4::new(9.0, 3.2, 0.7, 0.9));
     color.add_key(1.0, Vec4::new(1.2, 0.25, 0.05, 0.0));
     let mut size = ParticleGradient::new();
-    size.add_key(0.0, Vec3::splat(0.42));
+    size.add_key(0.0, Vec3::splat(0.24));
     size.add_key(1.0, Vec3::splat(0.1));
 
     let mut module = writer.finish();
@@ -741,7 +741,7 @@ fn missile_trail_effect() -> EffectAsset {
     color.add_key(1.0, Vec4::new(0.62, 0.60, 0.58, 0.0));
     let mut size = ParticleGradient::new();
     size.add_key(0.0, Vec3::splat(0.2));
-    size.add_key(1.0, Vec3::splat(1.05));
+    size.add_key(1.0, Vec3::splat(0.6));
 
     let mut module = writer.finish();
     module.add_texture_slot("sprite", SlotDimension::D2);
@@ -1551,7 +1551,7 @@ mod tests {
         let radius = 0.2;
         let mount = missile_trail_mount(BulletKind::Missile, radius);
         assert!((mount.scale * radius - Vec3::ONE).length() < 1e-5);
-        assert!(mount.translation.x < -1.5, "at the tail, x = {}", mount.translation.x);
+        assert!(mount.translation.x < -1.0, "at the tail, x = {}", mount.translation.x);
     }
 
     #[test]

@@ -35,25 +35,25 @@ pub enum Faction {
 pub enum BulletKind {
     /// The player's own shot. Its stats live in [`weapons`].
     Player,
-    /// Standard magenta enemy orb.
+    /// Standard magenta enemy shot: a small, fast plasma shard.
     #[default]
     Orb,
     /// Small, fast cyan dart.
     Dart,
-    /// Slow enemy missile that homes in on the player.
+    /// Enemy missile that homes in on the player.
     Missile,
-    /// Large, slow enemy shell.
+    /// Heavy enemy rocket.
     Shell,
 }
 
 /// Collision radius of an [`BulletKind::Orb`].
-pub const ORB_RADIUS: f32 = 0.25;
+pub const ORB_RADIUS: f32 = 0.19;
 /// Collision radius of a [`BulletKind::Dart`].
 pub const DART_RADIUS: f32 = 0.14;
 /// Collision radius of a [`BulletKind::Missile`].
 pub const MISSILE_RADIUS: f32 = 0.20;
 /// Collision radius of a [`BulletKind::Shell`].
-pub const SHELL_RADIUS: f32 = 0.26;
+pub const SHELL_RADIUS: f32 = 0.2;
 /// Damage dealt by every enemy bullet kind.
 pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 /// How fast enemy missiles turn towards the player, in radians per second.
@@ -82,10 +82,11 @@ impl BulletKind {
     /// Multiplier applied to a pattern's base speed.
     pub const fn speed_multiplier(self) -> f32 {
         match self {
-            BulletKind::Player | BulletKind::Orb => 1.0,
-            BulletKind::Dart => 1.4,
+            BulletKind::Player => 1.0,
+            BulletKind::Orb => 1.3,
+            BulletKind::Dart => 1.45,
             BulletKind::Missile => 0.7,
-            BulletKind::Shell => 0.75,
+            BulletKind::Shell => 1.0,
         }
     }
 
@@ -180,6 +181,10 @@ pub struct BulletAssets {
     pub dart: ProjectileHandles,
     pub missile: ProjectileHandles,
     pub shell: ProjectileHandles,
+    /// The player's shot styles, indexed by
+    /// [`ShotStyle::index`](crate::render::projectiles::ShotStyle::index).
+    /// Empty in headless tests, which fall back to [`Self::player`].
+    pub player_styles: Vec<ProjectileHandles>,
     /// Quad shared by every glow.
     pub glow_mesh: Handle<Mesh>,
 }
@@ -193,6 +198,11 @@ impl BulletAssets {
             BulletKind::Missile => &self.missile,
             BulletKind::Shell => &self.shell,
         }
+    }
+
+    /// Handles for a player shot style.
+    pub fn style(&self, style: crate::render::projectiles::ShotStyle) -> &ProjectileHandles {
+        self.player_styles.get(style.index()).unwrap_or(&self.player)
     }
 
     fn handles_mut(&mut self, kind: BulletKind) -> &mut ProjectileHandles {
@@ -288,10 +298,29 @@ pub struct Damaged {
 /// Every projectile is elongated, so it starts pointing along its velocity and
 /// looks right even before [`orient_shots`] first runs.
 pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &BulletAssets) -> Entity {
+    spawn_bullet_with(commands, spawn, assets.handles(spawn.kind), &assets.glow_mesh)
+}
+
+/// Spawns a player shot drawn in `style`.
+pub fn spawn_player_shot(
+    commands: &mut Commands,
+    spawn: &BulletSpawn,
+    assets: &BulletAssets,
+    style: crate::render::projectiles::ShotStyle,
+) -> Entity {
+    spawn_bullet_with(commands, spawn, assets.style(style), &assets.glow_mesh)
+}
+
+/// Spawns a bullet with all gameplay components and the given visuals.
+fn spawn_bullet_with(
+    commands: &mut Commands,
+    spawn: &BulletSpawn,
+    handles: &ProjectileHandles,
+    glow_mesh: &Handle<Mesh>,
+) -> Entity {
     let transform = Transform::from_xyz(spawn.pos.x, spawn.pos.y, 0.0)
         .with_scale(Vec3::splat(spawn.radius))
         .with_rotation(Quat::from_rotation_z(spawn.vel.to_angle()));
-    let handles = assets.handles(spawn.kind);
 
     let mut bullet = commands.spawn((
         Bullet {
@@ -311,7 +340,7 @@ pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &Bulle
         MeshMaterial3d(handles.core_material.clone()),
     ));
     bullet.with_child((
-        Mesh3d(assets.glow_mesh.clone()),
+        Mesh3d(glow_mesh.clone()),
         MeshMaterial3d(handles.glow_material.clone()),
         handles.glow_transform,
     ));
@@ -360,6 +389,15 @@ fn setup_bullet_assets(
         glow_mesh: meshes.add(glow_mesh()),
         ..default()
     };
+    assets.player_styles = crate::render::projectiles::ShotStyle::ALL
+        .map(|style| ProjectileHandles {
+            core_mesh: meshes.add(style.mesh()),
+            core_material: materials.add(style.core_material()),
+            glow_material: materials.add(style.glow_material(glow_sprite.clone())),
+            glow_transform: style.glow_transform(),
+            ..default()
+        })
+        .to_vec();
     for kind in ALL_KINDS {
         *assets.handles_mut(kind) = ProjectileHandles {
             core_mesh: meshes.add(core_mesh(kind)),
@@ -455,6 +493,8 @@ fn player_fire(
     mut cooldown: Local<f32>,
     mut sound: MessageWriter<crate::audio::SoundCue>,
     players: Query<(&ActionState<Action>, &PlanePos), With<Player>>,
+    perks: Option<Res<crate::mechanics::perks::Perks>>,
+    mut volleys: Local<u32>,
 ) {
     let dt = time.delta_secs();
     let player = players.iter().next();
@@ -476,14 +516,31 @@ fn player_fire(
         return;
     }
     *cooldown = level.fire_interval() * heat.interval_multiplier();
-    heat.add_volley();
+    let perks = perks.as_deref();
+    heat.add_scaled_volley(perks.map_or(1.0, |perks| perks.heat_factor()));
     sound.write(crate::audio::SoundCue::Shot);
+    let bonus = perks.map_or(0, |perks| perks.bonus_damage());
+    *volleys = volleys.wrapping_add(1);
 
     // Just past the ship's nose, so the first shot is visible on the very
     // frame it is fired instead of being born inside the hull.
     let origin = pos.curr + Vec2::new(1.1, 0.0);
-    for shot in weapons::player_volley(level.clamped_level(), origin) {
-        spawn_bullet(&mut commands, &shot, &assets);
+    use crate::render::projectiles::ShotStyle;
+    let weapon_level = level.clamped_level();
+    for mut shot in weapons::player_volley(weapon_level, origin) {
+        let style = ShotStyle::for_volley(weapon_level, shot.damage > weapons::BULLET_DAMAGE);
+        if bonus > 0 {
+            shot.damage += bonus;
+            shot.radius *= 1.2;
+        }
+        spawn_player_shot(&mut commands, &shot, &assets, style);
+    }
+    let seekers = perks.is_some_and(|perks| perks.has(crate::mechanics::perks::Perk::Seekers));
+    if seekers && volleys.is_multiple_of(crate::mechanics::perks::SEEKER_EVERY) {
+        for shot in weapons::seeker_salvo(pos.curr, 1 + bonus) {
+            let entity = spawn_player_shot(&mut commands, &shot, &assets, ShotStyle::Seeker);
+            commands.entity(entity).insert(Homing { turn_rate: weapons::SEEKER_TURN_RATE });
+        }
     }
 }
 
@@ -611,17 +668,19 @@ mod tests {
 
     #[test]
     fn enemy_kinds_have_distinct_stats() {
-        assert!(close(BulletKind::Orb.radius(), 0.25));
+        assert!(close(BulletKind::Orb.radius(), 0.19));
         assert!(close(BulletKind::Dart.radius(), 0.14));
         assert!(close(BulletKind::Missile.radius(), 0.20));
-        assert!(close(BulletKind::Shell.radius(), 0.26));
+        assert!(close(BulletKind::Shell.radius(), 0.2));
 
-        assert_eq!(BulletKind::Orb.speed_multiplier(), 1.0);
-        assert!(close(BulletKind::Dart.speed_multiplier(), 1.4));
+        assert!(close(BulletKind::Orb.speed_multiplier(), 1.3));
+        assert!(close(BulletKind::Dart.speed_multiplier(), 1.45));
         assert!(close(BulletKind::Missile.speed_multiplier(), 0.7));
-        assert!(close(BulletKind::Shell.speed_multiplier(), 0.75));
+        assert!(close(BulletKind::Shell.speed_multiplier(), 1.0));
+        // Darts stay the fastest shot, so the shapes still tell them apart.
+        assert!(BulletKind::Dart.speed_multiplier() > BulletKind::Orb.speed_multiplier());
 
-        assert_eq!(BulletKind::Missile.homing_turn_rate(), Some(1.6));
+        assert_eq!(BulletKind::Missile.homing_turn_rate(), Some(MISSILE_HOMING_TURN_RATE));
         assert_eq!(BulletKind::Orb.homing_turn_rate(), None);
         assert_eq!(BulletKind::Dart.homing_turn_rate(), None);
         assert_eq!(BulletKind::Shell.homing_turn_rate(), None);

@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use bevy::render::view::Msaa;
 use bevy::window::{PrimaryWindow, WindowResized};
 
-use crate::core::PLAY_HALF_H;
+use crate::core::{PLAY_HALF_H, PLAY_HALF_W};
 use crate::core::camera_fit::camera_distance;
 use crate::level::data::{LevelData, SectionDef};
 use crate::level::terrain::TerrainProfile;
@@ -119,6 +119,91 @@ impl CameraRig {
     pub fn refit(&mut self, aspect: f32) {
         self.aspect = aspect.max(0.1);
         self.base_distance = camera_distance(self.fov, self.aspect);
+    }
+}
+
+/// Largest framing pitch (looking down on the playfield) in degrees.
+pub const MAX_FRAMING_PITCH_DEG: f32 = 10.0;
+/// Largest framing yaw (looking along the flight) in degrees.
+pub const MAX_FRAMING_YAW_DEG: f32 = 9.0;
+/// Largest framing zoom-out factor.
+pub const MAX_FRAMING_ZOOM: f32 = 1.3;
+/// Seconds a section's framing takes to ease in.
+pub const FRAMING_SECTION_SECS: f32 = 4.0;
+
+/// How the camera frames the playfield: it orbits the playfield centre by
+/// `pitch_deg` (from above) and `yaw_deg` (from behind, looking ahead along
+/// the flight) and pulls back by `zoom`. The playfield always stays in view.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Framing {
+    pub pitch_deg: f32,
+    pub yaw_deg: f32,
+    pub zoom: f32,
+}
+
+impl Default for Framing {
+    fn default() -> Self {
+        Self {
+            pitch_deg: 0.0,
+            yaw_deg: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+impl Framing {
+    /// The framing limited to the range that keeps the playfield visible.
+    pub fn clamped(self) -> Self {
+        Self {
+            pitch_deg: self.pitch_deg.clamp(-MAX_FRAMING_PITCH_DEG, MAX_FRAMING_PITCH_DEG),
+            yaw_deg: self.yaw_deg.clamp(-MAX_FRAMING_YAW_DEG, MAX_FRAMING_YAW_DEG),
+            zoom: self.zoom.clamp(1.0, MAX_FRAMING_ZOOM),
+        }
+    }
+
+    fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            pitch_deg: self.pitch_deg + (other.pitch_deg - self.pitch_deg) * t,
+            yaw_deg: self.yaw_deg + (other.yaw_deg - self.yaw_deg) * t,
+            zoom: self.zoom + (other.zoom - self.zoom) * t,
+        }
+    }
+}
+
+/// The camera framing, eased from one [`Framing`] to the next.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct CameraFraming {
+    from: Framing,
+    to: Framing,
+    elapsed: f32,
+    secs: f32,
+}
+
+impl CameraFraming {
+    /// Starts easing from the current framing to `target` over `secs`.
+    pub fn set(&mut self, target: Framing, secs: f32) {
+        self.from = self.current();
+        self.to = target.clamped();
+        self.elapsed = 0.0;
+        self.secs = secs.max(0.0);
+    }
+
+    /// The framing right now.
+    pub fn current(&self) -> Framing {
+        if self.secs <= 0.0 || self.elapsed >= self.secs {
+            return self.to;
+        }
+        self.from.lerp(self.to, smoothstep(self.elapsed / self.secs))
+    }
+
+    /// The framing the camera is heading for.
+    pub fn target(&self) -> Framing {
+        self.to
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.elapsed = (self.elapsed + dt).min(self.secs.max(0.0));
     }
 }
 
@@ -294,11 +379,34 @@ pub fn tilt_distance(base_distance: f32, pitch_rad: f32) -> f32 {
 /// Camera transform for a fit distance and pitch: on a sphere around the
 /// origin, always looking at the playfield centre.
 pub fn tilted_transform(base_distance: f32, pitch_rad: f32) -> Transform {
-    let distance = tilt_distance(base_distance, pitch_rad);
+    framed_transform(base_distance, pitch_rad, 0.0, 1.0)
+}
+
+/// Distance at which the playfield fits at `pitch_rad` and `yaw_rad`, pulled
+/// back by `zoom`. Yawing brings the playfield's near end closer just as
+/// pitching does, so it is compensated the same way with the half width.
+pub fn framed_distance(base_distance: f32, pitch_rad: f32, yaw_rad: f32, zoom: f32) -> f32 {
+    (tilt_distance(base_distance, pitch_rad) + PLAY_HALF_W * yaw_rad.sin().abs() * 1.15) * zoom.max(1.0)
+}
+
+/// View depth of the playfield's farthest corner for a framing. Pitch and
+/// yaw tilt the plane away from the lens, so its far edge lies up to
+/// `PLAY_HALF_W·sin|yaw| + PLAY_HALF_H·sin|pitch|` beyond the centre.
+pub fn plane_far_depth(base_distance: f32, pitch_rad: f32, yaw_rad: f32, zoom: f32) -> f32 {
+    framed_distance(base_distance, pitch_rad, yaw_rad, zoom)
+        + PLAY_HALF_W * yaw_rad.sin().abs()
+        + PLAY_HALF_H * pitch_rad.sin().abs()
+}
+
+/// Camera transform for a framing: on a sphere around the playfield centre,
+/// above by `pitch_rad` and behind the flight (to the left) by `yaw_rad`,
+/// always looking at the centre.
+pub fn framed_transform(base_distance: f32, pitch_rad: f32, yaw_rad: f32, zoom: f32) -> Transform {
+    let distance = framed_distance(base_distance, pitch_rad, yaw_rad, zoom);
     let position = Vec3::new(
-        0.0,
+        -distance * pitch_rad.cos() * yaw_rad.sin(),
         distance * pitch_rad.sin(),
-        distance * pitch_rad.cos(),
+        distance * pitch_rad.cos() * yaw_rad.cos(),
     );
     Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y)
 }
@@ -466,6 +574,7 @@ fn apply_camera_tilt(
     time: Res<Time>,
     rig: Res<CameraRig>,
     mut tilt: ResMut<CameraTilt>,
+    mut framing: ResMut<CameraFraming>,
     shake: Option<Res<ScreenShake>>,
     mut cameras: Query<&mut Transform, With<SceneCamera>>,
 ) {
@@ -474,8 +583,12 @@ fn apply_camera_tilt(
         tilt.target_pitch_deg,
         time.delta_secs(),
     );
-    let pitch = tilt.current_pitch_deg.to_radians();
-    let mut transform = tilted_transform(rig.base_distance, pitch);
+    framing.tick(time.delta_secs());
+    let frame = framing.current();
+    let pitch = (frame.pitch_deg + tilt.current_pitch_deg)
+        .clamp(-MAX_FRAMING_PITCH_DEG - MAX_TILT_DEG, MAX_FRAMING_PITCH_DEG + MAX_TILT_DEG)
+        .to_radians();
+    let mut transform = framed_transform(rig.base_distance, pitch, frame.yaw_deg.to_radians(), frame.zoom);
     if let Some(shake) = shake {
         transform.translation += shake.offset(time.elapsed_secs()).extend(0.0);
     }
@@ -578,9 +691,17 @@ pub(super) fn advance_scene_lighting(
 fn tilt_on_section(
     level: Res<LevelData>,
     mut tilt: ResMut<CameraTilt>,
+    mut framing: ResMut<CameraFraming>,
     mut changes: MessageReader<SectionChanged>,
 ) {
     for change in changes.read() {
+        // Each section eases into its own framing, side-on by default.
+        let frame = level
+            .sections
+            .get(change.0)
+            .and_then(|section| section.camera)
+            .unwrap_or_default();
+        framing.set(frame, FRAMING_SECTION_SECS);
         let target = level
             .sections
             .get(change.0)
@@ -605,6 +726,7 @@ impl Plugin for ScenePlugin {
         ))
             .init_resource::<CameraRig>()
             .init_resource::<CameraTilt>()
+            .init_resource::<CameraFraming>()
             .init_resource::<SceneLighting>()
             .init_resource::<GameplayMaterials>()
             // `WindowResized` comes from `WindowPlugin` and `SectionChanged`
@@ -638,7 +760,6 @@ impl Plugin for ScenePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{PLAY_HALF_H, PLAY_HALF_W};
 
     #[test]
     fn tilt_keeps_playfield_visible() {
@@ -667,6 +788,56 @@ mod tests {
     }
 
     #[test]
+    fn every_framing_keeps_the_playfield_visible() {
+        let fov = FOV_DEG.to_radians();
+        let corners = [
+            Vec3::new(-PLAY_HALF_W, -PLAY_HALF_H, 0.0),
+            Vec3::new(PLAY_HALF_W, -PLAY_HALF_H, 0.0),
+            Vec3::new(-PLAY_HALF_W, PLAY_HALF_H, 0.0),
+            Vec3::new(PLAY_HALF_W, PLAY_HALF_H, 0.0),
+        ];
+        let pitch_max = MAX_FRAMING_PITCH_DEG + MAX_TILT_DEG;
+        for aspect in [0.6, 1.2, 16.0 / 9.0, 7680.0 / 3240.0] {
+            let base = camera_distance(fov, aspect);
+            for pitch_deg in [0.0, pitch_max * 0.5, pitch_max, -pitch_max] {
+                for yaw_deg in [0.0, MAX_FRAMING_YAW_DEG * 0.5, MAX_FRAMING_YAW_DEG, -MAX_FRAMING_YAW_DEG] {
+                    for zoom in [1.0, MAX_FRAMING_ZOOM] {
+                        let transform =
+                            framed_transform(base, pitch_deg.to_radians(), yaw_deg.to_radians(), zoom);
+                        for corner in corners {
+                            let ndc = project_ndc(&transform, fov, aspect, corner);
+                            assert!(
+                                ndc.x.abs() <= 1.0 + 1e-4 && ndc.y.abs() <= 1.0 + 1e-4,
+                                "corner {corner:?} outside NDC ({ndc:?}) at aspect {aspect}, pitch {pitch_deg}, yaw {yaw_deg}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn framing_eases_to_its_target_and_clamps() {
+        let mut framing = CameraFraming::default();
+        framing.set(Framing { pitch_deg: 40.0, yaw_deg: 6.0, zoom: 0.5 }, 2.0);
+        assert_eq!(framing.target().pitch_deg, MAX_FRAMING_PITCH_DEG);
+        assert_eq!(framing.target().zoom, 1.0);
+        framing.tick(1.0);
+        let half = framing.current();
+        assert!(half.yaw_deg > 0.0 && half.yaw_deg < 6.0);
+        framing.tick(1.5);
+        assert_eq!(framing.current().yaw_deg, 6.0);
+    }
+
+    #[test]
+    fn yaw_looks_ahead_along_the_flight() {
+        let transform = framed_transform(40.0, 0.0, 8f32.to_radians(), 1.0);
+        assert!(transform.translation.x < 0.0, "the camera swings behind the ship");
+        assert!(transform.forward().x > 0.0, "and looks ahead to the right");
+    }
+
+    #[test]
     fn tilt_compensation_covers_the_shift() {
         let fov = FOV_DEG.to_radians();
         let aspect = 16.0 / 9.0;
@@ -689,6 +860,7 @@ mod tests {
             fog_density,
             sandstorm,
             fog_color: None,
+            camera: None,
         }
     }
 

@@ -305,6 +305,10 @@ mod tests {
             model: "flock_flyer".into(),
             captive: None,
             leap: None,
+            dash: None,
+            split: None,
+            scale: 1.0,
+            tint: None,
         }
     }
 

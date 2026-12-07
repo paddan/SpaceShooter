@@ -49,6 +49,40 @@ pub enum PathDef {
     },
     /// Follows the terrain, moving left at `speed`.
     Ground { speed: f32 },
+    /// Flies in at `vel` until it reaches screen x `stop_x`, hovers there
+    /// for `hold` seconds with a gentle bob, then leaves at `leave`.
+    Hold {
+        vel: Vec2,
+        stop_x: f32,
+        hold: f32,
+        leave: Vec2,
+    },
+    /// Constant velocity plus a full loop-the-loop of `radius` every
+    /// `period` seconds.
+    Loop { vel: Vec2, radius: f32, period: f32 },
+    /// Constant velocity plus a sharp triangle-wave zigzag of `amp`, one full
+    /// zig and zag every `period` seconds.
+    Zigzag { vel: Vec2, amp: f32, period: f32 },
+    /// Dives `drop` below the spawn height and climbs back over `secs`, a
+    /// swooping arc, then flies on at `vel`.
+    Arc { vel: Vec2, drop: f32, secs: f32 },
+}
+
+/// A triangle wave in -1..1 with period 1, starting at 0 and rising.
+pub fn triangle_wave(u: f32) -> f32 {
+    let p = (u + 0.25).rem_euclid(1.0);
+    1.0 - 4.0 * (p - 0.5).abs()
+}
+
+/// Vertical bob of a hovering [`PathDef::Hold`] enemy.
+pub const HOLD_BOB: f32 = 0.25;
+
+/// Seconds a [`PathDef::Hold`] path takes to reach its stop from `spawn`.
+pub fn hold_arrival(vel: Vec2, stop_x: f32, spawn: Vec2) -> f32 {
+    if vel.x.abs() < 1e-4 {
+        return 0.0;
+    }
+    ((stop_x - spawn.x) / vel.x).max(0.0)
 }
 
 /// Position and depth of an enemy `t` seconds after spawning at `spawn`.
@@ -80,6 +114,40 @@ pub fn path_pos(path: &PathDef, spawn: Vec2, t: f32) -> (Vec2, f32) {
             }
         }
         PathDef::Ground { speed } => (spawn + Vec2::new(-*speed, 0.0) * t, 0.0),
+        PathDef::Loop { vel, radius, period } => {
+            let a = TAU * t / period.max(1e-3);
+            let offset = Vec2::new(-a.sin(), 1.0 - a.cos()) * *radius;
+            (spawn + *vel * t + offset, 0.0)
+        }
+        PathDef::Zigzag { vel, amp, period } => {
+            let offset = Vec2::Y * *amp * triangle_wave(t / period.max(1e-3));
+            (spawn + *vel * t + offset, 0.0)
+        }
+        PathDef::Arc { vel, drop, secs } => {
+            let u = (t / secs.max(1e-3)).min(1.0);
+            let offset = Vec2::Y * -*drop * (std::f32::consts::PI * u).sin();
+            (spawn + *vel * t + offset, 0.0)
+        }
+        PathDef::Hold {
+            vel,
+            stop_x,
+            hold,
+            leave,
+        } => {
+            let arrive = hold_arrival(*vel, *stop_x, spawn);
+            if t <= arrive {
+                return (spawn + *vel * t, 0.0);
+            }
+            let parked = spawn + *vel * arrive;
+            let held = (t - arrive).min(*hold);
+            // The bob starts and ends at zero so the path stays continuous.
+            let bob = Vec2::Y * HOLD_BOB * (TAU * held / hold.max(1e-3)).sin();
+            if t <= arrive + hold {
+                (parked + bob, 0.0)
+            } else {
+                (parked + *leave * (t - arrive - hold), 0.0)
+            }
+        }
     }
 }
 
@@ -93,6 +161,9 @@ pub struct FireDef {
     /// predate projectile kinds keep parsing unchanged.
     #[serde(default = "default_bullet_kind")]
     pub bullet: BulletKind,
+    /// Turns every shot into a mine that bursts into `burst` after a delay.
+    #[serde(default)]
+    pub fuse: Option<crate::tactics::FuseDef>,
 }
 
 /// Serde default for [`FireDef::bullet`].
@@ -114,6 +185,43 @@ pub struct EnemyDef {
     /// Ground beasts that leap up at a low player and ram it.
     #[serde(default)]
     pub leap: Option<LeapDef>,
+    /// Stops, shudders and then dashes straight at the player.
+    #[serde(default)]
+    pub dash: Option<crate::tactics::DashDef>,
+    /// Bursts into smaller enemies when killed.
+    #[serde(default)]
+    pub split: Option<crate::tactics::SplitDef>,
+    /// Scale of the model (not the collider).
+    #[serde(default = "default_model_scale")]
+    pub scale: f32,
+    /// Livery: recolours the model so variants of one model read apart.
+    #[serde(default)]
+    pub tint: Option<TintDef>,
+}
+
+/// A livery for an enemy model: base colour multiplier and added glow, both
+/// linear RGB.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct TintDef {
+    pub color: [f32; 3],
+    #[serde(default)]
+    pub glow: [f32; 3],
+}
+
+impl TintDef {
+    pub fn model_tint(&self) -> crate::render::models::ModelTint {
+        let [r, g, b] = self.color;
+        let [gr, gg, gb] = self.glow;
+        crate::render::models::ModelTint {
+            color: LinearRgba::rgb(r, g, b),
+            glow: LinearRgba::rgb(gr, gg, gb),
+        }
+    }
+}
+
+/// Serde default for [`EnemyDef::scale`].
+fn default_model_scale() -> f32 {
+    1.0
 }
 
 /// How a ground beast leaps: it leaps when the player is within `reach`
@@ -237,6 +345,10 @@ pub struct EnemyBehaviour {
     pub fire: Option<FireDef>,
     /// glb model name from the enemy definition, used for the visual child.
     pub model: String,
+    /// Scale of the visual model.
+    pub scale: f32,
+    /// Livery of the visual model.
+    pub tint: Option<TintDef>,
 }
 
 /// Marks an enemy as a member of a timeline swarm wave.
@@ -313,6 +425,8 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
             path: def.path.clone(),
             fire: def.fire.clone(),
             model: def.model.clone(),
+            scale: def.scale,
+            tint: def.tint,
         },
         Hostile,
         Health {
@@ -337,6 +451,12 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
         DustMode::Hover
     };
     entity.insert(KicksUpDust::new(dust));
+    if let Some(dash) = def.dash {
+        entity.insert(crate::tactics::Dasher::new(dash));
+    }
+    if let Some(split) = &def.split {
+        entity.insert(crate::tactics::SplitsInto(split.clone()));
+    }
     if let Some(leap) = def.leap {
         entity.insert((
             Leaper {
@@ -407,7 +527,13 @@ fn attach_enemy_visuals(
             let model = spawn_model(&mut commands, lib, &behaviour.model);
             commands
                 .entity(model)
-                .insert((enemy_model_transform(), EnemyModel));
+                .insert((
+                    enemy_model_transform().with_scale(Vec3::splat(behaviour.scale)),
+                    EnemyModel,
+                ));
+            if let Some(tint) = behaviour.tint {
+                commands.entity(model).insert(tint.model_tint());
+            }
             commands.entity(entity).insert((
                 BodyMotion::new(model, entity.index_u32()),
                 PartMotion::new(entity.index_u32()),
@@ -550,6 +676,9 @@ pub(crate) fn fire_pattern(
         let entity = spawn_bullet(commands, &shot, assets);
         if let Some(turn_rate) = kind.homing_turn_rate() {
             commands.entity(entity).insert(Homing { turn_rate });
+        }
+        if let Some(fuse) = &fire.fuse {
+            commands.entity(entity).insert(crate::tactics::Fuse::new(fuse));
         }
     }
 }
@@ -700,6 +829,10 @@ mod tests {
             model: "enemy_drone".to_string(),
             captive: None,
             leap: None,
+            dash: None,
+            split: None,
+            scale: 1.0,
+            tint: None,
         }
     }
 
@@ -731,6 +864,10 @@ mod tests {
     fn leaper_def(speed: f32) -> EnemyDef {
         EnemyDef {
             leap: Some(LEAP),
+            dash: None,
+            split: None,
+            scale: 1.0,
+            tint: None,
             ..simple_def(PathDef::Ground { speed }, None)
         }
     }
@@ -909,6 +1046,7 @@ mod tests {
             interval: 1.1,
             start_delay: 1.0,
             bullet: BulletKind::Orb,
+            fuse: None,
         };
         // Like the desert ambusher: arrives after its start delay.
         let path = PathDef::FromDepth {
@@ -938,6 +1076,7 @@ mod tests {
             interval: 0.1,
             start_delay: 0.0,
             bullet: BulletKind::Orb,
+            fuse: None,
         };
         // Far above the plane for the whole test.
         let path = PathDef::FromDepth {
@@ -980,6 +1119,7 @@ mod tests {
             interval: 1.0,
             start_delay: 0.0,
             bullet: kind,
+            fuse: None,
         }
     }
 
@@ -1033,8 +1173,8 @@ mod tests {
         let orb = fired_speed(BulletKind::Orb);
         let dart = fired_speed(BulletKind::Dart);
 
-        assert!((orb - 5.0).abs() < 1e-4, "orb speed {orb}");
-        assert!((dart - 7.0).abs() < 1e-4, "dart speed {dart}");
-        assert!(dart > orb, "the dart's 1.4x pattern speed applies");
+        assert!((orb - 6.5).abs() < 1e-4, "orb speed {orb}");
+        assert!((dart - 7.25).abs() < 1e-4, "dart speed {dart}");
+        assert!(dart > orb, "darts stay the fastest shot");
     }
 }

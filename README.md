@@ -50,13 +50,19 @@ The game finds `assets/` through `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (s
 The game pauses automatically when the window loses focus or a gamepad is disconnected.
 The pointer is captured during play. Escape pauses and releases it, and pressing Escape again resumes and captures it. Victory and game over also release the pointer.
 
-**Graze and parry.** Fly close to an enemy bullet to earn graze charge. Focus shows the white hitbox and the cyan graze ring. At 50% charge, wait until enemy bullets are near the ship and press Parry to send them back. The pulse reaches 7 units around the ship and keeps reflecting every enemy shot that enters it for three seconds, shown by the cyan ring around the ship. A lightning pickup adds 25% charge.
+**Graze and parry.** Fly close to an enemy bullet to earn graze charge. Focus shows the white hitbox and the cyan graze ring. At 50% charge (35% with the Overcharge upgrade), wait until enemy bullets are near the ship and press Parry to send them back. The pulse reaches 7 units around the ship and keeps reflecting every enemy shot that enters it for three seconds, shown by the cyan ring around the ship. A lightning pickup adds 25% charge.
 
 **Gun heat.** Every volley heats the guns, and the hotter they get the more slowly they fire. At full heat they overheat and stay silent until they have cooled to 30 %. Heat only drains while you release fire, so pause between bursts. The HEAT bar in the HUD shows the level.
 
-**Rockets.** Enemy rockets, both the red homing missiles and the yellow-tipped tank rockets, can be shot down for a small score bonus.
+**Rockets and mines.** Enemy rockets, both the red homing missiles and the yellow-tipped tank rockets, can be shot down for a small score bonus. So can mines: rockets that slow to a stop, blink faster and faster and burst into a ring. A parried mine is defused.
 
-**Pickups.** The double chevrons upgrade the weapon, the lightning bolt charges graze, and the plus sign grants an extra life. The six weapons are Pulse, Trident, Fan, Twin Lance, Crossfire and Storm.
+**Pickups.** The double chevrons upgrade the weapon, the lightning bolt charges graze, and the plus sign grants an extra life. The six weapons are Pulse, Trident, Fan, Twin Lance, Crossfire and Storm, and each fires shots of its own colour and shape.
+
+**Upgrade gates.** Three times a level, three hexagonal badges drift in, top, middle and bottom, and the HUD lists what each one gives. Fly into one to keep it for the rest of the run; the other two dissolve. The upgrades are Coolant (guns heat 40% slower), Magnet (powerups are pulled in), Overcharge (parry costs 35%), Graze Amp (graze charges 50% faster), Plating (a shield that absorbs one hit and recharges in 20 s), Seekers (homing missiles every fourth volley) and Heavy Rounds (+1 damage per shot). Once all are taken, gates offer an extra life, a weapon level or a full graze meter instead.
+
+**Enemy tactics.** Besides weaving and diving in from the background, enemies park and fire, loop the loop, zigzag, swoop down through the playfield, shudder and then dash straight at you, lay mines, or burst into a brood when killed. Variants of one model wear their own colours.
+
+The camera reframes each section, looking down on the landscape, swinging behind the ship to look ahead along the flight or pulling back, while always keeping the whole playfield in view.
 
 The sky drifts and changes with the wind, the sandstorm blows in gusts across several layers of dust, and sand whirls up under anything that flies low or drives over the dunes.
 
@@ -76,7 +82,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-- **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. A `Flock` event spawns an optional leader and its members in a `Line`, `Vee` or `Cluster` formation; ground enemies can carry a `leap`. The desert's boss is `boss` (the sandworm), the savanna's `herd_leader`. The next level is then handed over mid-flight: its clock starts at 0, its ground and `biome` are spliced in on the first terrain chunk boundary at least 96 units ahead, just out of sight. Checkpoints and Continue stay in the current level; the title screen always starts in the desert. **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** or **N** (debug builds only) ends the current level at once, to try the handoff; on a Mac keyboard the F-keys need **fn** held.
+- **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. A `Flock` event spawns an optional leader and its members in a `Line`, `Vee` or `Cluster` formation; ground enemies can carry a `leap`. Enemy paths are `Straight`, `Sine`, `Weave`, `FromDepth`, `Ground`, `Hold`, `Loop`, `Zigzag` and `Arc`; an enemy can also `dash`, `split` into another enemy, fire mines with a `fuse`, and set its model `scale` and `tint`. A `PerkGate` event opens an upgrade gate, each section can set a `camera` framing (`pitch_deg`, `yaw_deg`, `zoom`), and a `Camera` event reframes it in between. The desert's boss is `boss` (the sandworm), the savanna's `herd_leader`. The next level is then handed over mid-flight: its clock starts at 0, its ground and `biome` are spliced in on the first terrain chunk boundary at least 96 units ahead, just out of sight. Checkpoints and Continue stay in the current level; the title screen always starts in the desert. **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** or **N** (debug builds only) ends the current level at once, to try the handoff; on a Mac keyboard the F-keys need **fn** held.
 - **Automated screenshots** (debug builds only): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, `SPACESHOOTER_CAPTURE_SECTION=4` then jumps to that section of the next level, `SPACESHOOTER_CAPTURE_BOSS_HP=0.3` sets the boss to that share of its health to show later phases, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate.
 - **Graphics:** the source files are in `art/blender/` and the exported GLB models in `assets/models/`. A model is replaced by exporting a new `assets/models/<name>.glb`, with no code changes needed. Third-party assets are credited in [assets/CREDITS.md](assets/CREDITS.md).
 
@@ -86,11 +92,12 @@ cargo clippy --all-targets
 |---|---|
 | `src/core` | Shared types (`PlanePos`, `Collider`), geometry, camera fit |
 | `src/combat` | Bullets, weapons, bullet patterns, hit detection |
-| `src/mechanics` | Lives, score, graze, parry, powerups, wingmen |
+| `src/mechanics` | Lives, score, graze, parry, powerups, upgrade gates and perks, wingmen |
 | `src/enemies.rs`, `src/flock.rs` | Enemy paths, firing and leaping; flocks, formations and break-up |
+| `src/tactics.rs` | Enemy tactics: dashing, splitting and mines |
 | `src/boss` | The sandworm and the herd leader |
 | `src/level` | Level data, timeline and checkpoints, terrain profile, biome map, campaign handoff |
-| `src/render` | Scene, lighting, models, terrain mesh |
+| `src/render` | Scene, camera framing, lighting, models and liveries, projectiles, terrain mesh |
 | `src/audio.rs` | Sound effects triggered by gameplay events |
 | `src/ui` | Title screen (`menu.rs`) and the temporary HUD and overlays (`temp.rs`, replaced in Task 16) |
 | `assets/` | Level data, GLB models, textures, skies |

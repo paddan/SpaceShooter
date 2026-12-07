@@ -71,6 +71,9 @@ fn handle_player_hits(
     bullets: Query<(Entity, &Bullet, &PlanePos)>,
     players: Query<Entity, With<Player>>,
     mut next: ResMut<NextState<AppState>>,
+    mut perks: Option<ResMut<crate::mechanics::perks::Perks>>,
+    mut broken: MessageWriter<crate::mechanics::perks::ShieldBroken>,
+    mut sound: MessageWriter<crate::audio::SoundCue>,
 ) {
     // Read every hit so no stale message is processed later, but only the
     // first one while the ship is on the field counts.
@@ -84,6 +87,20 @@ fn handle_player_hits(
     let Some(hit_pos) = first_hit else {
         return;
     };
+
+    if let Some(perks) = perks.as_deref_mut()
+        && crate::mechanics::perks::shield_absorbs_hit(
+            &mut commands,
+            perks,
+            hit_pos,
+            bullets.iter().map(|(entity, bullet, pos)| (entity, bullet.faction, pos.curr)),
+            players.iter(),
+        )
+    {
+        broken.write(crate::mechanics::perks::ShieldBroken { pos: hit_pos });
+        sound.write(crate::audio::SoundCue::Parry);
+        return;
+    }
 
     lives.0 = lives.0.saturating_sub(1);
     weapon.0 = weapon.0.saturating_sub(1).max(1);
@@ -202,6 +219,14 @@ pub fn reset_run(world: &mut World) {
     reset_run_resources(world);
     world.insert_resource(WeaponLevel::default());
     world.insert_resource(ParryState::default());
+    world.insert_resource(crate::mechanics::perks::Perks::default());
+    let badges: Vec<Entity> = world
+        .query_filtered::<Entity, With<crate::mechanics::perks::PerkPickup>>()
+        .iter(world)
+        .collect();
+    for entity in badges {
+        world.despawn(entity);
+    }
 }
 
 /// Restores lives, score, graze and the respawn window.
@@ -305,6 +330,25 @@ mod tests {
 
         assert_eq!(app.world().resource::<Lives>().0, 2);
         assert_eq!(app.world().resource::<WeaponLevel>().0, 2);
+    }
+
+    #[test]
+    fn plating_shield_absorbs_a_hit_once() {
+        use crate::mechanics::perks::{Perk, Perks};
+        let mut app = test_app();
+        app.insert_resource(Lives(3));
+        app.world_mut().resource_mut::<Perks>().take(Perk::Plating);
+        let near = spawn_enemy_bullet(&mut app, Vec2::new(1.0, 0.0));
+
+        hit(&mut app, Vec2::ZERO);
+        tick(&mut app);
+        assert_eq!(app.world().resource::<Lives>().0, 3, "the shield took the hit");
+        assert!(!app.world().resource::<Perks>().shield_up);
+        assert!(app.world().get_entity(near).is_err(), "bullets around the hit are cleared");
+
+        hit(&mut app, Vec2::ZERO);
+        tick(&mut app);
+        assert_eq!(app.world().resource::<Lives>().0, 2, "the next hit costs a life");
     }
 
     #[test]

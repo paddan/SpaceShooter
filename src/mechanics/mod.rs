@@ -6,6 +6,7 @@
 pub mod graze;
 pub mod lives;
 pub mod parry;
+pub mod perks;
 pub mod powerups;
 pub mod score;
 pub mod wingmen;
@@ -23,6 +24,7 @@ impl Plugin for MechanicsPlugin {
             score::ScorePlugin,
             graze::GrazePlugin,
             parry::ParryPlugin,
+            perks::PerkPlugin,
             powerups::PowerupPlugin,
             wingmen::WingmanPlugin,
         ));
