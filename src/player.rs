@@ -30,6 +30,12 @@ pub struct PlayerConfig {
     pub speed: f32,
     /// Movement speed while focus mode is held.
     pub focus_speed: f32,
+    /// Top speed when steering with the mouse. Higher than `speed` so the
+    /// ship keeps up with the hand, but still below one collision diameter
+    /// per fixed tick so it cannot skip over bullets.
+    pub mouse_speed: f32,
+    /// Top mouse steering speed while focus mode is held.
+    pub mouse_focus_speed: f32,
     /// Radius of the player's hitbox.
     pub hitbox_radius: f32,
     /// How far from the playfield edge the ship centre may travel.
@@ -41,6 +47,8 @@ impl Default for PlayerConfig {
         Self {
             speed: 11.0,
             focus_speed: 5.0,
+            mouse_speed: 36.0,
+            mouse_focus_speed: 12.0,
             hitbox_radius: 0.15,
             edge_margin: 0.5,
         }
@@ -107,18 +115,27 @@ fn move_player(
 /// takes over, so a bumped desk does not move the ship.
 pub const MOUSE_ACTIVATION_PX: f32 = 40.0;
 
+/// How far (in world units) the locked virtual pointer may run ahead of
+/// the ship. Without this leash a fast flick builds up a backlog the ship
+/// keeps chasing after the hand has stopped or turned, which reads as lag.
+pub const MOUSE_LEASH: f32 = 1.0;
+
 /// Moves the ship one fixed step towards a mouse `target`.
 ///
-/// The ship never moves faster than the keyboard speed (or the focus speed
-/// while focus is held), so the mouse cannot teleport through bullets.
+/// The step is capped at [`PlayerConfig::mouse_speed`] (or
+/// [`PlayerConfig::mouse_focus_speed`] while focus is held), so the mouse
+/// cannot teleport through bullets.
 pub fn mouse_step(pos: Vec2, target: Vec2, focus: bool, dt: f32, cfg: &PlayerConfig) -> Vec2 {
-    let speed = if focus { cfg.focus_speed } else { cfg.speed };
+    let speed = if focus { cfg.mouse_focus_speed } else { cfg.mouse_speed };
     let max_step = speed * dt;
     if max_step <= 0.0 {
         return pos;
     }
-    let input = ((target - pos) / max_step).clamp_length_max(1.0);
-    step_player(pos, input, focus, dt, cfg)
+    let limit = Vec2::new(
+        PLAY_HALF_W - cfg.edge_margin,
+        PLAY_HALF_H - cfg.edge_margin,
+    );
+    (pos + (target - pos).clamp_length_max(max_step)).clamp(-limit, limit)
 }
 
 /// Accumulates motion between render frames and fixed movement ticks.
@@ -198,7 +215,7 @@ fn mouse_controls_player(
     let limit = Vec2::new(PLAY_HALF_W - cfg.edge_margin, PLAY_HALF_H - cfg.edge_margin);
     let target = if cursor.grab_mode == CursorGrabMode::Locked {
         let anchor = state.target.unwrap_or(pos.curr).clamp(-limit, limit);
-        if delta == Vec2::ZERO {
+        let target = if delta == Vec2::ZERO {
             anchor
         } else {
             let (Some(bounds), Ok(viewport)) = (
@@ -210,7 +227,9 @@ fn mouse_controls_player(
             let cursor = (viewport + delta).clamp(bounds.min, bounds.max);
             cursor_to_playfield(camera, transform, cursor)
                 .map_or(anchor, |target| target.clamp(-limit, limit))
-        }
+        };
+        // Leash the pointer to the ship so a backlog never builds up.
+        (pos.curr + (target - pos.curr).clamp_length_max(MOUSE_LEASH)).clamp(-limit, limit)
     } else {
         let Some(target) = window
             .cursor_position()
@@ -410,9 +429,18 @@ mod tests {
         let c = PlayerConfig::default();
         let dt = 1.0 / 120.0;
         let next = mouse_step(Vec2::ZERO, Vec2::new(10.0, 0.0), false, dt, &c);
-        assert!((next.x - c.speed * dt).abs() < 1e-5, "{next:?}");
+        assert!((next.x - c.mouse_speed * dt).abs() < 1e-5, "{next:?}");
         let focused = mouse_step(Vec2::ZERO, Vec2::new(10.0, 0.0), true, dt, &c);
-        assert!((focused.x - c.focus_speed * dt).abs() < 1e-5, "{focused:?}");
+        assert!((focused.x - c.mouse_focus_speed * dt).abs() < 1e-5, "{focused:?}");
+    }
+
+    #[test]
+    fn mouse_step_cannot_skip_a_bullet() {
+        // One tick must stay shorter than the smallest player+bullet overlap.
+        let c = PlayerConfig::default();
+        let step = c.mouse_speed / crate::core::FIXED_HZ as f32;
+        let smallest_overlap = 2.0 * (c.hitbox_radius + crate::combat::weapons::BULLET_RADIUS);
+        assert!(step < smallest_overlap, "{step} >= {smallest_overlap}");
     }
 
     #[test]
@@ -475,13 +503,14 @@ mod tests {
             .id();
 
         world.run_system_once(mouse_controls_player).unwrap();
-        assert_eq!(world.get::<PlanePos>(player).unwrap().curr.x, 15.5);
+        // The pointer is leashed to the ship, so a huge flick moves one leash.
+        assert_eq!(world.get::<PlanePos>(player).unwrap().curr.x, MOUSE_LEASH);
 
         let mut mouse = world.resource_mut::<MouseControl>();
         mouse.delta = Vec2::new(-50.0, 0.0);
         mouse.travel_this_tick = 50.0;
         world.run_system_once(mouse_controls_player).unwrap();
-        assert!(world.get::<PlanePos>(player).unwrap().curr.x < 15.5);
+        assert!(world.get::<PlanePos>(player).unwrap().curr.x < MOUSE_LEASH);
     }
 
     #[test]
