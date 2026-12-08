@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::time::Fixed;
 use serde::Deserialize;
 
-use crate::combat::weapons::{MAX_WEAPON_LEVEL, WeaponLevel};
+use crate::combat::weapons::{MAX_WEAPON_LEVEL, WeaponLevel, WeaponSurplus, upgrade_weapon};
 use crate::combat::EnemyKilled;
 use crate::core::{Depth, GameSet, PLAY_HALF_W, PlanePos};
 use crate::enemies::SwarmRegistry;
@@ -106,24 +106,25 @@ pub fn spawn_powerup(
 /// Grants the effect of a collected powerup.
 ///
 /// * `Weapon` raises the weapon level by one up to [`MAX_WEAPON_LEVEL`]; at the
-///   cap it awards [`WEAPON_FULL_SCORE`] instead.
+///   cap it banks [`WeaponSurplus`] (overdrive and a surplus stack) and awards
+///   [`WEAPON_FULL_SCORE`].
 /// * `Graze` restores [`GRAZE_POWERUP_GAIN`] meter energy, capped at
 ///   [`GRAZE_METER_MAX`].
 /// * `ExtraLife` grants one life, capped at [`Lives::MAX`](crate::mechanics::lives::MAX_LIVES).
 pub fn apply_powerup(
     kind: PowerupKind,
     weapon: &mut WeaponLevel,
+    surplus: &mut WeaponSurplus,
     graze: &mut GrazeMeter,
     lives: &mut Lives,
     score: &mut Score,
 ) {
     match kind {
         PowerupKind::Weapon => {
-            if weapon.0 < MAX_WEAPON_LEVEL {
-                weapon.0 += 1;
-            } else {
+            if weapon.0 >= MAX_WEAPON_LEVEL {
                 add_score(score, WEAPON_FULL_SCORE);
             }
+            upgrade_weapon(weapon, surplus);
         }
         PowerupKind::Graze => {
             graze.value = (graze.value + GRAZE_POWERUP_GAIN).min(GRAZE_METER_MAX);
@@ -291,6 +292,7 @@ fn swarm_kill_rewards(
 fn collect_powerups(
     mut commands: Commands,
     mut weapon: ResMut<WeaponLevel>,
+    mut surplus: ResMut<WeaponSurplus>,
     mut graze: ResMut<GrazeMeter>,
     mut lives: ResMut<Lives>,
     mut score: ResMut<Score>,
@@ -309,7 +311,7 @@ fn collect_powerups(
             continue;
         }
 
-        apply_powerup(powerup.0, &mut weapon, &mut graze, &mut lives, &mut score);
+        apply_powerup(powerup.0, &mut weapon, &mut surplus, &mut graze, &mut lives, &mut score);
         collected.write(PowerupCollected(powerup.0));
         commands.entity(entity).despawn();
     }
@@ -410,6 +412,7 @@ mod tests {
     #[test]
     fn weapon_powerup_levels_up_and_caps_with_score() {
         let mut weapon = WeaponLevel(MAX_WEAPON_LEVEL - 1);
+        let mut surplus = WeaponSurplus::default();
         let mut graze = GrazeMeter::default();
         let mut lives = Lives(3);
         let mut score = Score {
@@ -420,6 +423,7 @@ mod tests {
         apply_powerup(
             PowerupKind::Weapon,
             &mut weapon,
+            &mut surplus,
             &mut graze,
             &mut lives,
             &mut score,
@@ -430,6 +434,7 @@ mod tests {
         apply_powerup(
             PowerupKind::Weapon,
             &mut weapon,
+            &mut surplus,
             &mut graze,
             &mut lives,
             &mut score,
@@ -439,6 +444,8 @@ mod tests {
             score.points, 2000,
             "a weapon powerup at max level awards 1000 times the multiplier"
         );
+        assert_eq!(surplus.stacks, 1, "and banks a surplus stack");
+        assert!(surplus.overdrive_active(), "and starts overdrive");
     }
 
     #[test]
@@ -451,6 +458,7 @@ mod tests {
         apply_powerup(
             PowerupKind::Graze,
             &mut weapon,
+            &mut WeaponSurplus::default(),
             &mut graze,
             &mut lives,
             &mut score,
@@ -469,6 +477,7 @@ mod tests {
         apply_powerup(
             PowerupKind::ExtraLife,
             &mut weapon,
+            &mut WeaponSurplus::default(),
             &mut graze,
             &mut lives,
             &mut score,

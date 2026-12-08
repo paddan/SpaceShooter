@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use crate::boss::BossHealth;
 use crate::combat::PlayerHit;
-use crate::combat::weapons::{WeaponHeat, WeaponLevel};
+use crate::combat::weapons::{MAX_SURPLUS, WeaponHeat, WeaponLevel, WeaponSurplus};
 use crate::mechanics::graze::{GRAZE_GAIN, GRAZE_METER_MAX, GrazeEvent, GrazeMeter};
 use crate::mechanics::lives::{Lives, continue_game};
 use crate::core::PlanePos;
@@ -318,6 +318,7 @@ fn update_hud(
     lives: Res<Lives>,
     score: Res<Score>,
     weapon: Res<WeaponLevel>,
+    surplus: Res<WeaponSurplus>,
     graze: Res<GrazeMeter>,
     parry_state: Res<ParryState>,
     perks: Option<Res<Perks>>,
@@ -335,13 +336,15 @@ fn update_hud(
     >,
 ) {
     if let Ok((mut text, mut color)) = heat_text.single_mut() {
-        let (line, wanted) = if heat.overheated {
-            ("HEAT  OVERHEATED - release fire to cool down", HEAT_HOT)
+        let (line, wanted) = if surplus.overdrive_active() {
+            (format!("OVERDRIVE {:.1}s - no heat", surplus.overdrive), GRAZE_CYAN)
+        } else if heat.overheated {
+            ("HEAT  OVERHEATED - release fire to cool down".to_string(), HEAT_HOT)
         } else {
-            ("HEAT", DIM)
+            ("HEAT".to_string(), DIM)
         };
         if text.0 != line {
-            text.0 = line.to_string();
+            text.0 = line;
         }
         if color.0 != wanted {
             color.0 = wanted;
@@ -362,9 +365,19 @@ fn update_hud(
     let ready = graze.value >= cost && parry_state.cooldown <= 0.0;
 
     if let Ok(mut text) = status.single_mut() {
+        let surplus_tag = if surplus.stacks > 0 {
+            format!(" +{}", surplus.stacks)
+        } else {
+            String::new()
+        };
         let line = format!(
-            "LIVES {}   SCORE {}   {} {}   x{:.2}",
-            lives.0, score.points, weapon.name(), weapon.clamped_level(), score.multiplier
+            "LIVES {}   SCORE {}   {} {}{}   x{:.2}",
+            lives.0,
+            score.points,
+            weapon.name(),
+            weapon.clamped_level(),
+            surplus_tag,
+            score.multiplier
         );
         if text.0 != line {
             text.0 = line;
@@ -414,6 +427,7 @@ fn toast_events(
     mut toast: ResMut<Toast>,
     lives: Res<Lives>,
     weapon: Res<WeaponLevel>,
+    surplus: Res<WeaponSurplus>,
     mut grazes: MessageReader<GrazeEvent>,
     mut parries: MessageReader<ParryFired>,
     mut hits: MessageReader<PlayerHit>,
@@ -436,6 +450,9 @@ fn toast_events(
     }
     for event in pickups.read() {
         next = Some(match event.0 {
+            PowerupKind::Weapon if surplus.overdrive_active() => {
+                format!("OVERDRIVE   SURPLUS {}/{MAX_SURPLUS}", surplus.stacks)
+            }
             PowerupKind::Weapon => format!("WEAPON   {}", weapon.name()),
             PowerupKind::Graze => format!("GRAZE +{GRAZE_POWERUP_GAIN:.0}"),
             PowerupKind::ExtraLife => "EXTRA LIFE".to_string(),

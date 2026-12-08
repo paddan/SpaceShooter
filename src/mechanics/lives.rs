@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 use bevy::time::Fixed;
 
-use crate::combat::weapons::{WeaponHeat, WeaponLevel};
+use crate::combat::weapons::{WeaponHeat, WeaponLevel, WeaponSurplus};
 use crate::combat::{Bullet, Faction, Invulnerable, PlayerHit};
 use crate::core::{GameSet, PLAY_HALF_H, PlanePos};
 use crate::level::terrain::{SPAWN_MARGIN, TERRAIN_CRASH_RADIUS, TerrainProfile};
@@ -65,6 +65,7 @@ fn handle_player_hits(
     mut hits: MessageReader<PlayerHit>,
     mut lives: ResMut<Lives>,
     mut weapon: ResMut<WeaponLevel>,
+    mut surplus: ResMut<WeaponSurplus>,
     mut graze: ResMut<GrazeMeter>,
     mut score: ResMut<Score>,
     mut respawn: ResMut<RespawnState>,
@@ -103,7 +104,10 @@ fn handle_player_hits(
     }
 
     lives.0 = lives.0.saturating_sub(1);
-    weapon.0 = weapon.0.saturating_sub(1).max(1);
+    // Surplus stacks banked at max level are spent before a weapon level.
+    if !surplus.absorb_hit() {
+        weapon.0 = weapon.0.saturating_sub(1).max(1);
+    }
     graze.value = 0.0;
     score.multiplier = 1.0;
 
@@ -218,6 +222,7 @@ pub fn reset_run(world: &mut World) {
     }
     reset_run_resources(world);
     world.insert_resource(WeaponLevel::default());
+    world.insert_resource(WeaponSurplus::default());
     world.insert_resource(ParryState::default());
     world.insert_resource(crate::mechanics::perks::Perks::default());
     let badges: Vec<Entity> = world
@@ -349,6 +354,22 @@ mod tests {
         hit(&mut app, Vec2::ZERO);
         tick(&mut app);
         assert_eq!(app.world().resource::<Lives>().0, 2, "the next hit costs a life");
+    }
+
+    #[test]
+    fn surplus_stacks_shield_the_weapon_level() {
+        use crate::combat::weapons::MAX_WEAPON_LEVEL;
+        let mut app = test_app();
+        app.insert_resource(Lives(3));
+        app.insert_resource(WeaponLevel(MAX_WEAPON_LEVEL));
+        app.insert_resource(WeaponSurplus { stacks: 2, overdrive: 3.0 });
+
+        hit(&mut app, Vec2::ZERO);
+        tick(&mut app);
+
+        assert_eq!(app.world().resource::<Lives>().0, 2);
+        assert_eq!(app.world().resource::<WeaponLevel>().0, MAX_WEAPON_LEVEL);
+        assert_eq!(*app.world().resource::<WeaponSurplus>(), WeaponSurplus::default());
     }
 
     #[test]

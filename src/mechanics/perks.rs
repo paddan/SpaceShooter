@@ -491,6 +491,7 @@ fn apply_instant_perks(
     mut chosen: MessageReader<PerkChosen>,
     mut lives: ResMut<crate::mechanics::lives::Lives>,
     mut weapon: ResMut<crate::combat::weapons::WeaponLevel>,
+    mut surplus: ResMut<crate::combat::weapons::WeaponSurplus>,
     mut graze: ResMut<crate::mechanics::graze::GrazeMeter>,
     mut sound: MessageWriter<crate::audio::SoundCue>,
 ) {
@@ -498,9 +499,7 @@ fn apply_instant_perks(
         sound.write(crate::audio::SoundCue::Rescue);
         match perk {
             Perk::Repair => lives.gain(),
-            Perk::Arsenal => {
-                weapon.0 = (weapon.0 + 1).min(crate::combat::weapons::MAX_WEAPON_LEVEL);
-            }
+            Perk::Arsenal => crate::combat::weapons::upgrade_weapon(&mut weapon, &mut surplus),
             Perk::Surge => graze.value = crate::mechanics::graze::GRAZE_METER_MAX,
             _ => {}
         }

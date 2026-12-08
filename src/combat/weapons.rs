@@ -52,6 +52,63 @@ impl WeaponLevel {
     }
 }
 
+/// Most surplus stacks a maxed weapon can hold.
+pub const MAX_SURPLUS: u8 = 3;
+/// Extra damage per surplus stack on the volley's heavy shots.
+pub const SURPLUS_HEAVY_DAMAGE: i32 = 1;
+/// Overdrive seconds one surplus pickup grants.
+pub const OVERDRIVE_SECS: f32 = 6.0;
+/// Overdrive time stacks up to this many seconds.
+pub const MAX_OVERDRIVE_SECS: f32 = 15.0;
+/// Fire interval multiplier while overdrive runs.
+pub const OVERDRIVE_INTERVAL: f32 = 0.7;
+
+/// What weapon upgrades beyond [`MAX_WEAPON_LEVEL`] are worth.
+///
+/// Every upgrade collected at max level:
+/// * starts or extends **overdrive**: no heat and faster fire for a few seconds;
+/// * adds a **surplus stack** (up to [`MAX_SURPLUS`]): each one gives the heavy
+///   shots more damage, and a hit drains the stacks instead of a weapon level.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct WeaponSurplus {
+    pub stacks: u8,
+    /// Seconds of overdrive left.
+    pub overdrive: f32,
+}
+
+impl WeaponSurplus {
+    /// Banks one upgrade collected at max level.
+    pub fn charge(&mut self) {
+        self.stacks = (self.stacks + 1).min(MAX_SURPLUS);
+        self.overdrive = (self.overdrive + OVERDRIVE_SECS).min(MAX_OVERDRIVE_SECS);
+    }
+
+    pub fn overdrive_active(&self) -> bool {
+        self.overdrive > 0.0
+    }
+
+    /// Extra damage for heavy shots.
+    pub fn heavy_bonus(&self) -> i32 {
+        i32::from(self.stacks) * SURPLUS_HEAVY_DAMAGE
+    }
+
+    /// Takes a hit: drains every stack and returns whether one was there to
+    /// shield the weapon level. Overdrive ends as well.
+    pub fn absorb_hit(&mut self) -> bool {
+        self.overdrive = 0.0;
+        std::mem::take(&mut self.stacks) > 0
+    }
+}
+
+/// Raises the weapon one level, or banks surplus at the cap.
+pub fn upgrade_weapon(weapon: &mut WeaponLevel, surplus: &mut WeaponSurplus) {
+    if weapon.0 < MAX_WEAPON_LEVEL {
+        weapon.0 += 1;
+    } else {
+        surplus.charge();
+    }
+}
+
 /// Heat one volley adds; the meter runs from 0 (cold) to 1 (overheated).
 pub const HEAT_PER_VOLLEY: f32 = 0.011;
 /// Heat lost per second while the trigger is released or the guns are
@@ -203,6 +260,27 @@ mod tests {
         let hot = WeaponHeat { value: 0.9, overheated: false };
         assert!(warm.interval_multiplier() > 1.0);
         assert!(hot.interval_multiplier() > warm.interval_multiplier());
+    }
+
+    #[test]
+    fn upgrades_past_max_bank_surplus_and_overdrive() {
+        let mut weapon = WeaponLevel(MAX_WEAPON_LEVEL - 1);
+        let mut surplus = WeaponSurplus::default();
+        upgrade_weapon(&mut weapon, &mut surplus);
+        assert_eq!((weapon.0, surplus.stacks), (MAX_WEAPON_LEVEL, 0));
+        assert!(!surplus.overdrive_active());
+
+        for _ in 0..10 {
+            upgrade_weapon(&mut weapon, &mut surplus);
+        }
+        assert_eq!(weapon.0, MAX_WEAPON_LEVEL);
+        assert_eq!(surplus.stacks, MAX_SURPLUS);
+        assert_eq!(surplus.heavy_bonus(), i32::from(MAX_SURPLUS) * SURPLUS_HEAVY_DAMAGE);
+        assert_eq!(surplus.overdrive, MAX_OVERDRIVE_SECS);
+
+        assert!(surplus.absorb_hit());
+        assert_eq!(surplus, WeaponSurplus::default());
+        assert!(!surplus.absorb_hit(), "no stacks left to shield the level");
     }
 
     #[test]

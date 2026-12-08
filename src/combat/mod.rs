@@ -486,6 +486,7 @@ fn orient_shots(mut shots: Query<(&Bullet, &mut Transform)>) {
 fn player_fire(
     time: Res<Time<Fixed>>,
     level: Res<weapons::WeaponLevel>,
+    mut surplus: ResMut<weapons::WeaponSurplus>,
     mut heat: ResMut<weapons::WeaponHeat>,
     mut triggers: ResMut<crate::input::TriggerState>,
     assets: Res<BulletAssets>,
@@ -497,6 +498,11 @@ fn player_fire(
     mut volleys: Local<u32>,
 ) {
     let dt = time.delta_secs();
+    // Overdrive keeps the guns cold and counts down whether or not they fire.
+    if surplus.overdrive_active() {
+        surplus.overdrive = (surplus.overdrive - dt).max(0.0);
+        *heat = weapons::WeaponHeat::default();
+    }
     let player = players.iter().next();
     let tapped = std::mem::take(&mut triggers.fire_tapped);
     let held = player.is_some_and(|(actions, _)| {
@@ -515,9 +521,14 @@ fn player_fire(
     if *cooldown > 0.0 {
         return;
     }
-    *cooldown = level.fire_interval() * heat.interval_multiplier();
+    let overdrive = surplus.overdrive_active();
+    *cooldown = level.fire_interval()
+        * heat.interval_multiplier()
+        * if overdrive { weapons::OVERDRIVE_INTERVAL } else { 1.0 };
     let perks = perks.as_deref();
-    heat.add_scaled_volley(perks.map_or(1.0, |perks| perks.heat_factor()));
+    if !overdrive {
+        heat.add_scaled_volley(perks.map_or(1.0, |perks| perks.heat_factor()));
+    }
     sound.write(crate::audio::SoundCue::Shot);
     let bonus = perks.map_or(0, |perks| perks.bonus_damage());
     *volleys = volleys.wrapping_add(1);
@@ -528,7 +539,12 @@ fn player_fire(
     use crate::render::projectiles::ShotStyle;
     let weapon_level = level.clamped_level();
     for mut shot in weapons::player_volley(weapon_level, origin) {
-        let style = ShotStyle::for_volley(weapon_level, shot.damage > weapons::BULLET_DAMAGE);
+        let heavy = shot.damage > weapons::BULLET_DAMAGE;
+        let style = ShotStyle::for_volley(weapon_level, heavy);
+        if heavy && surplus.stacks > 0 {
+            shot.damage += surplus.heavy_bonus();
+            shot.radius *= 1.0 + 0.12 * f32::from(surplus.stacks);
+        }
         if bonus > 0 {
             shot.damage += bonus;
             shot.radius *= 1.2;
@@ -566,6 +582,7 @@ impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<weapons::WeaponLevel>()
             .init_resource::<weapons::WeaponHeat>()
+            .init_resource::<weapons::WeaponSurplus>()
 
             .init_resource::<BulletAssets>()
             .add_message::<EnemyKilled>()
