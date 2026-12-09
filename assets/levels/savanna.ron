@@ -154,6 +154,29 @@
         (t: 201.0, kind: Spawn(enemy: "loop_flyer", at: (17.5, 2.0), count: 6, spacing: (0.0, 0.0), interval: 0.28)),
         (t: 223.0, kind: Spawn(enemy: "zig_hornet", at: (18.0, 4.0), count: 10, spacing: (0.7, 0.0), interval: 0.13)),
 
+        // Hunters: locust swarms that chase the ship, vultures that stoop
+        // from the top of the screen and poachers that snipe from the grass.
+        (t: 16.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
+        (t: 24.5, kind: Spawn(enemy: "locust", at: (18.0, 3.5), count: 10, spacing: (0.0, 0.0), interval: 0.09)),
+        (t: 33.0, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 2, spacing: (0.0, 0.0), interval: 1.1)),
+        (t: 48.5, kind: Spawn(enemy: "locust", at: (18.0, -1.0), count: 14, spacing: (0.0, 0.0), interval: 0.08)),
+        (t: 58.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 2, spacing: (0.0, 0.0), interval: 1.4)),
+        (t: 64.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 2, spacing: (0.0, 0.0), interval: 0.9)),
+        (t: 83.5, kind: Spawn(enemy: "locust", at: (18.0, 4.5), count: 16, spacing: (0.0, 0.0), interval: 0.07)),
+        (t: 91.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 1.2)),
+        (t: 105.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 3, spacing: (0.0, 0.0), interval: 0.8)),
+        (t: 111.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 1.1)),
+        (t: 127.5, kind: Spawn(enemy: "locust", at: (18.0, 2.5), count: 18, spacing: (0.0, 0.0), interval: 0.07)),
+        (t: 141.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 3, spacing: (0.0, 0.0), interval: 0.7)),
+        (t: 151.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 4, spacing: (0.0, 0.0), interval: 1.0)),
+        (t: 163.5, kind: Spawn(enemy: "locust", at: (18.0, 0.5), count: 20, spacing: (0.0, 0.0), interval: 0.06)),
+        (t: 176.0, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 4, spacing: (0.0, 0.0), interval: 0.7)),
+        (t: 188.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 4, spacing: (0.0, 0.0), interval: 0.9)),
+        (t: 197.5, kind: Spawn(enemy: "locust", at: (18.0, 5.0), count: 20, spacing: (0.0, 0.0), interval: 0.06)),
+        (t: 210.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 4, spacing: (0.0, 0.0), interval: 0.6)),
+        (t: 216.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 5, spacing: (0.0, 0.0), interval: 0.8)),
+        (t: 227.5, kind: Spawn(enemy: "locust", at: (18.0, 3.0), count: 16, spacing: (0.0, 0.0), interval: 0.06)),
+
         (t: 232.0, kind: Boss),
     ],
     terrain: (
@@ -233,6 +256,52 @@
         ],
     )),
     enemies: {
+        // A locust: small and weak, but a swarm chases the ship for a few
+        // seconds, each on its own jittery course, and stings on contact.
+        "locust": (
+            hp: 1,
+            radius: 0.35,
+            score: 30,
+            path: Straight(vel: (-6.5, 0.0)),
+            fire: None,
+            drop: Some(Graze),
+            model: "flock_flyer",
+            captive: None,
+            scale: 0.6,
+            tint: Some((color: (0.45, 1.5, 0.15), glow: (0.3, 0.6, 0.0))),
+            locust: Some((speed: 6.5, turn: 2.2, chase: 4.5)),
+        ),
+        // A vulture: glides in along the top, shudders and stoops through
+        // where the ship was, then climbs out of sight.
+        "vulture": (
+            hp: 6,
+            radius: 0.75,
+            score: 320,
+            path: Sine(vel: (-4.5, 0.0), amp: 0.4, freq: 0.4),
+            fire: None,
+            drop: Some(Weapon),
+            model: "flock_matriarch",
+            captive: None,
+            scale: 1.35,
+            tint: Some((color: (0.2, 0.16, 0.14), glow: (0.12, 0.0, 0.0))),
+            stoop: Some((after: 2.3, windup: 0.55, speed: 15.0)),
+        ),
+        // A poacher: creeps through the tall grass out of reach, rises,
+        // tracks the ship with a red sight line that locks before the shot,
+        // fires one fast dart and ducks again.
+        "poacher": (
+            hp: 5,
+            radius: 0.6,
+            score: 350,
+            path: Ground(speed: 4.6),
+            fire: None,
+            drop: Some(Weapon),
+            model: "ground_tank",
+            captive: None,
+            scale: 0.6,
+            tint: Some((color: (0.9, 0.8, 0.45), glow: (0.0, 0.0, 0.0))),
+            snipe: Some((hide: 1.8, aim: 1.2, shot_speed: 17.0)),
+        ),
         // Orange flyers that loop the loop.
         "loop_flyer": (
             hp: 2,
@@ -352,7 +421,7 @@
             radius: 0.5,
             score: 60,
             path: Sine(vel: (-5.5, 0.0), amp: 0.6, freq: 0.35),
-            fire: Some((pattern: Aimed(count: 1, spread_deg: 0.0, speed: 6.0), interval: 2.2, start_delay: 1.2, bullet: Orb)),
+            fire: Some((pattern: Aimed(count: 1, spread_deg: 0.0, speed: 6.5), interval: 1.8, start_delay: 1.0, bullet: Orb)),
             drop: Some(Graze),
             model: "flock_flyer",
             captive: None,

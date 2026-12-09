@@ -66,6 +66,22 @@ pub enum PathDef {
     /// Dives `drop` below the spawn height and climbs back over `secs`, a
     /// swooping arc, then flies on at `vel`.
     Arc { vel: Vec2, drop: f32, secs: f32 },
+    /// A quadratic curve from the spawn through control point `via` to `to`
+    /// (both relative to the spawn) over `secs`, then straight on along the
+    /// curve's last direction. A stooping vulture flies one.
+    Curve { via: Vec2, to: Vec2, secs: f32 },
+}
+
+/// Point and velocity on a [`PathDef::Curve`] `t` seconds in, relative to
+/// its start.
+pub fn curve_point(via: Vec2, to: Vec2, secs: f32, t: f32) -> Vec2 {
+    let secs = secs.max(1e-3);
+    let u = t / secs;
+    if u <= 1.0 {
+        2.0 * (1.0 - u) * u * via + u * u * to
+    } else {
+        to + 2.0 * (to - via) / secs * (t - secs)
+    }
 }
 
 /// A triangle wave in -1..1 with period 1, starting at 0 and rising.
@@ -128,6 +144,7 @@ pub fn path_pos(path: &PathDef, spawn: Vec2, t: f32) -> (Vec2, f32) {
             let offset = Vec2::Y * -*drop * (std::f32::consts::PI * u).sin();
             (spawn + *vel * t + offset, 0.0)
         }
+        PathDef::Curve { via, to, secs } => (spawn + curve_point(*via, *to, *secs, t), 0.0),
         PathDef::Hold {
             vel,
             stop_x,
@@ -197,6 +214,15 @@ pub struct EnemyDef {
     /// Livery: recolours the model so variants of one model read apart.
     #[serde(default)]
     pub tint: Option<TintDef>,
+    /// Chases the player as part of a locust swarm and stings on contact.
+    #[serde(default)]
+    pub locust: Option<crate::hunters::LocustDef>,
+    /// Circles, then stoops down through the player and climbs away.
+    #[serde(default)]
+    pub stoop: Option<crate::hunters::StoopDef>,
+    /// Hides in the grass, rises, aims a sight line and fires one shot.
+    #[serde(default)]
+    pub snipe: Option<crate::hunters::SnipeDef>,
 }
 
 /// A livery for an enemy model: base colour multiplier and added glow, both
@@ -457,6 +483,7 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
     if let Some(split) = &def.split {
         entity.insert(crate::tactics::SplitsInto(split.clone()));
     }
+    crate::hunters::insert_hunter(&mut entity, def);
     if let Some(leap) = def.leap {
         entity.insert((
             Leaper {
@@ -833,6 +860,9 @@ mod tests {
             split: None,
             scale: 1.0,
             tint: None,
+            locust: None,
+            stoop: None,
+            snipe: None,
         }
     }
 
@@ -868,6 +898,9 @@ mod tests {
             split: None,
             scale: 1.0,
             tint: None,
+            locust: None,
+            stoop: None,
+            snipe: None,
             ..simple_def(PathDef::Ground { speed }, None)
         }
     }

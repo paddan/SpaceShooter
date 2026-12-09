@@ -583,6 +583,7 @@ impl Plugin for CombatPlugin {
         app.init_resource::<weapons::WeaponLevel>()
             .init_resource::<weapons::WeaponHeat>()
             .init_resource::<weapons::WeaponSurplus>()
+            .add_message::<weapons::WeaponStripped>()
 
             .init_resource::<BulletAssets>()
             .add_message::<EnemyKilled>()

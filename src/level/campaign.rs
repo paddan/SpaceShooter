@@ -48,7 +48,8 @@ pub fn complete_level(world: &mut World) {
 /// Makes `data` the current level, starting at the current scroll distance.
 ///
 /// The player, wingmen, enemies, bullets and effects already in flight are
-/// left alone so the handoff cannot be seen.
+/// left alone so the handoff cannot be seen. The weapon, though, is stripped
+/// back to its first level: each level is fought up from the bottom.
 pub fn hand_over(world: &mut World, id: String, data: LevelData) {
     let origin = world
         .get_resource::<LevelClock>()
@@ -79,6 +80,7 @@ pub fn hand_over(world: &mut World, id: String, data: LevelData) {
         clock.speed = speed;
     }
     world.insert_resource(CurrentSection(0));
+    crate::combat::weapons::strip_weapon(world);
     if let Some(mut pending) = world.get_resource_mut::<PendingSpawns>() {
         pending.0.clear();
     }
@@ -179,6 +181,8 @@ mod tests {
         world.insert_resource(Messages::<TerrainRebuild>::default());
         world.insert_resource(Score { points: 4321, ..default() });
         world.insert_resource(Lives(2));
+        world.insert_resource(crate::combat::weapons::WeaponLevel(6));
+        world.insert_resource(crate::combat::weapons::WeaponSurplus { stacks: 2, overdrive: 4.0 });
         world.insert_resource(State::new(AppState::Playing));
         world.insert_resource(NextState::<AppState>::default());
         world
@@ -216,6 +220,9 @@ mod tests {
         assert_eq!(next_state(&world), None, "still playing");
         assert_eq!(world.resource::<Score>().points, 4321);
         assert_eq!(world.resource::<Lives>().0, 2);
+        use crate::combat::weapons::{WeaponLevel, WeaponSurplus};
+        assert_eq!(*world.resource::<WeaponLevel>(), WeaponLevel::default(), "the weapon is stripped");
+        assert_eq!(*world.resource::<WeaponSurplus>(), WeaponSurplus::default());
         let splice = handoff_splice_x(1100.0);
         let desert = TerrainProfile::from_def(&parse_level(DESERT).unwrap().terrain);
         let terrain = world.resource::<TerrainProfile>();

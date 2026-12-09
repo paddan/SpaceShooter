@@ -100,6 +100,21 @@ impl WeaponSurplus {
     }
 }
 
+/// Sent when a new level strips the weapon back to its first level.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct WeaponStripped;
+
+/// Strips the weapon back to [`WeaponLevel::default`] with no surplus and
+/// cold guns, so every level is fought up from the bottom again.
+pub fn strip_weapon(world: &mut World) {
+    world.insert_resource(WeaponLevel::default());
+    world.insert_resource(WeaponSurplus::default());
+    world.insert_resource(WeaponHeat::default());
+    if let Some(mut messages) = world.get_resource_mut::<Messages<WeaponStripped>>() {
+        messages.write(WeaponStripped);
+    }
+}
+
 /// Raises the weapon one level, or banks surplus at the cap.
 pub fn upgrade_weapon(weapon: &mut WeaponLevel, surplus: &mut WeaponSurplus) {
     if weapon.0 < MAX_WEAPON_LEVEL {

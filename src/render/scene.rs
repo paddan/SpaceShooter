@@ -723,6 +723,7 @@ impl Plugin for ScenePlugin {
             super::ground_dust::GroundDustPlugin,
             super::enemy_motion::EnemyMotionPlugin,
             super::wildlife::WildlifePlugin,
+            super::tall_grass::TallGrassPlugin,
         ))
             .init_resource::<CameraRig>()
             .init_resource::<CameraTilt>()

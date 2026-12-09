@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use crate::boss::BossHealth;
 use crate::combat::PlayerHit;
-use crate::combat::weapons::{MAX_SURPLUS, WeaponHeat, WeaponLevel, WeaponSurplus};
+use crate::combat::weapons::{MAX_SURPLUS, WeaponHeat, WeaponLevel, WeaponStripped, WeaponSurplus};
 use crate::mechanics::graze::{GRAZE_GAIN, GRAZE_METER_MAX, GrazeEvent, GrazeMeter};
 use crate::mechanics::lives::{Lives, continue_game};
 use crate::core::PlanePos;
@@ -436,6 +436,7 @@ fn toast_events(
     mut lost: MessageReader<WingmanLost>,
     mut perks_taken: MessageReader<PerkChosen>,
     mut shields: MessageReader<ShieldBroken>,
+    mut stripped: MessageReader<WeaponStripped>,
     perks: Option<Res<Perks>>,
 ) {
     let count = grazes.read().count();
@@ -469,6 +470,9 @@ fn toast_events(
     }
     for _ in shields.read() {
         next = Some("SHIELD ABSORBED THE HIT".to_string());
+    }
+    for _ in stripped.read() {
+        next = Some(format!("WEAPONS LOST   back to {}", WeaponLevel::default().name()));
     }
 
     if let Some(text) = next {

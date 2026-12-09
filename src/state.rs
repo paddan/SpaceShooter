@@ -76,7 +76,8 @@ pub fn update_pause(
         .count()
         > 0;
 
-    let can_play = !lost_focus && windows.iter().all(|window| window.focused);
+    let can_play = crate::render::capture::enabled()
+        || (!lost_focus && windows.iter().all(|window| window.focused));
     if matches!(
         *next,
         NextState::Pending(AppState::Playing) | NextState::PendingIfDifferent(AppState::Playing)

@@ -504,6 +504,9 @@ mod tests {
             split: None,
             scale: 1.0,
             tint: None,
+            locust: None,
+            stoop: None,
+            snipe: None,
         };
         let enemy = app
             .world_mut()

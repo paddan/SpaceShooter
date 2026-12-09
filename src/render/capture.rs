@@ -19,6 +19,12 @@ use crate::mechanics::lives::Lives;
 use crate::player::Player;
 use crate::state::AppState;
 
+/// Whether automated capture is on. Capture runs keep playing without
+/// window focus, so they can run behind other windows.
+pub fn enabled() -> bool {
+    std::env::var_os("SPACESHOOTER_CAPTURE").is_some()
+}
+
 /// Default level times at which the screenshots are taken. Override with a
 /// comma-separated `SPACESHOOTER_CAPTURE_TIMES`, e.g. `8,60,183`.
 const CAPTURE_TIMES: [f32; 3] = [4.0, 60.0, 120.0];
