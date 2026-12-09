@@ -53,7 +53,7 @@ pub struct PhaseDef {
 #[derive(Resource, Debug)]
 pub struct BossHealth {
     pub frac: f32,
-    pub name: &'static str,
+    pub name: std::borrow::Cow<'static, str>,
 }
 
 /// Roots removed when the level rewinds to a checkpoint.
@@ -217,7 +217,7 @@ pub(crate) fn spawn_sandworm(
         ));
     }
 
-    commands.insert_resource(BossHealth { frac: 1.0, name: "SANDWORM" });
+    commands.insert_resource(BossHealth { frac: 1.0, name: "SANDWORM".into() });
 }
 
 fn armor_mount() -> Transform {

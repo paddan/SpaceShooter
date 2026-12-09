@@ -2,6 +2,7 @@
 
 pub mod herd_leader;
 pub mod sandworm;
+pub mod trunk_laser;
 
 use bevy::prelude::*;
 

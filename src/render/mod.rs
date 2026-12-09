@@ -10,6 +10,7 @@ pub mod enemy_motion;
 pub mod ground_dust;
 mod desert_sky;
 pub mod heat_haze;
+pub mod laser;
 pub mod materials;
 pub mod models;
 pub mod particle_textures;

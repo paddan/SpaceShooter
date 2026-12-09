@@ -107,6 +107,7 @@ pub(crate) fn enqueue_level_events(
     assets: Res<PowerupAssets>,
     terrain: Option<Res<TerrainProfile>>,
     models: Option<Res<ModelLibrary>>,
+    beams: Option<Res<crate::render::laser::LaserAssets>>,
     bosses: Query<(), With<Boss>>,
     mut flocks: ResMut<FlockIds>,
     mut done: MessageWriter<campaign::LevelComplete>,
@@ -196,7 +197,7 @@ pub(crate) fn enqueue_level_events(
             EventKind::Boss if !boss_spawned => {
                 if let (Some(terrain), Some(models)) = (&terrain, &models) {
                     if let Some(def) = &level.herd_leader {
-                        spawn_herd_leader(&mut commands, def, terrain, &clock, models);
+                        spawn_herd_leader(&mut commands, def, terrain, &clock, models, beams.as_deref());
                         boss_spawned = true;
                     } else if let Some(def) = &level.boss {
                         spawn_sandworm(&mut commands, def, terrain, &clock, models);

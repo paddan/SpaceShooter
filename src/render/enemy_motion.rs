@@ -1326,6 +1326,10 @@ mod tests {
             }
         }
         assert!(glb_node_names("herd_leader").iter().any(|n| n == "Neck"));
+        let elephant = glb_node_names("war_elephant");
+        for part in ["Body", "Head", "Barrel", "Tail", "Leg_L0", "Leg_R1", "Core_Glow"] {
+            assert!(elephant.iter().any(|n| n == part), "war_elephant lacks {part}: {elephant:?}");
+        }
         for model in ["flock_flyer", "flock_matriarch"] {
             assert!(ALL_MODELS.contains(&model), "{model} is not loaded");
             let parts: Vec<Part> = glb_node_names(model).iter().filter_map(|n| part_for_name(n)).collect();

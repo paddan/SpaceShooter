@@ -157,25 +157,33 @@
         // Hunters: locust swarms that chase the ship, vultures that stoop
         // from the top of the screen and poachers that snipe from the grass.
         (t: 16.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 1, spacing: (0.0, 0.0), interval: 0.0)),
-        (t: 24.5, kind: Spawn(enemy: "locust", at: (18.0, 3.5), count: 10, spacing: (0.0, 0.0), interval: 0.09)),
+        (t: 24.5, kind: Spawn(enemy: "locust", at: (18.0, 3.5), count: 20, spacing: (0.0, 0.0), interval: 0.02)),
         (t: 33.0, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 2, spacing: (0.0, 0.0), interval: 1.1)),
-        (t: 48.5, kind: Spawn(enemy: "locust", at: (18.0, -1.0), count: 14, spacing: (0.0, 0.0), interval: 0.08)),
+        (t: 48.5, kind: Spawn(enemy: "locust", at: (18.0, -1.0), count: 28, spacing: (0.0, 0.0), interval: 0.02)),
         (t: 58.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 2, spacing: (0.0, 0.0), interval: 1.4)),
         (t: 64.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 2, spacing: (0.0, 0.0), interval: 0.9)),
-        (t: 83.5, kind: Spawn(enemy: "locust", at: (18.0, 4.5), count: 16, spacing: (0.0, 0.0), interval: 0.07)),
+        (t: 83.5, kind: Spawn(enemy: "locust", at: (18.0, 4.5), count: 32, spacing: (0.0, 0.0), interval: 0.02)),
         (t: 91.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 1.2)),
         (t: 105.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 3, spacing: (0.0, 0.0), interval: 0.8)),
         (t: 111.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 1.1)),
-        (t: 127.5, kind: Spawn(enemy: "locust", at: (18.0, 2.5), count: 18, spacing: (0.0, 0.0), interval: 0.07)),
+        (t: 127.5, kind: Spawn(enemy: "locust", at: (18.0, 2.5), count: 36, spacing: (0.0, 0.0), interval: 0.02)),
         (t: 141.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 3, spacing: (0.0, 0.0), interval: 0.7)),
         (t: 151.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 4, spacing: (0.0, 0.0), interval: 1.0)),
-        (t: 163.5, kind: Spawn(enemy: "locust", at: (18.0, 0.5), count: 20, spacing: (0.0, 0.0), interval: 0.06)),
+        (t: 163.5, kind: Spawn(enemy: "locust", at: (18.0, 0.5), count: 40, spacing: (0.0, 0.0), interval: 0.02)),
         (t: 176.0, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 4, spacing: (0.0, 0.0), interval: 0.7)),
         (t: 188.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 4, spacing: (0.0, 0.0), interval: 0.9)),
-        (t: 197.5, kind: Spawn(enemy: "locust", at: (18.0, 5.0), count: 20, spacing: (0.0, 0.0), interval: 0.06)),
+        (t: 197.5, kind: Spawn(enemy: "locust", at: (18.0, 5.0), count: 40, spacing: (0.0, 0.0), interval: 0.02)),
         (t: 210.5, kind: Spawn(enemy: "vulture", at: (18.0, 7.8), count: 4, spacing: (0.0, 0.0), interval: 0.6)),
         (t: 216.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 5, spacing: (0.0, 0.0), interval: 0.8)),
-        (t: 227.5, kind: Spawn(enemy: "locust", at: (18.0, 3.0), count: 16, spacing: (0.0, 0.0), interval: 0.06)),
+        (t: 227.5, kind: Spawn(enemy: "locust", at: (18.0, 3.0), count: 32, spacing: (0.0, 0.0), interval: 0.02)),
+        (t: 38.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 2, spacing: (0.0, 0.0), interval: 1.3)),
+        (t: 71.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 2, spacing: (0.0, 0.0), interval: 1.2)),
+        (t: 98.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 1.0)),
+        (t: 134.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 0.9)),
+        (t: 159.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 3, spacing: (0.0, 0.0), interval: 0.9)),
+        (t: 181.0, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 4, spacing: (0.0, 0.0), interval: 0.8)),
+        (t: 205.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 4, spacing: (0.0, 0.0), interval: 0.8)),
+        (t: 222.5, kind: Spawn(enemy: "poacher", at: (17.5, -4.0), count: 5, spacing: (0.0, 0.0), interval: 0.7)),
 
         (t: 232.0, kind: Boss),
     ],
@@ -219,17 +227,21 @@
             (3200.0, -5.0),
         ],
     ),
-    // The herd leader runs at the head of an endless stampede (see
-    // boss/herd_leader.rs): salvos over the herd, then flocks, then the
-    // charge towards the camera.
+    // The boss: an armoured war elephant at the head of an endless stampede
+    // (see boss/herd_leader.rs and boss/trunk_laser.rs). It raises its trunk,
+    // tracks the ship with a sight line and burns a laser along it; salvos
+    // from the howdah over the herd, then flocks, then the charge towards
+    // the camera, the laser sweeping wider each phase.
     herd_leader: Some((
-        hp: 1400,
-        radius: 1.8,
-        model: "herd_leader",
+        name: Some("WAR ELEPHANT"),
+        hp: 1600,
+        radius: 2.2,
+        model: "war_elephant",
         phases: [
             (
                 hp_below: 1.0,
                 herd: Some((enemy: "herd_runner", interval: 0.9)),
+                trunk_laser: Some((interval: 4.5, aim: 1.2, beam: 0.7)),
                 patterns: [
                     (pattern: Aimed(count: 5, spread_deg: 40.0, speed: 7.5), interval: 1.6, start_delay: 1.5),
                     (pattern: Aimed(count: 2, spread_deg: 8.0, speed: 9.0), interval: 0.9, start_delay: 2.0, bullet: Dart),
@@ -239,6 +251,7 @@
                 hp_below: 0.66,
                 herd: Some((enemy: "herd_runner", interval: 0.8)),
                 flock: Some((member: "flock_flyer", count: 6, formation: Vee, spacing: (1.1, 0.75), interval: 6.0)),
+                trunk_laser: Some((interval: 3.6, aim: 1.0, beam: 0.9, sweep_deg: 25.0)),
                 patterns: [
                     (pattern: Ring(count: 14, speed: 5.0, rotation_deg: 0.0), interval: 2.4, start_delay: 0.6),
                     (pattern: Aimed(count: 3, spread_deg: 20.0, speed: 8.0), interval: 1.4, start_delay: 1.2),
@@ -249,6 +262,7 @@
                 charge: true,
                 herd: Some((enemy: "herd_runner_wild", interval: 0.5)),
                 flock: Some((member: "flock_flyer", count: 5, formation: Vee, spacing: (1.1, 0.75), interval: 7.0)),
+                trunk_laser: Some((interval: 2.8, aim: 0.9, beam: 1.0, sweep_deg: 40.0)),
                 patterns: [
                     (pattern: Aimed(count: 5, spread_deg: 35.0, speed: 8.5), interval: 1.3, start_delay: 0.8),
                 ],
@@ -256,8 +270,8 @@
         ],
     )),
     enemies: {
-        // A locust: small and weak, but a swarm chases the ship for a few
-        // seconds, each on its own jittery course, and stings on contact.
+        // A locust: small and weak, but they come as one big unruly cloud
+        // that drifts after the ship for a while, and each stings on contact.
         "locust": (
             hp: 1,
             radius: 0.35,
@@ -269,7 +283,7 @@
             captive: None,
             scale: 0.6,
             tint: Some((color: (0.45, 1.5, 0.15), glow: (0.3, 0.6, 0.0))),
-            locust: Some((speed: 6.5, turn: 2.2, chase: 4.5)),
+            locust: Some((speed: 5.0, turn: 2.6, chase: 6.0, cloud: 2.5, lurk: Some(10.0))),
         ),
         // A vulture: glides in along the top, shudders and stoops through
         // where the ship was, then climbs out of sight.
@@ -279,7 +293,7 @@
             score: 320,
             path: Sine(vel: (-4.5, 0.0), amp: 0.4, freq: 0.4),
             fire: None,
-            drop: Some(Weapon),
+            drop: Some(Graze),
             model: "flock_matriarch",
             captive: None,
             scale: 1.35,
@@ -287,8 +301,8 @@
             stoop: Some((after: 2.3, windup: 0.55, speed: 15.0)),
         ),
         // A poacher: creeps through the tall grass out of reach, rises,
-        // tracks the ship with a red sight line that locks before the shot,
-        // fires one fast dart and ducks again.
+        // tracks the ship with a red sight line that locks, then burns a
+        // laser beam along it across the whole screen and ducks again.
         "poacher": (
             hp: 5,
             radius: 0.6,
@@ -300,7 +314,7 @@
             captive: None,
             scale: 0.6,
             tint: Some((color: (0.9, 0.8, 0.45), glow: (0.0, 0.0, 0.0))),
-            snipe: Some((hide: 1.8, aim: 1.2, shot_speed: 17.0)),
+            snipe: Some((hide: 1.2, aim: 0.95, beam: 0.5)),
         ),
         // Orange flyers that loop the loop.
         "loop_flyer": (
@@ -410,7 +424,7 @@
             score: 400,
             path: Ground(speed: 3.0),
             fire: Some((pattern: Aimed(count: 3, spread_deg: 25.0, speed: 6.5), interval: 1.8, start_delay: 1.0, bullet: Orb)),
-            drop: Some(Weapon),
+            drop: Some(Graze),
             model: "herd_bull",
             captive: None,
             leap: Some((reach: 2.0, height: 2.5, secs: 1.0, cooldown: 2.5)),
@@ -433,7 +447,7 @@
             score: 400,
             path: Sine(vel: (-5.5, 0.0), amp: 0.6, freq: 0.35),
             fire: Some((pattern: Aimed(count: 3, spread_deg: 14.0, speed: 7.0), interval: 1.6, start_delay: 0.8, bullet: Dart)),
-            drop: Some(Weapon),
+            drop: Some(Graze),
             model: "flock_matriarch",
             captive: None,
         ),

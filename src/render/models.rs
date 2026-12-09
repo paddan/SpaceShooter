@@ -47,7 +47,7 @@ pub const SCENERY_LEFT_EDGE: f32 = -100.0;
 ///
 /// Spelled out instead of scanning the directory at runtime so the library is
 /// deterministic and works the same in tests and release builds.
-pub const ALL_MODELS: [&str; 41] = [
+pub const ALL_MODELS: [&str; 42] = [
     "player_ship",
     "enemy_drone",
     "enemy_gunship",
@@ -89,6 +89,7 @@ pub const ALL_MODELS: [&str; 41] = [
     "flock_flyer",
     "flock_matriarch",
     "herd_leader",
+    "war_elephant",
 ];
 
 /// Loaded glTF scene handles, keyed by model name.

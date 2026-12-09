@@ -1,5 +1,6 @@
 //! The savanna's boss: a giant herd leader running at the head of an
-//! endless stampede.
+//! endless stampede. The savanna level dresses it as a war elephant whose
+//! trunk fires a laser ([`trunk_laser`](super::trunk_laser)).
 //!
 //! The leader strolls back and forth on the right of the screen while the
 //! herd it leads stampedes past on the ground. Phase 1 fires salvos over the
@@ -15,6 +16,9 @@ use serde::Deserialize;
 
 use crate::audio::SoundCue;
 use crate::boss::sandworm::{BossPart, FireClock, clear_enemy_bullets};
+use crate::boss::trunk_laser::{TRUNK_BEAM_HALF_WIDTH, TrunkBeam, TrunkLaser, TrunkLaserDef, TrunkState, trunk_aim};
+use crate::hunters::beam_hits;
+use crate::render::laser::{Laser, LaserAssets, spawn_laser};
 use crate::boss::{Boss, BossHealth};
 use crate::combat::patterns::Pattern;
 use crate::combat::{Bullet, BulletAssets, BulletKind, DropKind, Health, Hostile, Invulnerable, PlayerHit, ScriptedDeath};
@@ -49,6 +53,9 @@ const DEATH_SCORE: u32 = 12_000;
 /// The herd leader's level data.
 #[derive(Deserialize, Clone, Debug)]
 pub struct HerdLeaderDef {
+    /// The name on the boss health bar.
+    #[serde(default)]
+    pub name: Option<String>,
     pub hp: i32,
     pub radius: f32,
     pub model: String,
@@ -69,6 +76,9 @@ pub struct LeaderPhaseDef {
     /// Whether the leader charges out towards the camera (phase 3).
     #[serde(default)]
     pub charge: bool,
+    /// The trunk laser fired during this phase.
+    #[serde(default)]
+    pub trunk_laser: Option<TrunkLaserDef>,
 }
 
 /// One `enemy` beast enters on the ground every `interval` seconds.
@@ -117,6 +127,8 @@ pub struct HerdLeader {
     target_x: f32,
     /// Where the leader last landed and how long ago, while it walks home.
     landed: Option<(f32, f32)>,
+    /// The trunk laser and the trunk's pose.
+    pub trunk: TrunkLaser,
 }
 
 /// The steps of the phase-3 charge, in order.
@@ -255,6 +267,7 @@ pub(crate) fn spawn_herd_leader(
     terrain: &TerrainProfile,
     clock: &LevelClock,
     models: &ModelLibrary,
+    beams: Option<&LaserAssets>,
 ) {
     let start = Vec2::new(ENTRY_X, terrain.ground_y(clock.distance + ENTRY_X) + def.radius);
     let root = commands
@@ -278,6 +291,7 @@ pub(crate) fn spawn_herd_leader(
                 leap_from: start,
                 target_x: 0.0,
                 landed: None,
+                trunk: TrunkLaser::default(),
             },
             Health { hp: def.hp, max: def.hp },
             Hostile,
@@ -296,7 +310,14 @@ pub(crate) fn spawn_herd_leader(
             .entity(model)
             .insert((Transform::default(), EnemyModel, ChildOf(root)));
     }
-    commands.insert_resource(BossHealth { frac: 1.0, name: "HERD LEADER" });
+    if let Some(beams) = beams
+        && def.phases.iter().any(|phase| phase.trunk_laser.is_some())
+        && let Some(laser) = spawn_laser(commands, beams, root)
+    {
+        commands.entity(root).insert(TrunkBeam(laser));
+    }
+    let name = def.name.clone().map_or("HERD LEADER".into(), Into::into);
+    commands.insert_resource(BossHealth { frac: 1.0, name });
 }
 
 fn move_leader(
@@ -465,6 +486,46 @@ fn fire_leader(
                 clock.next = due + fire.interval;
             }
         }
+    }
+}
+
+/// Aims and fires the trunk laser of the current phase, and burns the ship
+/// in its path.
+fn fire_trunk(
+    time: Res<Time<Fixed>>,
+    mut leaders: Query<(&mut HerdLeader, &PlanePos, Has<InPlane>, Has<Invulnerable>)>,
+    players: Query<(&PlanePos, &Collider, Has<Invulnerable>), (With<Player>, With<InPlane>, Without<HerdLeader>)>,
+    mut hits: MessageWriter<PlayerHit>,
+    mut sound: MessageWriter<SoundCue>,
+) {
+    let ship = players.iter().next();
+    for (mut leader, pos, in_plane, invulnerable) in &mut leaders {
+        let leader = &mut *leader;
+        let def = leader.def.phases.get(leader.phase).and_then(|phase| phase.trunk_laser);
+        let ready = in_plane && !invulnerable && leader.dying.is_none() && leader.roar <= 0.0 && leader.step == ChargeStep::Run;
+        if leader.trunk.step(time.delta_secs(), def.as_ref(), ready, pos.curr, ship.map(|(p, ..)| p.curr)) {
+            sound.write(SoundCue::HeavyImpact);
+        }
+        if let TrunkState::Firing { since, dir, hit: false } = leader.trunk.state
+            && let Some((from, beam_dir, _)) = leader.trunk.beam(pos.curr, def.as_ref())
+            && let Some((ship_pos, collider, ship_invulnerable)) = ship
+            && !ship_invulnerable
+            && beam_hits(from, from + beam_dir, ship_pos.curr, TRUNK_BEAM_HALF_WIDTH + collider.radius)
+        {
+            hits.write(PlayerHit { pos: ship_pos.curr });
+            leader.trunk.state = TrunkState::Firing { since, dir, hit: true };
+        }
+    }
+}
+
+/// Points the trunk laser's sight line and beam.
+fn aim_trunk_beam(leaders: Query<(&HerdLeader, &PlanePos, &TrunkBeam)>, mut lasers: Query<&mut Laser>) {
+    for (leader, pos, beam) in &leaders {
+        let Ok(mut laser) = lasers.get_mut(beam.0) else {
+            continue;
+        };
+        let def = leader.def.phases.get(leader.phase).and_then(|phase| phase.trunk_laser);
+        laser.aim = trunk_aim(leader.trunk.beam(pos.curr, def.as_ref()), pos.curr);
     }
 }
 
@@ -648,6 +709,7 @@ fn animate_leader(
                 Part::Neck => Quat::from_rotation_z(0.06 * (leader.gait * 2.0).sin() - 0.35 * roar),
                 Part::Head => Quat::from_rotation_z(-0.5 * roar),
                 Part::Tail => Quat::from_rotation_z(0.15 * (TAU * 0.7 * t).sin()),
+                Part::Barrel => Quat::from_rotation_z(leader.trunk.angle),
                 Part::Glow => {
                     let scale = glow_pulse(t, i as f32 * 0.9, roar);
                     transform.scale = rest.scale * scale;
@@ -667,7 +729,7 @@ impl Plugin for HerdLeaderPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WarningAssets>()
             .add_systems(Startup, setup_warning_assets)
-            .add_systems(Update, pulse_warnings)
+            .add_systems(Update, (pulse_warnings, aim_trunk_beam))
             .add_systems(
             FixedUpdate,
             (
@@ -675,7 +737,7 @@ impl Plugin for HerdLeaderPlugin {
                     .run_if(resource_exists::<TerrainProfile>)
                     .run_if(resource_exists::<LevelClock>)
                     .in_set(GameSet::Movement),
-                (fire_leader, call_herd).in_set(GameSet::Spawn),
+                (fire_leader, fire_trunk, call_herd).in_set(GameSet::Spawn),
                 resolve_leader
                     .before(crate::combat::collision::despawn_offscreen_bullets)
                     .in_set(GameSet::Cleanup),
@@ -1019,6 +1081,36 @@ mod tests {
         app.world_mut().resource_mut::<Messages<PlayerHit>>().clear();
         charge_until(&mut app, leader, 8.12, stand);
         app.world_mut().resource_mut::<Messages<PlayerHit>>().drain().count()
+    }
+
+    #[test]
+    fn trunk_laser_burns_a_ship_that_holds_still() {
+        let (mut app, leader) = encounter();
+        {
+            let mut boss = app.world_mut().get_mut::<HerdLeader>(leader).unwrap();
+            let phase = &mut boss.def.phases[0];
+            phase.patterns.clear();
+            phase.herd = None;
+            phase.trunk_laser = Some(TrunkLaserDef { interval: 0.5, aim: 0.6, beam: 0.6, sweep_deg: 0.0 });
+            boss.trunk.state = TrunkState::Resting { left: 0.2 };
+        }
+        tick(&mut app, secs(2.5));
+        let player = player(&mut app);
+        app.world_mut().entity_mut(player).remove::<Invulnerable>();
+        app.world_mut().resource_mut::<Messages<PlayerHit>>().clear();
+        let mut hits = 0;
+        let mut fired = false;
+        for _ in 0..secs(2.0) {
+            tick(&mut app, 1);
+            hits += app.world_mut().resource_mut::<Messages<PlayerHit>>().drain().count();
+            let boss = app.world().get::<HerdLeader>(leader).unwrap();
+            fired |= matches!(boss.trunk.state, TrunkState::Firing { .. });
+            if hits > 0 {
+                break;
+            }
+        }
+        assert!(fired, "the trunk fires");
+        assert!(hits >= 1, "the beam hits the ship in its line");
     }
 
     #[test]

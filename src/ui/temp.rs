@@ -750,7 +750,7 @@ mod tests {
     fn boss_meter_names_the_boss_in_play() {
         let (mut app, _) = app_with_score_file("boss-name");
         enter(&mut app, AppState::Playing);
-        app.insert_resource(BossHealth { frac: 0.5, name: "HERD LEADER" });
+        app.insert_resource(BossHealth { frac: 0.5, name: "HERD LEADER".into() });
         app.update();
         let world = app.world_mut();
         let labels: Vec<String> = world
