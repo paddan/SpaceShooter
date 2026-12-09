@@ -9,6 +9,7 @@ use bevy::{
 };
 
 use crate::audio::SoundCue;
+use crate::level::LEVELS;
 use crate::mechanics::lives::reset_run;
 use crate::mechanics::score::HighScore;
 use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
@@ -25,11 +26,64 @@ struct MenuRoot;
 #[derive(Component)]
 struct MenuShip;
 
-#[derive(Component, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Component, Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum MenuChoice {
     #[default]
     Start,
+    Level,
     Quit,
+}
+
+impl MenuChoice {
+    const ORDER: [MenuChoice; 3] = [MenuChoice::Start, MenuChoice::Level, MenuChoice::Quit];
+
+    /// The choice `step` places down the list, wrapping around.
+    fn moved(self, step: i32) -> Self {
+        let at = Self::ORDER.iter().position(|choice| *choice == self).unwrap_or(0) as i32;
+        Self::ORDER[(at + step).rem_euclid(Self::ORDER.len() as i32) as usize]
+    }
+}
+
+/// The level a run starts in, an index into [`LEVELS`]. Kept between visits
+/// to the title screen.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChosenLevel(pub usize);
+
+impl ChosenLevel {
+    pub fn id(self) -> &'static str {
+        LEVELS[self.0 % LEVELS.len()].0
+    }
+
+    pub fn name(self) -> &'static str {
+        LEVELS[self.0 % LEVELS.len()].1
+    }
+
+    /// The level `step` places along the list, wrapping around.
+    pub fn moved(self, step: i32) -> Self {
+        Self((self.0 as i32 + step).rem_euclid(LEVELS.len() as i32) as usize)
+    }
+}
+
+/// Text that shows the chosen level's name.
+#[derive(Component)]
+struct LevelName {
+    /// Drawn as the level button (with arrows) rather than the subtitle.
+    button: bool,
+}
+
+fn level_text(level: ChosenLevel, button: bool) -> String {
+    if button {
+        format!("Level   <  {}  >", level.name())
+    } else {
+        format!("{} campaign", level.name())
+    }
+}
+
+/// Sets the world up for the chosen level, so the title screen shows it
+/// behind the menu and Start flies straight into it.
+fn apply_chosen_level(world: &mut World) {
+    let level = world.get_resource::<ChosenLevel>().copied().unwrap_or_default();
+    crate::level::campaign::start_level(world, level.id());
 }
 
 #[derive(Resource, Default)]
@@ -51,7 +105,9 @@ fn spawn_menu(
     mut selection: ResMut<MenuSelection>,
     models: Res<ModelLibrary>,
     high: Res<HighScore>,
+    level: Res<ChosenLevel>,
 ) {
+    let level = *level;
     *selection = MenuSelection::default();
 
     if models.has(PLAYER_MODEL) {
@@ -118,7 +174,7 @@ fn spawn_menu(
                         },
                         TextColor(SAND),
                     ));
-                panel.spawn(label("Desert campaign", 21.0, TEXT));
+                panel.spawn((label(level_text(level, false), 21.0, TEXT), LevelName { button: false }));
 
                 panel
                     .spawn(Node {
@@ -131,11 +187,11 @@ fn spawn_menu(
                     })
                     .with_children(|buttons| {
                         for (choice, title) in [
-                            (MenuChoice::Start, "Start game"),
-                            (MenuChoice::Quit, "Quit"),
+                            (MenuChoice::Start, "Start game".to_string()),
+                            (MenuChoice::Level, level_text(level, true)),
+                            (MenuChoice::Quit, "Quit".to_string()),
                         ] {
-                            buttons
-                                .spawn((
+                            let mut button = buttons.spawn((
                                     Button,
                                     Hovered::default(),
                                     choice,
@@ -149,9 +205,13 @@ fn spawn_menu(
                                     },
                                     BackgroundColor(Color::NONE),
                                     BorderColor::all(Color::srgba(0.95, 0.87, 0.75, 0.33)),
-                                ))
-                                .with_child(label(title, 19.0, TEXT))
-                                .observe(click_button);
+                                ));
+                            button.observe(click_button);
+                            if choice == MenuChoice::Level {
+                                button.with_child((label(title, 19.0, TEXT), LevelName { button: true }));
+                            } else {
+                                button.with_child(label(title, 19.0, TEXT));
+                            }
                         }
                     });
 
@@ -164,7 +224,7 @@ fn spawn_menu(
                     },))
                     .with_children(|details| {
                         details.spawn(label(format!("BEST SCORE  {:06}", high.0), 16.0, SAND));
-                        details.spawn(label("Enter / A to select", 14.0, MUTED));
+                        details.spawn(label("Enter / A to select   Left / Right to pick the level", 14.0, MUTED));
                     });
             });
         });
@@ -202,11 +262,14 @@ fn click_button(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn menu_input(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     hovered: Query<(&Hovered, &MenuChoice), Changed<Hovered>>,
     mut selection: ResMut<MenuSelection>,
+    mut level: ResMut<ChosenLevel>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut sound: MessageWriter<SoundCue>,
@@ -217,22 +280,27 @@ fn menu_input(
         }
     }
 
-    if keys.any_just_pressed([
-        KeyCode::ArrowUp,
-        KeyCode::ArrowDown,
-        KeyCode::KeyW,
-        KeyCode::KeyS,
-        KeyCode::Tab,
-    ]) || gamepads
-        .iter()
-        .any(|pad| pad.any_just_pressed([GamepadButton::DPadUp, GamepadButton::DPadDown]))
-    {
-        selection.active = match selection.active {
-            MenuChoice::Start => MenuChoice::Quit,
-            MenuChoice::Quit => MenuChoice::Start,
-        };
+    let pressed = |codes: &[KeyCode], buttons: &[GamepadButton]| {
+        keys.any_just_pressed(codes.iter().copied())
+            || gamepads.iter().any(|pad| pad.any_just_pressed(buttons.iter().copied()))
+    };
+    if pressed(&[KeyCode::ArrowUp, KeyCode::KeyW], &[GamepadButton::DPadUp]) {
+        selection.active = selection.active.moved(-1);
+    }
+    if pressed(&[KeyCode::ArrowDown, KeyCode::KeyS, KeyCode::Tab], &[GamepadButton::DPadDown]) {
+        selection.active = selection.active.moved(1);
+    }
+    let mut step = 0;
+    if selection.active == MenuChoice::Level {
+        if pressed(&[KeyCode::ArrowLeft, KeyCode::KeyA], &[GamepadButton::DPadLeft]) {
+            step -= 1;
+        }
+        if pressed(&[KeyCode::ArrowRight, KeyCode::KeyD], &[GamepadButton::DPadRight]) {
+            step += 1;
+        }
     }
 
+    let mut selected = false;
     let select = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
         || gamepads
             .iter()
@@ -242,12 +310,35 @@ fn menu_input(
         .take()
         .or_else(|| select.then_some(selection.active))
     {
+        selected = true;
         sound.write(SoundCue::Menu);
         match choice {
             MenuChoice::Start => next.set(AppState::Playing),
+            MenuChoice::Level => step += 1,
             MenuChoice::Quit => {
                 exit.write(AppExit::Success);
             }
+        }
+    }
+
+    if step != 0 {
+        if !selected {
+            sound.write(SoundCue::Menu);
+        }
+        *level = level.moved(step);
+        commands.queue(apply_chosen_level);
+    }
+}
+
+/// Keeps the level texts in step with the chosen level.
+fn show_chosen_level(level: Res<ChosenLevel>, mut texts: Query<(&LevelName, &mut Text)>) {
+    if !level.is_changed() {
+        return;
+    }
+    for (name, mut text) in &mut texts {
+        let wanted = level_text(*level, name.button);
+        if text.0 != wanted {
+            text.0 = wanted;
         }
     }
 }
@@ -288,14 +379,15 @@ pub(super) struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuSelection>()
+            .init_resource::<ChosenLevel>()
             .add_systems(
                 OnEnter(AppState::Menu),
-                (reset_run, spawn_menu, style_buttons).chain(),
+                (reset_run, apply_chosen_level, spawn_menu, style_buttons).chain(),
             )
             .add_systems(OnExit(AppState::Menu), despawn_menu)
             .add_systems(
                 Update,
-                (position_menu_ship, (menu_input, style_buttons).chain())
+                (position_menu_ship, (menu_input, style_buttons, show_chosen_level).chain())
                     .run_if(in_state(AppState::Menu)),
             );
     }
@@ -325,5 +417,56 @@ mod tests {
             *app.world().resource::<State<AppState>>().get(),
             AppState::Playing
         );
+    }
+
+    #[test]
+    fn the_level_button_picks_the_level_the_run_starts_in() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.update();
+        let press = |app: &mut App, wanted: MenuChoice| {
+            let world = app.world_mut();
+            let (button, _) = world
+                .query::<(Entity, &MenuChoice)>()
+                .iter(world)
+                .find(|(_, choice)| **choice == wanted)
+                .unwrap();
+            world.trigger(Activate { entity: button });
+            app.update();
+            app.update();
+        };
+
+        press(&mut app, MenuChoice::Level);
+        assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(1));
+        assert_eq!(app.world().resource::<crate::level::timeline::CurrentLevel>().id, "savanna");
+        let world = app.world_mut();
+        let texts: Vec<String> = world
+            .query_filtered::<&Text, With<LevelName>>()
+            .iter(world)
+            .map(|text| text.0.clone())
+            .collect();
+        assert!(texts.iter().all(|text| text.contains("Savanna")), "{texts:?}");
+
+        press(&mut app, MenuChoice::Start);
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Playing);
+        assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Savanna");
+
+        // Back on the title screen the choice is kept, and it wraps around.
+        app.world_mut().resource_mut::<NextState<AppState>>().set(AppState::Menu);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<crate::level::timeline::CurrentLevel>().id, "savanna");
+        press(&mut app, MenuChoice::Level);
+        assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(0));
+        assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Desert");
+    }
+
+    #[test]
+    fn menu_choices_wrap_both_ways() {
+        assert_eq!(MenuChoice::Start.moved(-1), MenuChoice::Quit);
+        assert_eq!(MenuChoice::Quit.moved(1), MenuChoice::Start);
+        assert_eq!(MenuChoice::Start.moved(1), MenuChoice::Level);
+        assert_eq!(ChosenLevel(0).moved(-1), ChosenLevel(LEVELS.len() - 1));
     }
 }

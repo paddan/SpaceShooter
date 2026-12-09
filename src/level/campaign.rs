@@ -9,7 +9,7 @@
 
 use bevy::prelude::*;
 
-use super::biome::BiomeMap;
+use super::biome::{BIOME_BLEND_LEN, Biome, BiomeMap};
 use super::data::{LevelData, load_level};
 use super::terrain::{TerrainProfile, TerrainRebuild};
 use super::timeline::{
@@ -112,6 +112,35 @@ pub fn restart_campaign(world: &mut World) {
     restart_from_section(world, 0);
 }
 
+/// Sets a new run up to start at the beginning of level `id` instead of the
+/// first one, as if the campaign had always been there: its own ground and
+/// biome from the very start, scroll distance 0.
+pub fn start_level(world: &mut World, id: &str) {
+    if id == FIRST_LEVEL {
+        restart_campaign(world);
+        return;
+    }
+    let data = match load_level(level_file_for(id)) {
+        Ok(data) => data,
+        Err(err) => {
+            error!("Failed to load level {id}: {err}");
+            restart_campaign(world);
+            return;
+        }
+    };
+    world.insert_resource(TerrainProfile::from_def(&data.terrain));
+    let mut biome = BiomeMap::default();
+    if data.biome != Biome::Desert {
+        // Fully blended well before anything the camera can see.
+        biome.push(-400.0 - BIOME_BLEND_LEN, data.biome);
+    }
+    world.insert_resource(biome);
+    world.write_message(TerrainRebuild::ALL);
+    world.insert_resource(data);
+    world.insert_resource(CurrentLevel { id: id.to_string(), origin: 0.0 });
+    restart_from_section(world, 0);
+}
+
 fn set_state(world: &mut World, state: AppState) {
     if let Some(mut next) = world.get_resource_mut::<NextState<AppState>>() {
         next.set(state);
@@ -196,6 +225,36 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
+    #[test]
+    fn a_run_can_start_in_the_savanna() {
+        let mut world = desert_world(0.0, 0.0);
+        start_level(&mut world, "savanna");
+        assert_eq!(world.resource::<LevelData>().name, "Savanna");
+        assert_eq!(world.resource::<CurrentLevel>(), &CurrentLevel { id: "savanna".into(), origin: 0.0 });
+        assert_eq!(world.resource::<LevelClock>().distance, 0.0);
+        assert_eq!(world.resource::<BiomeMap>().savanna_amount(-100.0), 1.0, "savanna ground from the start");
+        let savanna = TerrainProfile::from_def(&parse_level(SAVANNA).unwrap().terrain);
+        assert!((world.resource::<TerrainProfile>().ground_y(300.0) - savanna.ground_y(300.0)).abs() < 1e-5);
+
+        // A new run from the menu goes back to the desert.
+        restart_campaign(&mut world);
+        assert_eq!(world.resource::<LevelData>().name, "Desert");
+        assert!(world.resource::<BiomeMap>().is_empty());
+    }
+
+    #[test]
+    fn every_listed_level_loads_in_campaign_order() {
+        use crate::level::LEVELS;
+        assert_eq!(LEVELS[0].0, FIRST_LEVEL);
+        for pair in LEVELS.windows(2) {
+            let level = load_level(level_file_for(pair[0].0)).unwrap();
+            assert_eq!(level.next.as_deref(), Some(pair[1].0), "{} leads to {}", pair[0].0, pair[1].0);
+        }
+        for (id, name) in LEVELS {
+            assert_eq!(load_level(level_file_for(id)).unwrap().name, name);
+        }
+    }
+
     #[test]
     fn n_or_f6_skips_the_level() {
         for key in [KeyCode::F6, KeyCode::KeyN] {

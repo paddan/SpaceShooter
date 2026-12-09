@@ -38,6 +38,10 @@ use timeline::{
 /// Id of the level a new run starts in. Each level names the next with `next`.
 pub const FIRST_LEVEL: &str = "desert";
 
+/// The levels a run can start in from the title screen, as (id, name), in
+/// campaign order.
+pub const LEVELS: [(&str, &str); 2] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna")];
+
 /// Directory that relative asset paths are resolved against.
 ///
 /// Mirrors Bevy's own asset root so the level file is found exactly where the
