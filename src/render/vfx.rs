@@ -21,7 +21,7 @@ use bevy_hanabi::{
     SpawnerSettings, VectorType,
 };
 
-use super::particle_textures::{SPRITE_SIZE, puff_pixels, spark_pixels, sprite_image};
+use super::particle_textures::{SPRITE_SIZE, drop_pixels, puff_pixels, spark_pixels, sprite_image};
 
 use crate::combat::{BulletKind, BulletVisual, Damaged, EnemyKilled, PlayerHit};
 use crate::core::{Collider, PlanePos};
@@ -266,6 +266,8 @@ pub struct MissileTrail;
 #[derive(Resource, Debug, Clone, Default)]
 pub struct VfxAssets {
     pub graze_spark: Option<Fx>,
+    pub blood_small: Option<Fx>,
+    pub blood_large: Option<Fx>,
     pub fire_small: Option<Fx>,
     pub fire_large: Option<Fx>,
     pub flash_small: Option<Fx>,
@@ -293,6 +295,7 @@ pub enum ParticleSprite {
     Puff,
     /// Soft glow; stretched along velocity it is a spark streak.
     Spark,
+    Drop,
 }
 
 /// The layers every explosion is built from.
@@ -348,6 +351,30 @@ impl Burst {
             speed * life
         };
         travel + self.size * self.size_end.max(1.0) * 0.5
+    }
+}
+
+/// Dark, non-emissive droplets arc outward and fall through the rising smoke.
+fn blood_burst(large: bool) -> Burst {
+    Burst {
+        name: if large { "blood_large" } else { "blood_small" },
+        count: if large { 72.0 } else { 26.0 },
+        speed: if large { (3.0, 10.0) } else { (1.8, 6.8) },
+        lifetime: if large { (0.48, 0.94) } else { (0.31, 0.72) },
+        size: if large { 0.23 } else { 0.15 },
+        size_end: 0.42,
+        stretch: 2.2,
+        colors: vec![
+            (0.0, Vec4::new(0.72, 0.006, 0.012, 1.0)),
+            (0.38, Vec4::new(0.39, 0.002, 0.008, 1.0)),
+            (0.76, Vec4::new(0.18, 0.001, 0.005, 0.9)),
+            (1.0, Vec4::new(0.09, 0.001, 0.004, 0.0)),
+        ],
+        gravity: -18.0,
+        drag: 1.65,
+        bias: Vec3::new(0.0, 2.1, 0.0),
+        sprite: ParticleSprite::Drop,
+        additive: false,
     }
 }
 
@@ -942,11 +969,13 @@ fn setup_vfx(
     let fire_puff = images.add(sprite_image(puff_pixels(SPRITE_SIZE, 7)));
     let smoke_puff = images.add(sprite_image(puff_pixels(SPRITE_SIZE, 21)));
     let spark = images.add(sprite_image(spark_pixels(SPRITE_SIZE)));
+    let drop_sprite = images.add(sprite_image(drop_pixels(SPRITE_SIZE)));
     // Glowing (HDR) puffs and dark puffs use different noise, so fire and smoke
     // never share a silhouette.
     let mut fx = |burst: Burst| {
         let image = match (burst.sprite, burst.additive) {
             (ParticleSprite::Spark, _) => &spark,
+            (ParticleSprite::Drop, _) => &drop_sprite,
             (ParticleSprite::Puff, _) if burst.colors[0].1.x > 1.0 => &fire_puff,
             (ParticleSprite::Puff, _) => &smoke_puff,
         };
@@ -956,6 +985,8 @@ fn setup_vfx(
         })
     };
     vfx.graze_spark = fx(graze_spark_burst());
+    vfx.blood_small = fx(blood_burst(false));
+    vfx.blood_large = fx(blood_burst(true));
     vfx.fire_small = fx(fire_burst(false));
     vfx.fire_large = fx(fire_burst(true));
     vfx.flash_small = fx(flash_burst(false));
@@ -1018,6 +1049,11 @@ pub(crate) fn spawn_burst(
             VfxLifetime(secs),
         ));
     }
+}
+
+pub(crate) fn spawn_blood(commands: &mut Commands, vfx: &VfxAssets, pos: Vec2, large: bool) {
+    let fx = if large { &vfx.blood_large } else { &vfx.blood_small };
+    spawn_burst(commands, fx, pos, 0.35, 1.1);
 }
 
 /// Spawns every layer of an explosion at `pos`.
@@ -1105,6 +1141,10 @@ fn spawn_event_effects(
 
     for kill in kills.read() {
         let large = kill.radius >= LARGE_EXPLOSION_RADIUS;
+        // Blood marks the hit even when the fireball waits for the collapse.
+        if kill.organic {
+            spawn_blood(&mut commands, &vfx, kill.pos, large);
+        }
         // A collapsing enemy explodes, shakes and booms when its collapse
         // ends (`enemy_motion::tick_collapses`).
         if collapsing
@@ -1482,6 +1522,18 @@ mod tests {
         let wingman = engine_mount(true);
         assert!((wingman.translation - player.translation * WINGMAN_MODEL_SCALE).length() < 1e-6);
         assert!((wingman.scale - player.scale * WINGMAN_MODEL_SCALE).length() < 1e-6);
+    }
+
+    #[test]
+    fn blood_drops_fall_and_fade_without_glowing() {
+        for large in [false, true] {
+            let blood = blood_burst(large);
+            assert_eq!(blood.sprite, ParticleSprite::Drop);
+            assert!(blood.gravity < 0.0 && !blood.additive);
+            assert_eq!(blood.colors.last().unwrap().1.w, 0.0);
+            assert!(blood.lifetime.1 < 1.1);
+        }
+        assert!(blood_burst(true).count > blood_burst(false).count);
     }
 
     #[test]

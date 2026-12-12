@@ -562,13 +562,13 @@ fn hunt_with_poachers(
 /// Stinging enemies that touch the ship hurt it and die.
 fn stings_hit_player(
     mut commands: Commands,
-    stingers: Query<(Entity, &PlanePos, &Collider), (With<Stings>, With<InPlane>)>,
+    stingers: Query<(Entity, &PlanePos, &Collider, Option<&EnemyBehaviour>), (With<Stings>, With<InPlane>)>,
     players: Query<(&PlanePos, &Collider, Has<Invulnerable>), (With<Player>, With<InPlane>)>,
     mut hit: MessageWriter<PlayerHit>,
     mut killed: MessageWriter<EnemyKilled>,
 ) {
     let mut hurt = false;
-    for (entity, pos, collider) in &stingers {
+    for (entity, pos, collider, behaviour) in &stingers {
         for (ship, ship_collider, invulnerable) in &players {
             if pos.curr.distance(ship.curr) >= collider.radius * 0.75 + ship_collider.radius {
                 continue;
@@ -584,6 +584,7 @@ fn stings_hit_player(
                 drop: None,
                 captive: None,
                 swarm: None,
+                organic: behaviour.is_some_and(EnemyBehaviour::is_organic),
                 radius: collider.radius,
             });
             commands.entity(entity).despawn();

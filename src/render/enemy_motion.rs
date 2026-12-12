@@ -14,7 +14,7 @@ use std::f32::consts::{PI, TAU};
 use bevy_hanabi::{EffectMaterial, ParticleEffect};
 
 use crate::combat::Health;
-use crate::enemies::{Enemy, EnemyBehaviour, PathDef};
+use crate::enemies::{Enemy, EnemyBehaviour, Leaper, LEAP_WINDUP, PathDef};
 use crate::core::Collider;
 use crate::render::models::{ModelLibrary, spawn_model};
 use crate::audio::SoundCue;
@@ -60,6 +60,8 @@ pub enum Part {
     Petal(u8),
     /// A creature's membrane wing.
     Wing(Side),
+    WingTip(Side),
+    Shin { side: Side, index: u8 },
     /// The stinger glider's tail.
     Tail,
     /// A grazer's neck, which lowers to graze; the head hangs from it.
@@ -117,6 +119,13 @@ pub fn part_for_name(name: &str) -> Option<Part> {
     }
     if let Some(rest) = name.strip_prefix("Wing_") {
         return side_of(rest).map(Part::Wing);
+    }
+    if let Some(rest) = name.strip_prefix("Tip_") {
+        return side_of(rest).map(Part::WingTip);
+    }
+    if let Some(rest) = name.strip_prefix("Shin_") {
+        let (side, index) = rest.split_at_checked(1)?;
+        return Some(Part::Shin { side: side_of(side)?, index: index.parse().ok()? });
     }
     if let Some(rest) = name.strip_prefix("Leg_") {
         let (side, digits) = match rest.split_at_checked(1) {
@@ -339,6 +348,34 @@ pub fn wing_rotation(side: Side, flap: f32) -> Quat {
     Quat::from_rotation_x(sign * flap)
 }
 
+/// A loaded stance before takeoff, then a tuck that eases out before landing.
+fn leap_pose(leaper: Option<&Leaper>) -> (f32, f32) {
+    let Some(beast) = leaper else { return (0.0, 0.0) };
+    let Some(t) = beast.since else { return (0.0, 0.0) };
+    let air = ((t - LEAP_WINDUP) / beast.def.secs.max(0.001)).clamp(0.0, 1.0);
+    let load = smoothstep(0.0, LEAP_WINDUP, t) * (1.0 - smoothstep(0.0, 0.14, air));
+    (load, (PI * air).sin().max(0.0))
+}
+
+/// Paired legs alternate support. Flex the lower joint on the return stroke
+/// and counter-rotate the thigh so the foot lifts under the hip.
+pub(crate) fn stride_angles(gait: f32, index: u8, side: Side, load: f32, tuck: f32) -> (f32, f32) {
+    let phase = gait + index as f32 * (PI + 0.19) + if side == Side::R { PI } else { 0.0 };
+    let stride = (1.0 - tuck) * (1.0 - load);
+    let flex = 0.68 * phase.cos().max(0.0).powi(2) * stride + 0.57 * load + 0.89 * tuck;
+    let knee = if index == 2 { flex } else { -flex };
+    (LEG_SWING * phase.sin() * stride - knee * 0.46, knee)
+}
+
+fn wing_stroke(t: f32, seed: f32, turning: f32) -> (f32, f32) {
+    let phase = TAU * (2.18 + 0.19 * seed.sin()) * t + seed;
+    let glide = smoothstep(0.44, 0.91, (2.65 * t + seed).sin()) * (1.0 - turning.min(1.0));
+    let beat = 1.0 - 0.86 * glide;
+    let arm = beat * (0.62 * phase.sin() - 0.105 * (2.0 * phase).sin());
+    let tip = beat * (0.37 * (phase - 1.15).sin() - 0.16);
+    (arm, tip)
+}
+
 /// Per-enemy state of the part animation, on the enemy root.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PartMotion {
@@ -364,6 +401,7 @@ impl Default for PartMotion {
 impl PartMotion {
     pub fn new(seed: u32) -> Self {
         Self {
+            gait: (seed % 53) as f32 * 0.71,
             seed: (seed % 89) as f32 * 0.61,
             ..default()
         }
@@ -375,14 +413,14 @@ fn animate_parts(
     time: Res<Time>,
     clock: Option<Res<LevelClock>>,
     players: Query<&PlanePos, With<Player>>,
-    mut enemies: Query<(&Enemy, &PlanePos, &mut PartMotion, Option<&EnemyRig>)>,
+    mut enemies: Query<(&Enemy, &PlanePos, &mut PartMotion, Option<&EnemyRig>, Option<&Leaper>)>,
     mut transforms: Query<&mut Transform>,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
     let scroll = clock.map_or(0.0, |clock| clock.speed);
     let player = players.iter().next().map(|pos| pos.curr);
-    for (enemy, pos, mut motion, rig) in &mut enemies {
+    for (enemy, pos, mut motion, rig, leaper) in &mut enemies {
         motion.since_shot += dt;
         if enemy.shots != motion.last_shots {
             motion.last_shots = enemy.shots;
@@ -397,24 +435,47 @@ fn animate_parts(
         let Some(rig) = rig else {
             continue;
         };
-        let turning = (pos.curr.y - pos.prev.y).abs() * FIXED_HZ as f32 / 4.0;
+        let climb = ((pos.curr.y - pos.prev.y) * FIXED_HZ as f32 / 4.0).clamp(-1.0, 1.0);
+        let turning = climb.abs();
         let kick = recoil(motion.since_shot);
+        let (load, tuck) = leap_pose(leaper);
+        let (arm, tip) = wing_stroke(t, motion.seed, turning);
+        let herd = rig.parts.iter().any(|(p, ..)| matches!(p, Part::Shin { .. }));
+        let breath = (t * 4.1 + motion.seed).sin();
+        let stride = (motion.gait * 2.0).sin() * (1.0 - tuck);
         for (i, (part, entity, rest)) in rig.parts.iter().enumerate() {
             let Ok(mut transform) = transforms.get_mut(*entity) else {
                 continue;
             };
             let phase = motion.seed + i as f32 * 0.9;
             let (rotation, offset, scale) = match *part {
-                Part::Body | Part::Neck | Part::Head | Part::Canopy | Part::Blade(_) => continue,
+                Part::Body if herd => (
+                    Quat::from_rotation_z(0.03 * stride - 0.11 * tuck),
+                    Vec3::Y * (0.021 * stride + 0.009 * breath - 0.102 * load),
+                    1.0,
+                ),
+                Part::Head => {
+                    let nod = if herd { 0.06 * stride + 0.22 * load } else { -0.07 * arm };
+                    (Quat::from_rotation_z(nod - motion.aim * 0.28 + 0.04 * breath), Vec3::ZERO, 1.0)
+                }
+                Part::Shin { side, index } => {
+                    let (_, knee) = stride_angles(motion.gait, index, side, load, tuck);
+                    (Quat::from_rotation_z(knee), Vec3::ZERO, 1.0)
+                }
+                Part::Leg { side: Some(side), index } if herd => {
+                    let (hip, _) = stride_angles(motion.gait, index, side, load, tuck);
+                    (Quat::from_rotation_z(hip), Vec3::ZERO, 1.0)
+                }
+                Part::Body | Part::Neck | Part::Canopy | Part::Blade(_) => continue,
                 Part::Leg { side: Some(side), index } => {
                     (Quat::from_rotation_z(leg_swing(motion.gait, index, side)), Vec3::ZERO, 1.0)
                 }
                 Part::Leg { side: None, .. } => {
-                    (Quat::from_rotation_z(twitch(t, phase)), Vec3::ZERO, 1.0)
+                    (Quat::from_rotation_z(twitch(t, phase) - 0.31 * climb + 0.19 * kick), Vec3::ZERO, 1.0)
                 }
                 Part::Elytron(side) => {
                     let sign = if side == Side::L { 1.0 } else { -1.0 };
-                    (Quat::from_rotation_x(sign * flutter(t + phase, turning)), Vec3::ZERO, 1.0)
+                    (Quat::from_rotation_x(sign * (flutter(t + motion.seed, turning) + 0.12 * kick)), Vec3::ZERO, 1.0)
                 }
                 Part::Mandible(side) => {
                     let open = mandible_snap(motion.since_shot)
@@ -428,7 +489,7 @@ fn animate_parts(
                     1.0,
                 ),
                 Part::Fin(slot) => {
-                    let shiver = 0.06 * (TAU * 13.0 * t + phase).sin();
+                    let shiver = 0.04 * (TAU * 9.0 * t + phase).sin() + 0.19 * climb;
                     let rotation = match slot {
                         FinSlot::Top | FinSlot::Bottom => Quat::from_rotation_x(shiver),
                         FinSlot::L | FinSlot::R => Quat::from_rotation_y(shiver),
@@ -436,22 +497,21 @@ fn animate_parts(
                     (rotation, Vec3::ZERO, 1.0)
                 }
                 Part::Cannon(_) => (Quat::IDENTITY, Vec3::X * kick * RECOIL_DISTANCE, 1.0),
-                Part::Claw { side, .. } => {
+                Part::Claw { side, index } => {
                     let sign = if side == Side::L { 1.0 } else { -1.0 };
-                    (Quat::from_rotation_x(sign * claw_open(t, phase)), Vec3::ZERO, 1.0)
+                    (Quat::from_rotation_x(sign * claw_open(t, motion.seed + index as f32 * 0.74)), Vec3::ZERO, 1.0)
                 }
+                Part::Glow if herd => continue,
                 Part::Glow => (Quat::IDENTITY, Vec3::ZERO, glow_pulse(t, phase, kick)),
                 Part::Petal(index) => {
                     let until = enemy.next_fire.map_or(9.0, |next| next - enemy.age);
                     let open = petal_open(until, motion.since_shot);
                     (petal_rotation(index, open), Vec3::ZERO, 1.0)
                 }
-                Part::Wing(side) => {
-                    let flap = 0.45 * (TAU * 1.6 * t + motion.seed).sin();
-                    (wing_rotation(side, flap), Vec3::ZERO, 1.0)
-                }
+                Part::Wing(side) => (wing_rotation(side, arm), Vec3::ZERO, 1.0),
+                Part::WingTip(side) => (wing_rotation(side, tip), Vec3::ZERO, 1.0),
                 Part::Tail => (
-                    Quat::from_rotation_z(0.18 * (TAU * 0.9 * t + phase).sin()),
+                    Quat::from_rotation_z(0.13 * (TAU * 0.9 * t + phase).sin() - 0.12 * tuck - 0.09 * arm),
                     Vec3::ZERO,
                     1.0,
                 ),
@@ -789,6 +849,23 @@ mod tests {
     use std::f32::consts::FRAC_PI_2;
 
     #[test]
+    fn return_stroke_flexes_one_knee_while_the_other_supports() {
+        let (_, left) = stride_angles(0.0, 0, Side::L, 0.0, 0.0);
+        let (_, right) = stride_angles(0.0, 0, Side::R, 0.0, 0.0);
+        assert!(left < -0.5 && right.abs() < 1e-5);
+        for side in [Side::L, Side::R] {
+            let (hip, knee) = stride_angles(1.0, 0, side, 0.0, 1.0);
+            assert!(hip > 0.0 && knee < left);
+        }
+    }
+
+    #[test]
+    fn wingtips_lag_the_arm_at_midstroke() {
+        let (arm, tip) = wing_stroke(0.0, 0.0, 0.0);
+        assert!(arm.abs() < 1e-5 && tip < -0.35);
+    }
+
+    #[test]
     fn legs_stand_still_without_motion() {
         assert_eq!(gait_phase(1.25, 0.0), 1.25);
         assert!(gait_phase(0.0, 0.9) > 0.0);
@@ -1048,6 +1125,29 @@ mod tests {
             .resource_mut::<Messages<crate::audio::SoundCue>>()
             .drain()
             .collect()
+    }
+
+    #[test]
+    fn only_organic_kills_spray_blood_before_the_collapse_ends() {
+        for (model, expected) in [("flock_flyer", 1), ("herd_runner", 1), ("enemy_drone", 0)] {
+            let mut app = playing_app();
+            app.world_mut().resource_mut::<VfxAssets>().blood_small = Some(Fx {
+                effect: default(),
+                image: default(),
+            });
+            let pos = Vec2::new(8.0, 3.0);
+            let enemy = spawn_test_enemy(&mut app, pos, 1);
+            app.world_mut().get_mut::<EnemyBehaviour>(enemy).unwrap().model = model.into();
+            kill_with_bullet(&mut app, pos);
+            app.update();
+            assert_eq!(collapses(&mut app).len(), 1);
+            let world = app.world_mut();
+            let mut bursts = world.query_filtered::<&Transform, With<crate::render::vfx::VfxLifetime>>();
+            assert_eq!(bursts.iter(world).count(), expected, "{model}");
+            for transform in bursts.iter(world) {
+                assert_eq!(transform.translation.truncate(), pos);
+            }
+        }
     }
 
     #[test]
@@ -1320,6 +1420,7 @@ mod tests {
             assert!(ALL_MODELS.contains(&model), "{model} is not loaded");
             let parts: Vec<Part> = glb_node_names(model).iter().filter_map(|n| part_for_name(n)).collect();
             let legs = parts.iter().filter(|p| matches!(p, Part::Leg { side: Some(_), .. })).count();
+            assert_eq!(parts.iter().filter(|p| matches!(p, Part::Shin { .. })).count(), 6);
             assert_eq!(legs, 6, "{model} needs six paired legs: {parts:?}");
             for wanted in [Part::Body, Part::Head, Part::Tail, Part::Glow] {
                 assert!(parts.contains(&wanted), "{model} lacks {wanted:?}");
@@ -1327,13 +1428,13 @@ mod tests {
         }
         assert!(glb_node_names("herd_leader").iter().any(|n| n == "Neck"));
         let elephant = glb_node_names("war_elephant");
-        for part in ["Body", "Head", "Barrel", "Tail", "Leg_L0", "Leg_R1", "Core_Glow"] {
+        for part in ["Body", "Head", "Barrel", "Tail", "Leg_L0", "Leg_R1", "Shin_L0", "Shin_R1", "Core_Glow"] {
             assert!(elephant.iter().any(|n| n == part), "war_elephant lacks {part}: {elephant:?}");
         }
         for model in ["flock_flyer", "flock_matriarch"] {
             assert!(ALL_MODELS.contains(&model), "{model} is not loaded");
             let parts: Vec<Part> = glb_node_names(model).iter().filter_map(|n| part_for_name(n)).collect();
-            for wanted in [Part::Body, Part::Wing(Side::L), Part::Wing(Side::R), Part::Tail, Part::Glow] {
+            for wanted in [Part::Body, Part::Wing(Side::L), Part::Wing(Side::R), Part::WingTip(Side::L), Part::WingTip(Side::R), Part::Tail, Part::Glow] {
                 assert!(parts.contains(&wanted), "{model} lacks {wanted:?}");
             }
         }

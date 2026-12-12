@@ -377,6 +377,17 @@ pub struct EnemyBehaviour {
     pub tint: Option<TintDef>,
 }
 
+impl EnemyBehaviour {
+    /// Several enemy definitions share a creature model (e.g. locusts and flyers).
+    pub fn is_organic(&self) -> bool {
+        matches!(
+            self.model.as_str(),
+            "flock_flyer" | "flock_matriarch" | "herd_runner" | "herd_bull"
+                | "stinger_glider" | "spore_pod" | "herd_leader" | "war_elephant"
+        )
+    }
+}
+
 /// Marks an enemy as a member of a timeline swarm wave.
 ///
 /// The id is allocated per `EventKind::Spawn` event by [`SwarmRegistry`]. A
@@ -466,6 +477,7 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
         DropKind(def.drop),
         CaptiveKind(def.captive),
         Transform::from_xyz(at.x, at.y, z),
+        Visibility::Inherited,
     ));
 
     if z.abs() < IN_PLANE_DEPTH {

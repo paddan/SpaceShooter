@@ -31,6 +31,33 @@ fn clouds(p: vec2<f32>) -> f32 {
         + noise(p * 8.29 + 3.2) * 0.06;
 }
 
+// Project an inclined ring plane. Its near arc crosses the lit hemisphere.
+fn gas_giant(background: vec3<f32>, p: vec2<f32>, t: f32, day: f32) -> vec3<f32> {
+    let q = (p - vec2<f32>(0.213, 0.106)) / 0.074;
+    let r = length(q);
+    if r > 2.4 {
+        return background;
+    }
+    let east = dot(q, vec2<f32>(0.946, 0.324));
+    let north = dot(q, vec2<f32>(-0.324, 0.946));
+    let ring = length(vec2<f32>(east, north * 4.9));
+    let gap = smoothstep(0.012, 0.033, abs(ring - 1.77));
+    let ice = smoothstep(1.29, 1.55, ring) * (1.0 - smoothstep(1.98, 2.26, ring))
+        * gap * (0.50 + 0.09 * sin(94.0 * ring) + 0.16 * sin(24.0 * ring));
+    let depth = sqrt(max(0.0, 1.0 - r*r));
+    let latitude = north + depth * 0.205;
+    let bands = latitude + 0.09 * noise(vec2<f32>(east * 3.0 + t * 0.018, latitude * 8.0));
+    let cloud = 0.5 + 0.31 * sin(bands * 19.0) + 0.14 * sin(bands * 43.0);
+    let light = smoothstep(-0.2, 0.95, -q.x * 0.86 + q.y * 0.45 + depth * 0.22);
+    let gas = mix(vec3<f32>(0.24,0.17,0.47), vec3<f32>(0.95,0.63,0.52), cloud);
+    let globe = mix(vec3<f32>(0.054,0.038,0.144), gas, light);
+    let rim = vec3<f32>(0.34,0.68,0.97) * exp(-abs(r - 1.0) * 29.0) * (0.35 + light);
+    let disk = 1.0 - smoothstep(0.99, 1.01, r);
+    let visible = 1.0 - disk * step(0.0, north);
+    let sky_light = mix(vec3<f32>(0.89,0.49,0.33), vec3<f32>(0.69,0.85,1.0), day);
+    return mix(mix(background, globe, disk * 0.83) + rim, sky_light, visible * ice);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy / 470.0;
@@ -41,13 +68,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let savanna = sky.palette.x;
     let dust = sky.weather.y * (1.0 - 0.8 * savanna);
     let day = smoothstep(9.0, 29.0, elevation);
-    let height = smoothstep(0.005, 0.285, p.y);
-    let day_horizon = mix(vec3<f32>(0.53, 0.68, 0.76), vec3<f32>(0.604, 0.716, 0.787), savanna);
-    let day_zenith = mix(vec3<f32>(0.045, 0.30, 0.67), vec3<f32>(0.084, 0.263, 0.716), savanna);
-    let horizon = mix(vec3<f32>(0.96, 0.47, 0.21), day_horizon, day);
-    let zenith = mix(vec3<f32>(0.07, 0.20, 0.40), day_zenith, day);
+    let height = smoothstep(-0.048, 0.198, p.y);
+    let day_horizon = mix(vec3<f32>(0.78, 0.43, 0.40), vec3<f32>(0.46, 0.76, 0.66), savanna);
+    let day_zenith = mix(vec3<f32>(0.055, 0.022, 0.165), vec3<f32>(0.019, 0.048, 0.18), savanna);
+    let horizon = mix(vec3<f32>(0.82, 0.31, 0.26), day_horizon, day);
+    let zenith = mix(vec3<f32>(0.042, 0.012, 0.105), day_zenith, day);
     var color = mix(horizon, zenith, height);
     color = mix(color, mix(vec3<f32>(0.75, 0.35, 0.13), vec3<f32>(0.30, 0.20, 0.15), height), dust);
+
+    color = mix(color, gas_giant(color, p, t, day), (1.0 - dust) * smoothstep(0.012, 0.091, p.y));
 
     // Cloud drift is integrated on the CPU (weather.w) so gusts change the
     // speed without teleporting the clouds. Each layer mixes two noise
@@ -63,9 +92,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let veil = mix(veil_a, veil_b, morph);
     let detail = mix(detail_a, detail_b, 1.0 - morph);
     let cloud = smoothstep(0.39, 0.69, veil * 0.72 + detail * 0.28);
-    let light = mix(vec3<f32>(0.81, 0.38, 0.26), vec3<f32>(0.82, 0.85, 0.89), day);
+    let light = mix(vec3<f32>(0.81, 0.38, 0.26), vec3<f32>(0.59, 0.55, 0.81), day);
     let cloud_color = mix(light, vec3<f32>(0.55, 0.30, 0.15), dust);
-    color = mix(color, cloud_color, cloud * smoothstep(-0.02, 0.075, p.y) * 0.89);
+    color = mix(color, cloud_color, cloud * smoothstep(-0.02, 0.075, p.y) * 0.49);
 
     // A lower, denser layer of cumulus near the horizon that races past
     // faster than the high veil and shades darker underneath.

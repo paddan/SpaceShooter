@@ -408,6 +408,7 @@ fn resolve_worm(
             commands.entity(entity).remove::<InPlane>();
         }
         clear_enemy_bullets(&mut commands, &bullets);
+        vfx::spawn_blood(&mut commands, &vfx, pos.curr, true);
         vfx::spawn_explosion(&mut commands, &vfx, pos.curr, true);
         sound.write(SoundCue::HeavyImpact);
         return;

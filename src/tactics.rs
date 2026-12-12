@@ -109,12 +109,12 @@ fn advance_dashers(
 /// A dashing enemy that reaches the player hurts it and is destroyed.
 fn dashers_hit_player(
     mut commands: Commands,
-    dashers: Query<(Entity, &Dasher, &PlanePos, &Collider), With<InPlane>>,
+    dashers: Query<(Entity, &Dasher, &PlanePos, &Collider, Option<&EnemyBehaviour>), With<InPlane>>,
     players: Query<(&PlanePos, &Collider, Has<Invulnerable>), (With<Player>, With<InPlane>)>,
     mut hit: MessageWriter<PlayerHit>,
     mut killed: MessageWriter<EnemyKilled>,
 ) {
-    for (entity, dasher, pos, collider) in &dashers {
+    for (entity, dasher, pos, collider, behaviour) in &dashers {
         if dasher.state != DashState::Dashing {
             continue;
         }
@@ -132,6 +132,7 @@ fn dashers_hit_player(
                     drop: None,
                     captive: None,
                     swarm: None,
+                    organic: behaviour.is_some_and(EnemyBehaviour::is_organic),
                     radius: collider.radius,
                 });
                 commands.entity(entity).despawn();

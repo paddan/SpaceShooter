@@ -20,7 +20,7 @@ from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_alien_life import (  # noqa: E402
-    ROOT, collection, ellipsoid, export, finish, gather, join, material, membrane,
+    ROOT, collection, ellipsoid, export, gather, join, material, membrane,
     parent, reset_scene, set_origin, tapered,
 )
 
@@ -31,15 +31,35 @@ def empty(name):
     return root
 
 
-def disc(name, mat, radius, depth, location, cup=0.0, vertices=28):
-    """A flat crown: a squashed cylinder whose rim is lifted by `cup`."""
-    bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius, depth=depth, location=location)
-    obj = bpy.context.active_object
-    if cup:
-        for v in obj.data.vertices:
-            r = Vector((v.co.x, v.co.y)).length / radius
-            v.co.z += cup * r * r
-    return finish(obj, name, mat)
+def crown(name, mats, centre, radius, height, phase):
+    """A fluted, hollow collector with a curled lip and darker gills."""
+    verts, faces = [], []
+    rings = [(.035,-.37), (.43,-.29), (.81,-.14), (1,.45), (.96,.57),
+             (.84,.36), (.65,.15), (.48,.12), (.25,.29), (.025,.78)]
+    count = 72
+    for i, (r, z) in enumerate(rings):
+        for j in range(count):
+            angle = j * math.tau / count
+            flute = math.cos(9*angle + 2*r + phase)
+            wave = .18*math.sin(3*angle + phase) + .11*math.cos(5*angle)
+            reach = r * radius * (1 + .086*flute + .26*wave)
+            lift = height * (z + r*r*(wave + .19*flute))
+            verts.append(centre + Vector((reach*math.cos(angle), reach*math.sin(angle), lift)))
+            if i:
+                a = i*count+j
+                b = i*count+(j+1)%count
+                faces.append((a-count,b-count,b,a))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    for key in ("leaf_dark","leaf","lip"):
+        mesh.materials.append(mats[key])
+    for f in mesh.polygons:
+        ring = f.index // count
+        f.material_index = 2 if ring == 3 else int(ring > 3 or f.index % 8 == 0)
+        f.use_smooth = True
+    return obj
 
 
 def build_canopy_tree(mats, x):
@@ -64,20 +84,18 @@ def build_canopy_tree(mats, x):
     body = join("Body", [*trunk_parts, *flare, *branches])
     parent(body, root)
     top = pts[-1] + Vector((0, 0, 0.75))
-    lower = disc("CrownLow", mats["leaf"], 4.1, 0.35, tuple(top), cup=0.55)
-    upper = disc("CrownHigh", mats["leaf_dark"], 2.6, 0.3, tuple(top + Vector((0.4, 0.2, 0.55))), cup=0.35)
-    fringe = [
-        ellipsoid(f"Fringe{k}", mats["leaf_rust"], (0.7, 0.7, 0.18), (top.x + math.cos(a) * 3.8, math.sin(a) * 3.8, top.z + 0.45))
-        for k, a in enumerate(i * math.tau / 9 for i in range(9))
-    ]
-    canopy = join("Canopy", [lower, upper, *fringe])
+    lower = crown("Bell", mats, top, 3.75, 2.3, 0)
+    upper = crown("Bud", mats, top + Vector((0,0,1.42)), 1.71, 1.53, 1.7)
+    canopy = join("Canopy", [lower, upper])
     set_origin(canopy, pts[-1])
     parent(canopy, root)
     pods = []
-    for k, a in enumerate((0.5, 2.6, 4.4)):
-        hang = top + Vector((math.cos(a) * 2.3, math.sin(a) * 2.3, -0.3))
-        stalk = tapered(f"PodStalk{k}", mats["bark"], hang, hang + Vector((0, 0, -0.7)), 0.04, 0.03, 6)
-        pod = ellipsoid(f"Pod{k}", mats["glow_amber"], (0.22, 0.22, 0.34), tuple(hang + Vector((0, 0, -1.0))))
+    for k in range(11):
+        a = k * math.tau / 11
+        length = 1.4 + .74 * math.sin(k * 2.05)
+        hang = top + Vector((math.cos(a) * 2.3, math.sin(a) * 2.3, -0.14))
+        stalk = tapered(f"PodStalk{k}", mats["bark"], hang, hang + Vector((0, 0, -length)), 0.04, 0.03, 6)
+        pod = ellipsoid(f"Pod{k}", mats["glow_amber"], (0.115, 0.115, 0.32), tuple(hang + Vector((0, 0, -length-.22))))
         pods += [stalk, pod]
     glow = join("Glow", pods)
     set_origin(glow, top)
@@ -194,19 +212,19 @@ def build_grass_bird(mats, x):
 def main():
     reset_scene()
     mats = {
-        "bark": material("M_SavBark", (0.22, 0.14, 0.12), 0.75),
-        "leaf": material("M_SavLeaf", (0.28, 0.34, 0.12), 0.6),
-        "leaf_dark": material("M_SavLeafDark", (0.18, 0.24, 0.10), 0.6),
-        "leaf_rust": material("M_SavLeafRust", (0.45, 0.18, 0.08), 0.6),
-        "clay": material("M_SavClay", (0.45, 0.2, 0.11), 0.85),
-        "grass": material("M_SavGrass", (0.42, 0.42, 0.14), 0.7),
+        "bark": material("M_SavBark", (0.095, 0.056, 0.14), 0.75),
+        "leaf": material("M_SavLeaf", (0.054, 0.37, 0.38), 0.6),
+        "leaf_dark": material("M_SavLeafDark", (0.092, 0.042, 0.17), 0.6),
+        "lip": material("M_SavLip", (.22,.75,.66), emission=(.08,.54,.49), strength=.65),
+        "clay": material("M_SavClay", (0.24, 0.11, 0.33), 0.85),
+        "grass": material("M_SavGrass", (0.053, 0.32, 0.34), 0.7),
         "grass_tip": material("M_SavGrassTip", (0.36, 0.16, 0.38), 0.6),
         "hide": material("M_SavHide", (0.48, 0.38, 0.24), 0.65),
         "plate": material("M_SavPlate", (0.2, 0.17, 0.16), 0.45, 0.2),
         "bird": material("M_SavBird", (0.08, 0.42, 0.45), 0.4),
         "bird_wing": material("M_SavBirdWing", (0.05, 0.3, 0.38), 0.45),
-        "glow_amber": material("M_SavGlowAmber", (0.6, 0.35, 0.1), 0.3, emission=(1.0, 0.55, 0.15), strength=5.0),
-        "glow_teal": material("M_SavGlowTeal", (0.1, 0.5, 0.45), 0.3, emission=(0.2, 1.0, 0.85), strength=5.0),
+        "glow_amber": material("M_SavGlowAmber", (0.6, 0.35, 0.1), 0.3, emission=(1.0, 0.55, 0.15), strength=1.35),
+        "glow_teal": material("M_SavGlowTeal", (0.1, 0.5, 0.45), 0.3, emission=(0.2, 1.0, 0.85), strength=1.35),
     }
     builders = [
         ("canopy_tree", build_canopy_tree),

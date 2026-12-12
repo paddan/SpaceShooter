@@ -1,8 +1,8 @@
 //! Tall savanna grass: dense, waist-high blades instead of a lawn.
 //!
 //! The grass is built from a few procedural patch meshes, each a few units
-//! wide and full of tapered, curved blades shaded from a dark olive base to
-//! straw tips. Patches are laid out in rows along the level as
+//! wide and full of tapered, curved blades shaded from a dark violet base to
+//! mint tips. Patches are laid out in rows along the level as
 //! [`SceneryProp`]s, so they scroll, wrap, rest on the ground and show only
 //! over savanna ground exactly like the other props (see
 //! [`crate::render::models`]). A short, sparse row stands just in front of
@@ -98,21 +98,23 @@ pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>
     let mut rng = Rng(seed.wrapping_mul(2_654_435_761).wrapping_add(1));
     let (mut positions, mut normals, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let linear = |r: f32, g: f32, b: f32| Vec3::from_array(Color::srgb(r, g, b).to_linear().to_f32_array_no_alpha());
-    let base = linear(0.20, 0.21, 0.07);
+    let base = linear(0.12, 0.07, 0.24);
     for _ in 0..BLADES_PER_PATCH {
         let root = Vec3::new(rng.range(-0.5, 0.5) * PATCH_WIDTH, 0.0, rng.range(-1.0, 1.0));
-        let height = rng.range(0.6, 1.45);
+        // Shared variation within a tussock keeps the field from reading as a flat wall.
+        let tuft = (root.x * 2.4 + seed as f32 + root.z).cos();
+        let height = rng.range(0.6, 1.45) * (0.83 + 0.17 * tuft);
         let width = rng.range(0.05, 0.09);
         let lean = rng.range(-0.45, 0.45);
         let yaw = rng.range(-0.9, 0.9);
         let side = Vec3::new(yaw.cos(), 0.0, yaw.sin());
         let bend = Vec3::new(lean, 0.0, rng.range(-0.15, 0.15));
-        // Dry straw, a greener olive or a pale seed head at the tip.
-        let tip = match (rng.next() * 4.0) as u32 {
-            0 => linear(0.86, 0.62, 0.24),
-            1 => linear(0.56, 0.58, 0.20),
-            2 => linear(0.74, 0.56, 0.26),
-            _ => linear(0.93, 0.80, 0.46),
+        // Alternate cool blade tips and pale seed heads.
+        let tip = match ((rng.next() * 1.7 + seed as f32 + tuft).floor() as i32).rem_euclid(4) {
+            0 => linear(0.19, 0.62, 0.58),
+            1 => linear(0.19, 0.47, 0.64),
+            2 => linear(0.45, 0.28, 0.64),
+            _ => linear(0.32, 0.72, 0.65),
         } * rng.range(0.85, 1.1);
         let normal = side.cross(Vec3::Y).normalize_or(Vec3::Z);
         let first = positions.len() as u32;
@@ -120,7 +122,7 @@ pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>
             let u = segment as f32 / SEGMENTS as f32;
             let centre = root + Vec3::Y * height * u + bend * height * u * u;
             let half = width * (1.0 - u).max(0.0) * 0.5;
-            let shade = base.lerp(tip, u.powf(0.7));
+            let shade = base.lerp(tip, u.powf(1.6));
             for offset in [-half, half] {
                 positions.push((centre + side * offset).to_array());
                 normals.push(normal.to_array());
@@ -187,7 +189,8 @@ pub fn grass_layout() -> Vec<PatchSpec> {
             specs.push(PatchSpec {
                 level_x: x + rng.range(-0.15, 0.15) * row.step,
                 z: rng.range(row.z.0, row.z.1),
-                height: rng.range(row.height.0, row.height.1),
+                height: rng.range(row.height.0, row.height.1)
+                    * if row.z.0 > 0.0 { 0.62 } else { 1.0 },
                 variant: (rng.next() * PATCH_VARIANTS as f32) as usize % PATCH_VARIANTS,
                 flip: rng.next() < 0.5,
                 spread: row.spread,

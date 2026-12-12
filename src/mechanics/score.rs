@@ -182,6 +182,7 @@ mod tests {
                 drop: None,
                 captive: None,
                 swarm: None,
+                organic: false,
                 radius: 0.5,
             });
 

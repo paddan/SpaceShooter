@@ -103,8 +103,8 @@ pub fn terrain_height(profile: &TerrainProfile, biome: &BiomeMap, level_x: f32, 
     profile.ground_y(level_x) + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x)
 }
 
-/// Tint of the savanna grass texture: a dry, slightly alien olive.
-const GRASS_TINT: Color = Color::srgb(0.80, 0.86, 0.52);
+/// Tint of the savanna grass texture: a cool blue-green under the violet blades.
+const GRASS_TINT: Color = Color::srgb(0.36, 0.84, 0.97);
 
 /// How much of the desert's dune height is left on the savanna.
 const SAVANNA_DUNE_SCALE: f32 = 0.3;

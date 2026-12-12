@@ -7,7 +7,7 @@ use super::{
     PlayerHit, ScoreValue, ScriptedDeath, Shootable, ShotBlocker,
 };
 use crate::core::{Collider, InPlane, PlanePos, geom};
-use crate::enemies::{LEAP_WINDUP, Leaper, Rams, SwarmMember};
+use crate::enemies::{EnemyBehaviour, LEAP_WINDUP, Leaper, Rams, SwarmMember};
 use crate::player::Player;
 
 /// Player bullets damage in-plane hostiles and are absorbed by blockers or
@@ -28,6 +28,7 @@ pub fn player_bullets_hit_hostiles(
             Option<&DropKind>,
             Option<&CaptiveKind>,
             Option<&SwarmMember>,
+            Option<&EnemyBehaviour>,
             Has<Invulnerable>,
             Has<ScriptedDeath>,
         ),
@@ -64,6 +65,7 @@ pub fn player_bullets_hit_hostiles(
             drop,
             captive,
             swarm,
+            behaviour,
             invulnerable,
             scripted,
         ) in &mut targets
@@ -110,6 +112,7 @@ pub fn player_bullets_hit_hostiles(
                         drop: drop.and_then(|drop| drop.0),
                         captive: captive.and_then(|captive| captive.0),
                         swarm: swarm.map(|member| member.0),
+                        organic: behaviour.is_some_and(EnemyBehaviour::is_organic),
                         radius: target_collider.radius,
                     });
                     commands.entity(target_entity).despawn();
@@ -169,6 +172,7 @@ pub fn player_bullets_hit_missiles(
                     drop: None,
                     captive: None,
                     swarm: None,
+                    organic: false,
                     radius: missile_collider.radius,
                 });
                 break;

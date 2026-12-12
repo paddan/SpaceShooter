@@ -13,11 +13,15 @@ moves has its origin at the joint it rotates around.
 """
 
 import math
+import sys
 from pathlib import Path
 
 import bmesh
 import bpy
 from mathutils import Euler, Vector
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from organic import profile, sweep  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "assets" / "models"
@@ -166,6 +170,19 @@ def build_reed(mats, x):
     root = bpy.data.objects.new("alien_reed", None)
     bpy.context.scene.collection.objects.link(root)
     base = ellipsoid("Body", mats["stalk"], (0.18, 0.18, 0.1), (x, 0, 0.05))
+    # Twisted basal blades collect dew around the jointed flower stem.
+    blades = []
+    for k in range(9):
+        angle = k * 2.4
+        reach = .41 + .21 * math.cos(k * 3.2)
+        h = .83 + .49 * math.sin(k * 1.8)
+        sections = []
+        for t, w in [(0,.065), (.3,.14), (.59,.118), (.81,.071), (1,.003)]:
+            a = angle + t * .84
+            r = reach * math.sin(t * 2.35)
+            sections.append(((x+r*math.cos(a),r*math.sin(a),h*t), w,w*.54))
+        blades.append(sweep("Frond", mats["frond"], sections, 8))
+    base = join("Body", [base, *blades])
     parent(base, root)
     segments = []
     height, radius = 0.0, 0.075
@@ -176,7 +193,13 @@ def build_reed(mats, x):
         start = Vector((x, 0, 0)) + Vector((0.03 * i * i / 2, 0, height))
         seg = tapered(f"Stem_{i}", mats["stalk"], start, start + lean, radius, radius * 0.78)
         knot = ellipsoid(f"Knot_{i}", mats["stalk"], (radius * 1.25,) * 3, tuple(start))
-        seg = join(f"Stem_{i}", [seg, knot])
+        fins = []
+        for side in (-1, 1):
+            fins.append(sweep("Bract", mats["frond"], [
+                (start,.028,.021), (start+Vector((.21*side,0,.13)),.086,.053),
+                (start+Vector((.31*side,.06,.36)),.054,.031),
+                (start+Vector((.24*side,.11,.59)),.003,.003)], 8))
+        seg = join(f"Stem_{i}", [seg, knot, *fins])
         set_origin(seg, start)
         parent(seg, previous)
         previous = seg
@@ -202,8 +225,11 @@ def build_glider(mats, x, name="alien_glider", scale=1.0, membrane_mat="membrane
     s = scale
     body = ellipsoid("Body", mats["skin"], (0.42 * s, 0.14 * s, 0.07 * s), (x, 0, 0))
     eyes = [ellipsoid(f"Eye{i}", mats["glow_violet"], (0.03 * s,) * 3, (x - 0.36 * s, side * 0.07 * s, 0.03 * s)) for i, side in enumerate((1, -1))]
-    tail = tapered("TailSeg", mats["skin"], (x + 0.38 * s, 0, 0), (x + 0.95 * s, 0, 0.02 * s), 0.035 * s, 0.006 * s, 8)
-    body = join("Body", [body, *eyes, tail])
+    pieces = [body, *eyes]
+    if name != "stinger_glider":
+        tail = tapered("TailSeg", mats["skin"], (x + 0.38 * s, 0, 0), (x + 0.95 * s, 0, 0.02 * s), 0.035 * s, 0.006 * s, 8)
+        pieces.append(tail)
+    body = join("Body", pieces)
     parent(body, root)
     wings = []
     for side, label in ((1, "L"), (-1, "R")):
@@ -228,15 +254,21 @@ def build_stinger(mats, x):
     """The enemy glider: bigger, armoured, with a curled stinger tail."""
     root, parts = build_glider(mats, x, "stinger_glider", scale=1.9, membrane_mat="membrane_dark")
     tail_base = Vector((x + 0.7, 0, 0.02))
+    shape = profile(x, 1)
     segs = [
-        tapered("StingA", mats["chitin"], tail_base, tail_base + Vector((0.45, 0, 0.18)), 0.07, 0.05, 10),
-        tapered("StingB", mats["chitin"], tail_base + Vector((0.45, 0, 0.18)), tail_base + Vector((0.62, 0, 0.5)), 0.05, 0.035, 10),
-        tapered("StingC", mats["glow_violet"], tail_base + Vector((0.62, 0, 0.5)), tail_base + Vector((0.45, 0, 0.72)), 0.035, 0.002, 10),
-    ]
+        shape(mats["chitin"], [(.62,.016,.115,.092),(.87,.014,.101,.078),
+            (1.107,.11,.086,.073),(1.267,.257,.069,.061),(1.33,.44,.066,.059),
+            (1.29,.575,.073,.068),(1.21,.66,.054,.047)]),
+        shape(mats["glow_violet"], [(1.26,.61,.038,.045),(1.17,.69,.048,.045),
+                                     (1.056,.711,.024,.021),(.94,.673,.003,.003)])]
     tail = join("Tail", segs)
     set_origin(tail, tail_base)
     parent(tail, root)
     plates = [ellipsoid(f"Plate{i}", mats["chitin"], (0.22, 0.2, 0.05), (x - 0.35 + i * 0.3, 0, 0.1)) for i in range(3)]
+    for side in (-1,1):
+        plates.append(shape(mats["chitin"], [
+            (-.52,.045,.089,.073,.116*side),(-.794,.052,.065,.044,.147*side),
+            (-.913,.001,.04,.027,.118*side),(-.961,-.094,.004,.004,.053*side)]))
     body = next(p for p in parts if p.name == "Body")
     body = join("Body", [body, *plates])
     return root, [body, *[p for p in parts if p.name != "Body"], tail]
@@ -288,6 +320,10 @@ def build_spore_pod(mats, x):
         a = i * math.tau / 5
         hinge = Vector((x + math.cos(a) * 0.17, math.sin(a) * 0.17, 0.85))
         petal = ellipsoid(f"Petal_{i}", mats["petal"], (0.13, 0.05, 0.42), tuple(hinge + Vector((0, 0, 0.36))))
+        for vertex in petal.data.vertices:
+            t = (vertex.co.z + .42) / .84
+            vertex.co.y *= 2.44 * (1.22 - t)
+            vertex.co.x = vertex.co.x * .47 + .14 * math.sin(t * math.pi) + .086*t
         petal.rotation_euler = Euler((0, 0, a))
         bpy.ops.object.select_all(action="DESELECT")
         petal.select_set(True)
@@ -306,6 +342,7 @@ def build_spore_pod(mats, x):
 def main():
     reset_scene()
     mats = {
+        "frond": material("M_PrismFrond", (.095,.042,.20), .42, .16),
         "stalk": material("M_AlienStalk", (0.16, 0.09, 0.14), 0.6),
         "skin": material("M_AlienSkin", (0.55, 0.37, 0.22), 0.45, 0.15),
         "chitin": material("M_AlienChitin", (0.12, 0.09, 0.13), 0.35, 0.3),

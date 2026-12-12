@@ -4,7 +4,9 @@
 //! - [`spark_pixels`]: a soft glow with a hot core; stretched along the
 //!   particle's velocity it becomes a spark streak.
 //!
-//! Both are white RGBA8 with the shape in alpha, so the particle's colour
+//! - [`drop_pixels`]: a tapered droplet aligned with its velocity.
+//!
+//! All are white RGBA8 with the shape in alpha, so the particle's colour
 //! gradient tints them.
 
 use bevy::asset::RenderAssetUsages;
@@ -46,6 +48,21 @@ pub fn puff_pixels(size: u32, seed: u32) -> Vec<u8> {
             let falloff = falloff * falloff * (3.0 - 2.0 * falloff);
             let alpha = if r >= 0.98 { 0.0 } else { (falloff * body).clamp(0.0, 1.0) };
             pixels.extend_from_slice(&[255, 255, 255, (alpha * 255.0).round() as u8]);
+        }
+    }
+    pixels
+}
+
+/// A rounded leading edge and a narrowing tail. Hanabi aligns +X with velocity.
+pub fn drop_pixels(size: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let r = u.hypot(v / (0.78 + 0.38 * u));
+            let alpha = ((0.95 - r) / 0.16).clamp(0.0, 1.0);
+            pixels.extend_from_slice(&[255, 255, 255, (255.0 * alpha) as u8]);
         }
     }
     pixels

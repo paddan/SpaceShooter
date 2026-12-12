@@ -13,7 +13,6 @@ at the origin and walkers' feet reach down to z = −radius. Saves
 `assets/models/`.
 """
 
-import math
 import sys
 from pathlib import Path
 
@@ -25,6 +24,9 @@ from build_alien_life import (  # noqa: E402
     ROOT, collection, ellipsoid, export, gather, join, material, membrane,
     parent, reset_scene, set_origin, tapered,
 )
+
+
+from organic import profile, sweep
 
 
 def empty(name):
@@ -46,33 +48,38 @@ def build_beast(mats, at, name, s, radius, crest, neck):
     rearing neck."""
     root = empty(name)
     hide, plate, glow = mats["hide"], mats["plate"], mats["glow"]
-    hull = ellipsoid("Hull", hide, (0.62 * s, 0.27 * s, 0.3 * s), tuple(v(0, 0, 0.05, s, at)))
-    haunch = ellipsoid("Haunch", hide, (0.34 * s, 0.3 * s, 0.32 * s), tuple(v(0.3, 0, 0.1, s, at)))
-    plates = [
-        ellipsoid(f"Plate{i}", plate, (0.2 * s, 0.22 * s, 0.07 * s), tuple(v(-0.4 + i * 0.26, 0, 0.33 - abs(i - 1.5) * 0.04, s, at)))
-        for i in range(4)
-    ]
-    body = join("Body", [hull, haunch, *plates])
+    shape = profile(at, s)
+    hull = shape(hide, [
+        (-.69,.2,.11,.115), (-.54,.16,.23,.22), (-.38,.11,.29,.315),
+        (-.19,.075,.28,.29), (.04,.09,.22,.21), (.2,.12,.205,.18),
+        (.35,.115,.26,.26), (.5,.12,.23,.225), (.63,.14,.08,.09)])
+    plates = []
+    for i, z in enumerate((.36,.40,.36,.32,.31,.33)):
+        x = -.5 + .16*i
+        plates.append(shape(plate, [(x-.1,z-.085,.13,.025), (x,z-.04,.225,.093),
+                                    (x+.12,z,.175,.057), (x+.22,z+.075,.012,.007)]))
+    body = join("Body", [hull, *plates])
+    set_origin(body, v(0,0,0,s,at))
     parent(body, root)
 
     glands = [
-        ellipsoid(f"Gland{i}", glow, (0.07 * s, 0.07 * s, 0.05 * s), tuple(v(-0.27 + i * 0.26, side * 0.12, 0.33, s, at)))
-        for i in range(3)
-        for side in (1, -1)
-    ]
+        ellipsoid("Stripe", glow, (.062*s,.022*s,.017*s), v(-.4+i*.16, side*.196,z,s,at), 12)
+        for i,z in enumerate((.35,.32,.28,.26,.27)) for side in (-1,1)]
     if crest:
-        glands += [
-            tapered(f"Crest{k}", glow, v(-0.35, 0, 0.3, s, at), v(-0.15 + k * 0.12, (k - 2) * 0.1, 0.85, s, at), 0.06 * s, 0.015 * s, 6)
-            for k in range(5)
-        ]
+        for i in range(5):
+            x = -.51 + i*.12
+            height = .84 - .07*i
+            glands.append(shape(mats["bone"], [(x,.34,.085,.075), (x+.045,.51,.055,.064),
+                                                (x+.13,height-.08,.028,.04), (x+.26,height,.003,.003)]))
     gland = join("Glow", glands)
+    set_origin(gland, v(0,0,.3,s,at))
     parent(gland, body)
 
-    tail_root = v(0.6, 0, 0.12, s, at)
+    tail_root = v(.54,0,.14,s,at)
     tail = join("Tail", [
-        tapered("TailA", hide, tail_root, v(0.95, 0, 0.3, s, at), 0.1 * s, 0.05 * s, 8),
-        tapered("TailB", plate, v(0.95, 0, 0.3, s, at), v(1.25, 0, 0.5, s, at), 0.05 * s, 0.01 * s, 6),
-    ])
+        shape(hide, [(.52,.14,.12,.12), (.72,.19,.075,.065), (.9,.18,.045,.04),
+                     (1.04,.24,.028,.026), (1.16,.33,.017,.017)]),
+        shape(plate, [(1.02,.23,.023,.02), (1.15,.33,.043,.066), (1.29,.49,.002,.003)])])
     set_origin(tail, tail_root)
     parent(tail, body)
 
@@ -86,34 +93,54 @@ def build_beast(mats, at, name, s, radius, crest, neck):
             *[ellipsoid(f"NeckPlate{i}", plate, (0.09 * s, 0.14 * s, 0.05 * s), tuple(shoulder.lerp(neck_top, 0.2 + i * 0.3) + Vector((0.05 * s, 0, 0.12 * s)))) for i in range(3)],
         ])
         set_origin(neck_obj, shoulder)
-        parent(neck_obj, root)
+        parent(neck_obj, body)
         parts.append(neck_obj)
         head_base = neck_top
-    skull_at = head_base + Vector((-0.22 * s, 0, 0.08 * s))
-    skull = ellipsoid("Skull", hide, (0.26 * s, 0.15 * s, 0.15 * s), tuple(skull_at))
-    snout = tapered("Snout", plate, skull_at + Vector((-0.15 * s, 0, -0.02 * s)), skull_at + Vector((-0.42 * s, 0, -0.14 * s)), 0.1 * s, 0.05 * s, 8)
-    eyes = [ellipsoid(f"Eye{k}", glow, (0.035 * s,) * 3, tuple(skull_at + Vector((-0.12 * s, side * 0.12 * s, 0.06 * s)))) for k, side in enumerate((1, -1))]
-    horns = [
-        tapered(f"Horn{k}", plate, skull_at + Vector((-0.05 * s, side * 0.09 * s, 0.1 * s)), skull_at + Vector((-0.45 * s, side * 0.3 * s, 0.32 * s)), 0.05 * s, 0.008 * s, 6)
-        for k, side in enumerate((1, -1))
-    ]
-    head = join("Head", [skull, snout, *eyes, *horns])
+    def skull_piece(mat, rows):
+        return sweep("Feature", mat, [
+            (head_base + Vector((x,y,z))*s, w*s, h*s) for x,y,z,w,h in rows])
+    skull = skull_piece(hide, [
+        (-.64,0,-.09,.064,.043), (-.57,0,-.075,.095,.086), (-.44,0,-.02,.086,.084),
+        (-.33,0,.036,.13,.137), (-.22,0,.06,.17,.176), (-.11,0,.047,.165,.161),
+        (.065,0,0,.106,.1)])
+    features = [skull, skull_piece(plate, [(-.62,0,-.14,.055,.012),
+                (-.49,0,-.124,.077,.034), (-.28,0,-.075,.12,.047), (-.17,0,-.04,.1,.036)])]
+    for side in (-1,1):
+        features += [
+            skull_piece(mats["bone"], [(-.22,.1*side,.15,.075,.08), (-.29,.16*side,.26,.055,.06),
+                (-.41,.2*side,.31,.036,.04), (-.53,.22*side,.32,.018,.02), (-.65,.23*side,.38,.003,.003)]),
+            skull_piece(plate, [(-.41,.09*side,.07,.02,.012), (-.29,.14*side,.133,.05,.044),
+                                (-.16,.161*side,.147,.05,.054), (.079,.25*side,.21,.002,.004)])]
+        for x,y,z,w,h,mat in [(-.327,.128,.06,.054,.041,plate), (-.34,.154,.059,.03,.017,glow),
+                               (-.602,.081,-.058,.028,.016,plate)]:
+            features.append(ellipsoid("Detail", mat, (w*s,.019*s,h*s),
+                            head_base + Vector((x,y*side,z))*s, 12))
+    head = join("Head", features)
     set_origin(head, head_base)
-    parent(head, parts[-1] if neck else root)
+    parent(head, parts[-1] if neck else body)
     parts.append(head)
 
     for side, label in ((1, "L"), (-1, "R")):
         for i in range(3):
-            hip = v(-0.38 + i * 0.36, side * 0.2, -0.05, s, at)
-            foot = Vector((hip.x - 0.03 * s, hip.y + side * 0.06 * s, -radius))
-            knee = hip.lerp(foot, 0.5) + Vector((0.1 * s if i < 2 else -0.1 * s, side * 0.04 * s, 0))
-            leg = join(f"Leg_{label}{i}", [
-                tapered("Thigh", hide, hip, knee, 0.09 * s, 0.065 * s, 8),
-                tapered("Shin", plate, knee, foot, 0.06 * s, 0.035 * s, 8),
-                ellipsoid("Hoof", plate, (0.07 * s, 0.05 * s, 0.03 * s), tuple(foot)),
-            ])
+            x = -.39+i*.37
+            y = side*.195
+            bend = .086 if i < 2 else -.104
+            z = -radius/s
+            hip = v(x,y,.069,s,at)
+            knee = v(x+bend,y*1.23,-.285,s,at)
+            leg = join(f"Leg_{label}{i}", [shape(hide, [
+                (x,.21,.049,.065,y), (x,.08,.109,.137,y), (x,-.06,.105,.119,y*1.12),
+                (x+bend*.7,-.19,.065,.078,y*1.2), (x+bend,-.28,.051,.056,y*1.23),
+                (x+bend,-.324,.035,.03,y*1.23)])])
             set_origin(leg, hip)
-            parent(leg, root)
+            parent(leg, body)
+            shin = join(f"Shin_{label}{i}", [
+                shape(plate, [(x+bend,-.25,.04,.038,y*1.23), (x+bend,-.3,.055,.063,y*1.23),
+                              (x+.016,-.43,.035,.036,y*1.31), (x+.02,z+.05,.041,.045,y*1.32)]),
+                shape(mats["bone"], [(x+.02,z+.1,.036,.033,y*1.32),
+                       (x,z+.045,.058,.052,y*1.32), (x-.087,z+.017,.044,.017,y*1.32)])])
+            set_origin(shin, knee)
+            parent(shin, leg)
             parts.append(leg)
     return root, parts
 
@@ -122,37 +149,56 @@ def build_flyer(mats, at, name, s, wing_mat):
     """A glider-bat with a slim body, two hinged membrane wings, a forked
     tail and a glowing throat sac."""
     root = empty(name)
-    torso = ellipsoid("Torso", mats["hide_dark"], (0.3 * s, 0.1 * s, 0.09 * s), tuple(v(0, 0, 0, s, at)))
-    skull = ellipsoid("Skull", mats["hide_dark"], (0.1 * s, 0.07 * s, 0.06 * s), tuple(v(-0.32, 0, 0.03, s, at)))
-    beak = tapered("Beak", mats["plate"], v(-0.4, 0, 0.03, s, at), v(-0.55, 0, -0.01, s, at), 0.035 * s, 0.006 * s, 6)
-    body = join("Body", [torso, skull, beak])
+    shape = profile(at, s)
+    dark, plate = mats["hide_dark"], mats["plate"]
+    torso = shape(dark, [(-.32,.055,.06,.052),(-.21,.024,.1,.105),(-.1,0,.139,.139),
+                          (.04,.008,.113,.1),(.2,.017,.068,.058),(.32,.016,.025,.026)])
+    body = join("Body", [torso, shape(plate, [(-.23,.08,.063,.029),(-.08,.111,.111,.059),
+                                              (.07,.103,.08,.036),(.32,.135,.003,.003)])])
+    set_origin(body, v(0,0,0,s,at))
     parent(body, root)
-    sac = ellipsoid("Sac", mats["glow"], (0.1 * s, 0.06 * s, 0.05 * s), tuple(v(-0.12, 0, -0.08, s, at)))
-    sac_eyes = [ellipsoid(f"Eye{k}", mats["glow"], (0.02 * s,) * 3, tuple(v(-0.38, side * 0.05, 0.06, s, at))) for k, side in enumerate((1, -1))]
-    glow = join("Glow", [sac, *sac_eyes])
+    features = [
+        shape(dark, [(-.45,.044,.05,.05),(-.38,.064,.089,.092),(-.29,.061,.084,.085),
+                     (-.16,.121,.043,.039),(-.03,.22,.002,.003)]),
+        shape(mats["bone"], [(-.534,-.052,.005,.004),(-.527,.012,.026,.022),
+                             (-.491,.043,.043,.036),(-.416,.049,.062,.047)])]
+    for side in (-1,1):
+        features.append(ellipsoid("Eye", mats["glow"], (.021*s,.012*s,.012*s),
+                                  v(-.407,side*.074,.078,s,at), 12))
+    head = join("Head", features)
+    set_origin(head, v(-.26,0,.05,s,at))
+    parent(head, body)
+    glow = join("Glow", [shape(mats["glow"], [(-.236,-.038,.036,.018),
+                    (-.16,-.089,.069,.056),(-.044,-.111,.044,.017)])])
+    set_origin(glow, v(-.16,0,-.089,s,at))
     parent(glow, body)
-    tail_root = v(0.28, 0, 0.0, s, at)
     tail = join("Tail", [
-        tapered("TailA", mats["hide_dark"], tail_root, v(0.6, 0, 0.02, s, at), 0.05 * s, 0.02 * s, 6),
-        membrane("Fork", wing_mat, [tuple(v(0.55, 0, 0.02, s, at)), tuple(v(0.75, 0.12, 0.03, s, at)), tuple(v(0.7, 0, 0.02, s, at)), tuple(v(0.75, -0.12, 0.03, s, at))], 0.01 * s),
-    ])
-    set_origin(tail, tail_root)
-    parent(tail, root)
-    wings = []
+        shape(dark, [(.24,.02,.054,.04),(.43,-.01,.028,.028),(.55,.028,.019,.016)]),
+        *[shape(wing_mat, [(.42,-.01,.021,.022),(.56,.035,.067,.042,side*.043),
+                           (.75,.128,.004,.002,side*.137)]) for side in (-1,1)]])
+    set_origin(tail, v(.26,0,.02,s,at))
+    parent(tail, body)
     for side, label in ((1, "L"), (-1, "R")):
-        hinge = v(-0.05, side * 0.08, 0.03, s, at)
-        pts = [
-            hinge + Vector((-0.16 * s, 0, 0)),
-            hinge + Vector((-0.1 * s, side * 0.32 * s, 0.03 * s)),
-            hinge + Vector((0.02 * s, side * 0.55 * s, 0.05 * s)),
-            hinge + Vector((0.18 * s, side * 0.36 * s, 0.02 * s)),
-            hinge + Vector((0.22 * s, 0, 0)),
-        ]
-        wing = membrane(f"Wing_{label}", wing_mat, [tuple(p) for p in pts], 0.012 * s)
+        def point(x,y,z):
+            return v(x,side*y,z,s,at)
+
+        hinge = point(-.1,.07,.057)
+        elbow = point(-.206,.35,.21)
+        trailing = point(.193,.35,.21)
+        wing = join(f"Wing_{label}", [
+            membrane("Web", wing_mat, [hinge,elbow,trailing,point(.14,.19,.09),point(.24,.047,.03)], .009*s),
+            tapered("Arm", dark, hinge, elbow, .046*s,.026*s),
+            tapered("Strut", plate, elbow, point(.22,.05,.036), .016*s,.005*s)])
         set_origin(wing, hinge)
-        parent(wing, root)
-        wings.append(wing)
-    return root, [body, tail, *wings]
+        parent(wing, body)
+        edge = [point(.043,.762,.31), point(.061,.61,.25), point(.231,.651,.204),
+                point(.161,.50,.197), point(.274,.471,.166), trailing]
+        tip = join(f"Tip_{label}", [
+            membrane("Sail", wing_mat, [elbow,*edge], .009*s),
+            *[tapered("Ray", dark, elbow, end, .021*s, .003*s, 8) for end in edge[::2]]])
+        set_origin(tip, elbow)
+        parent(tip, wing)
+    return root, [body]
 
 
 def build_leader(mats, at):
@@ -171,12 +217,13 @@ def build_leader(mats, at):
 def main():
     reset_scene()
     mats = {
-        "hide": material("M_HerdHide", (0.52, 0.34, 0.18), 0.65),
-        "hide_dark": material("M_HerdHideDark", (0.24, 0.16, 0.26), 0.6),
-        "plate": material("M_HerdPlate", (0.18, 0.13, 0.17), 0.45, 0.15),
-        "wing": material("M_HerdWing", (0.36, 0.14, 0.32), 0.5),
-        "wing_matriarch": material("M_HerdWingMatriarch", (0.55, 0.22, 0.12), 0.5),
-        "glow": material("M_HerdGlow", (0.7, 0.4, 0.1), 0.3, emission=(1.0, 0.6, 0.15), strength=6.0),
+        "bone": material("M_Keratin", (.76,.49,.24), .42),
+        "hide": material("M_HerdHide", (0.37, 0.116, 0.052), 0.65),
+        "hide_dark": material("M_HerdHideDark", (0.073, 0.028, 0.084), 0.6),
+        "plate": material("M_HerdPlate", (0.059, 0.032, 0.063), 0.45, 0.15),
+        "wing": material("M_HerdWing", (0.51, 0.068, 0.163), 0.5),
+        "wing_matriarch": material("M_HerdWingMatriarch", (0.84, 0.21, 0.041), 0.5),
+        "glow": material("M_HerdGlow", (0.7, 0.4, 0.1), 0.3, emission=(1.0, 0.6, 0.15), strength=3.0),
     }
     builders = [
         ("herd_runner", lambda m, x: build_beast(m, x, "herd_runner", 1.0, 0.6, crest=False, neck=False)),

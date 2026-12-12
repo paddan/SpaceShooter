@@ -34,7 +34,7 @@ use crate::mechanics::{
     score::{Score, add_score},
 };
 use crate::player::Player;
-use crate::render::enemy_motion::{EnemyModel, EnemyRig, Part, gait_phase, glow_pulse, leg_swing};
+use crate::render::enemy_motion::{EnemyModel, EnemyRig, Part, gait_phase, glow_pulse, stride_angles};
 use crate::render::models::{ModelLibrary, spawn_model};
 use crate::render::vfx::{self, ScreenShake, VfxAssets};
 
@@ -658,6 +658,7 @@ fn resolve_leader(
         leader.dying = Some(0.0);
         commands.entity(root).remove::<InPlane>();
         clear_enemy_bullets(&mut commands, &bullets);
+        vfx::spawn_blood(&mut commands, &vfx, pos.curr, true);
         vfx::spawn_explosion(&mut commands, &vfx, pos.curr, true);
         shake.trigger(vfx::BOSS_PHASE_SHAKE_SECS, vfx::MAX_SHAKE_AMPLITUDE);
         sound.write(SoundCue::HeavyImpact);
@@ -705,7 +706,11 @@ fn animate_leader(
                 continue;
             };
             let rotation = match *part {
-                Part::Leg { side: Some(side), index } => Quat::from_rotation_z(leg_swing(leader.gait, index, side) * 0.7),
+                Part::Leg { side: Some(side), index } | Part::Shin { side, index } => {
+                    let (hip, knee) = stride_angles(leader.gait, index, side, 0.0, 0.0);
+                    let angle = if matches!(part, Part::Shin { .. }) { knee } else { hip };
+                    Quat::from_rotation_z(angle * 0.7)
+                }
                 Part::Neck => Quat::from_rotation_z(0.06 * (leader.gait * 2.0).sin() - 0.35 * roar),
                 Part::Head => Quat::from_rotation_z(-0.5 * roar),
                 Part::Tail => Quat::from_rotation_z(0.15 * (TAU * 0.7 * t).sin()),

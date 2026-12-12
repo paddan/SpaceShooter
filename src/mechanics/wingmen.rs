@@ -566,6 +566,7 @@ mod tests {
                 drop: None,
                 captive: Some(kind),
                 swarm: None,
+                organic: false,
                 radius: 0.5,
             });
     }

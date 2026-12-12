@@ -276,6 +276,8 @@ pub struct EnemyKilled {
     /// [`spawn_drops`](crate::mechanics::powerups) runs, so the swarm id has
     /// to travel on the message.
     pub swarm: Option<u32>,
+    /// Copied before despawn so the renderer can add blood at the killing hit.
+    pub organic: bool,
     /// Collider radius of the killed entity, so effects can scale with size.
     pub radius: f32,
 }

@@ -26,8 +26,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // repeat into lighter and darker patches across the plain.
     let detail = textureSample(grass_texture, grass_sampler, in.uv).rgb;
     let patches = textureSample(grass_texture, grass_sampler, in.uv * 0.17 + vec2<f32>(0.31, 0.57)).rgb;
-    let grass = detail * patches * 2.4 * grass_tint.rgb * in.color.rgb;
-    let sand = pbr_input.material.base_color.rgb;
+    let grass = (detail * patches).grr * 2.4 * grass_tint.rgb * in.color.rgb;
+    // Mineral bands follow the mesh UVs as terrain scrolls past.
+    let rock = pbr_input.material.base_color.rgb;
+    let strata = sin(in.uv.y * 3.2 + 2.7 * sin(in.uv.x * 1.8) + 8.0 * patches.g);
+    let basalt = rock.rrr * vec3<f32>(0.29, 0.16, 0.43);
+    let sand = mix(rock * vec3<f32>(1.0, 0.68, 0.84), basalt, smoothstep(-0.6, 0.95, strata) * smoothstep(0.06, 0.43, patches.r) * 0.86);
     pbr_input.material.base_color = vec4<f32>(mix(sand, grass, savanna), 1.0);
     // The sand's ripple normals do not belong in grass: flatten them out.
     pbr_input.N = normalize(mix(pbr_input.N, pbr_input.world_normal, savanna * 0.5));
