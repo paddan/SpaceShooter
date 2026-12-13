@@ -40,7 +40,7 @@ pub const FIRST_LEVEL: &str = "desert";
 
 /// The levels a run can start in from the title screen, as (id, name), in
 /// campaign order.
-pub const LEVELS: [(&str, &str); 2] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna")];
+pub const LEVELS: [(&str, &str); 3] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall")];
 
 /// Directory that relative asset paths are resolved against.
 ///
@@ -116,16 +116,15 @@ pub(crate) fn enqueue_level_events(
     perk_assets: Option<Res<crate::mechanics::perks::PerkAssets>>,
     mut framing: Option<ResMut<crate::render::scene::CameraFraming>>,
 ) {
-    // A boss on the checkpoint boundary must return when that checkpoint is
-    // restarted. Regular events keep their half-open interval semantics.
-    let checkpoint_boss = level.events.iter().filter(|event| {
+    // Replay the opening warning or boss exactly once after a checkpoint jump.
+    let checkpoint_events = level.events.iter().filter(|event| {
         clock.t != 0.0
             && clock.prev_t == clock.t
             && event.t == clock.t
-            && matches!(event.kind, EventKind::Boss)
+            && matches!(event.kind, EventKind::Boss | EventKind::Defence { .. })
     });
     let mut boss_spawned = !bosses.is_empty();
-    for event in due_events(&level.events, clock.prev_t, clock.t).chain(checkpoint_boss) {
+    for event in due_events(&level.events, clock.prev_t, clock.t).chain(checkpoint_events) {
         match &event.kind {
             EventKind::Spawn {
                 enemy,
@@ -194,7 +193,15 @@ pub(crate) fn enqueue_level_events(
             EventKind::Powerup { kind, at } => {
                 spawn_powerup(&mut commands, *kind, *at, &assets);
             }
+            EventKind::Defence { attack, count, height } => {
+                crate::veyra::warn_wave(&mut commands, *attack, *count, *height, clock.t);
+            }
             EventKind::Boss if !boss_spawned => {
+                if level.biome == biome::Biome::Suburbs {
+                    crate::veyra::spawn_guardian(&mut commands);
+                    boss_spawned = true;
+                    continue;
+                }
                 if let (Some(terrain), Some(models)) = (&terrain, &models) {
                     if let Some(def) = &level.herd_leader {
                         spawn_herd_leader(&mut commands, def, terrain, &clock, models, beams.as_deref());
@@ -341,6 +348,7 @@ impl Plugin for LevelPlugin {
             );
 
         campaign::build(app);
+        crate::veyra::build(app);
 
         #[cfg(debug_assertions)]
         app.add_systems(

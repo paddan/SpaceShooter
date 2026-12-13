@@ -12,6 +12,7 @@
 (
     name: "Savanna",
     biome: Savanna,
+    next: Some("suburbs"),
     // About 35 % faster than the desert, reached over the first 8 seconds.
     scroll_speed: 5.4,
     speed_ramp: Some((from: 4.0, secs: 8.0)),
@@ -59,11 +60,11 @@
         (
             name: "Herd Leader",
             start: 232.0,
-            sun_elevation_deg: 12.0,
-            sun_color: (1.0, 0.64, 0.40),
+            sun_elevation_deg: -16.0,
+            sun_color: (0.50, 0.66, 1.0),
             fog_density: 0.005,
             sandstorm: false,
-            fog_color: Some((0.80, 0.70, 0.60)),
+            fog_color: Some((0.18, 0.20, 0.46)),
             camera: Some((pitch_deg: 7.0, yaw_deg: 0.0, zoom: 1.2)),
         ),
     ],

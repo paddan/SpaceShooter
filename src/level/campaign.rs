@@ -412,7 +412,7 @@ mod tests {
     fn savanna_parses_and_ends_with_the_herd_leader() {
         let level = parse_level(SAVANNA).expect("savanna.ron parses");
         assert_eq!(level.biome, crate::level::biome::Biome::Savanna);
-        assert!(level.next.is_none());
+        assert_eq!(level.next.as_deref(), Some("suburbs"));
         assert!(level.scroll_speed > 4.0 * 1.3 && level.scroll_speed < 4.0 * 1.4 + 1e-4);
         assert!(matches!(level.events.last().map(|e| &e.kind), Some(EventKind::Boss)));
         assert!(!level.events.iter().any(|e| matches!(e.kind, EventKind::End)));
@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn savanna_boss_death_saves_the_high_score_and_shows_victory() {
+    fn savanna_boss_death_leads_to_nightfall_and_guardian_to_victory() {
         use crate::boss::herd_leader::HerdLeader;
         use crate::combat::{Bullet, Faction, Health};
         use crate::core::{Collider, PlanePos};
@@ -574,6 +574,16 @@ mod tests {
             Collider { radius: 0.12 },
         ));
         tick(&mut app, 1 + 360);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(app.world().resource::<CurrentLevel>().id, "suburbs");
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Playing);
+        crate::level::timeline::restart_from_section(app.world_mut(), 4);
+        tick(&mut app, 120);
+        let world = app.world_mut();
+        let guardian = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
+        world.get_mut::<Health>(guardian).unwrap().hp = 0;
+        tick(&mut app, 720);
         app.update();
         app.world_mut().run_schedule(StateTransition);
         assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Victory);

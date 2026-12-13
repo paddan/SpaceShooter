@@ -1,6 +1,5 @@
-// Sand and grass on one terrain mesh. The vertex colour carries cave-mouth
-// shading in RGB and the savanna amount in alpha; the standard material
-// supplies the sand, and the grass texture is mixed in by that alpha.
+// Ground shares one mesh. RGB holds cave shading. Alpha ranges from
+// city canals (-1) through sand (0) to grass (1).
 import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 
 @if(PREPASS_PIPELINE)
@@ -32,7 +31,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let strata = sin(in.uv.y * 3.2 + 2.7 * sin(in.uv.x * 1.8) + 8.0 * patches.g);
     let basalt = rock.rrr * vec3<f32>(0.29, 0.16, 0.43);
     let sand = mix(rock * vec3<f32>(1.0, 0.68, 0.84), basalt, smoothstep(-0.6, 0.95, strata) * smoothstep(0.06, 0.43, patches.r) * 0.86);
-    pbr_input.material.base_color = vec4<f32>(mix(sand, grass, savanna), 1.0);
+    // Negative alpha is the third biome. Veins of glass run through the paving.
+    let city = clamp(-in.color.a, 0.0, 1.0);
+    let canal = in.uv.y * 6.5 + 0.32 * sin(in.uv.x * 3.2);
+    let ripples = sin(in.uv.y * 185.0 + detail.g * 5.0 + 1.8 * sin(in.uv.x * 17.0));
+    let veins = abs(sin(canal + 0.045 * ripples));
+    let paving = vec3<f32>(0.026,0.052,0.135) * (0.74 + detail.b + ripples * 0.18);
+    let reflection = pow(max(0.0,cos(in.uv.x*6.28 + ripples*0.54)), 12.0) * max(0.0, ripples);
+    pbr_input.material.emissive += vec4<f32>(0.19,0.065,0.012,0.0) * city * reflection;
+    pbr_input.material.base_color = vec4<f32>(mix(mix(sand, grass, savanna), paving, city), 1.0);
+    pbr_input.material.emissive += vec4<f32>(0.009,0.095,0.156,0.0) * city * (1.0 - smoothstep(0.0,0.072,veins));
     // The sand's ripple normals do not belong in grass: flatten them out.
     pbr_input.N = normalize(mix(pbr_input.N, pbr_input.world_normal, savanna * 0.5));
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.95, savanna);

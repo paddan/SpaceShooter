@@ -91,6 +91,8 @@ pub enum EventKind {
         spacing: Vec2,
         interval: f32,
     },
+    /// A telegraphed city defence. Count includes the formation leader.
+    Defence { attack: crate::veyra::Attack, count: u32, height: f32 },
     /// Boss encounter trigger (Task 14).
     Boss,
     /// Drop a powerup (Task 10).

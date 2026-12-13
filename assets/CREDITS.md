@@ -47,3 +47,7 @@ All of the following are CC0 (public domain). Credit is given voluntarily.
 ## Savanna ground: Poly Haven (CC0, https://polyhaven.com/license)
 
 - `assets/textures/savanna/grass_ground_diff_2k.jpg`: [Grass Ground](https://polyhaven.com/a/grass_ground) by Charlotte Baglioni, 2K diffuse only. Blended over the desert sand by `src/render/terrain_blend.wesl`.
+
+## Nightfall
+
+The habitats, train, skyline, city rings and Watcher are original procedural meshes in `src/veyra/forms.rs`. The five `audio/veyra_*.ogg` cues were synthesized for this level. All seven defenders and the houses’ defensive hearts have original animated meshes built in the same module.

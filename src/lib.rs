@@ -19,6 +19,7 @@ pub mod render;
 pub mod state;
 pub mod tactics;
 pub mod ui;
+mod veyra;
 
 use std::time::Duration;
 

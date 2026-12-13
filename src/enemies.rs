@@ -559,9 +559,15 @@ fn attach_enemy_visuals(
     assets: Res<EnemyAssets>,
     models: Option<Res<ModelLibrary>>,
     materials: Option<Res<GameplayMaterials>>,
+    defenders: Option<Res<crate::veyra::DefenderModels>>,
     enemies: Query<(Entity, &EnemyBehaviour, &Collider), Added<Enemy>>,
 ) {
     for (entity, behaviour, collider) in &enemies {
+        if let Some(bank) = defenders.as_deref()
+            && bank.attach(&mut commands, entity, &behaviour.model, collider.radius)
+        {
+            continue;
+        }
         if let Some(lib) = models.as_deref().filter(|lib| lib.has(&behaviour.model)) {
             let model = spawn_model(&mut commands, lib, &behaviour.model);
             commands

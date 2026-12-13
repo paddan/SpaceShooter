@@ -27,10 +27,15 @@ pub(crate) enum SoundCue {
     BossEmerge,
     BossPhase,
     Menu,
+    Breath,
+    Shield,
+    Train,
+    Lock,
+    Watcher,
 }
 
 impl SoundCue {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 17] = [
         Self::Shot,
         Self::Graze,
         Self::Parry,
@@ -43,6 +48,11 @@ impl SoundCue {
         Self::BossEmerge,
         Self::BossPhase,
         Self::Menu,
+        Self::Breath,
+        Self::Shield,
+        Self::Train,
+        Self::Lock,
+        Self::Watcher,
     ];
 
     fn settings(self) -> (&'static str, f32) {
@@ -58,6 +68,11 @@ impl SoundCue {
             Self::Pickup => ("pickup", 0.43),
             Self::BossEmerge => ("boss_emerge", 0.54),
             Self::BossPhase => ("boss_phase", 0.62),
+            Self::Breath => ("veyra_breath", 0.55),
+            Self::Shield => ("veyra_shield", 0.55),
+            Self::Train => ("veyra_train", 0.55),
+            Self::Lock => ("veyra_lock", 0.55),
+            Self::Watcher => ("veyra_watcher", 0.55),
             Self::Menu => ("menu", 0.38),
         }
     }
@@ -80,6 +95,7 @@ fn graze_pitch(combo: u32) -> f32 {
 struct LastSound {
     shot: Option<f64>,
     graze: Option<f64>,
+    train: Option<f64>,
 }
 
 fn allow_sound(last: &mut Option<f64>, now: f64, interval: f64) -> bool {
@@ -111,6 +127,7 @@ fn play_cues(
     for cue in cues.read() {
         pending[*cue as usize] = true;
     }
+    if pending[SoundCue::Train as usize] { last.train = Some(now); }
     let combo = grazes.read().map(|graze| graze.combo).max();
     pending[SoundCue::Graze as usize] |= combo.is_some();
     if pending[SoundCue::Graze as usize] {
@@ -149,7 +166,11 @@ fn play_cues(
         } else {
             1.0
         };
-        let (_, volume) = cue.settings();
+        let (_, mut volume) = cue.settings();
+        if matches!(cue, SoundCue::Shot | SoundCue::Explosion | SoundCue::HeavyImpact)
+            && last.train.is_some_and(|t| (0.85..1.65).contains(&(now-t))) {
+            volume *= 0.32;
+        }
         commands.spawn((
             AudioPlayer::new(sounds.0[cue as usize].clone()),
             PlaybackSettings::DESPAWN

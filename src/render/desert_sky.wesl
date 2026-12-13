@@ -115,5 +115,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     color = mix(color, vec3<f32>(0.76, 0.41, 0.21), dust * blowing_dust * 0.58);
     // Gusts darken a storm sky by up to 45 %.
     color *= 1.0 - 0.45 * dust * wind;
+    let night = smoothstep(0.0, 16.0, -elevation);
+    if night > 0.0 {
+        let grid = p * 195.0;
+        let seed = hash(floor(grid));
+        let stars = step(0.984, seed) * (1.0 - smoothstep(0.015, 0.16, length(fract(grid) - 0.5)));
+        let ribbon = p.y - 0.12 - 0.055 * sin(p.x * 11.0 + drift * 0.02) + 0.035 * veil;
+        let aurora = exp(-abs(ribbon) * 28.0) * (0.2 + detail);
+        let dusk = mix(vec3<f32>(0.062,0.043,0.155), vec3<f32>(0.004,0.006,0.036), height);
+        let glow = vec3<f32>(0.01,0.084,0.11) * aurora + vec3<f32>(0.038,0.025,0.069) * low * low_band;
+        color = mix(color, dusk + glow + vec3<f32>(0.36,0.46,0.62) * stars * (1.0 - cloud), night);
+    }
     return vec4<f32>(color, 1.0);
 }

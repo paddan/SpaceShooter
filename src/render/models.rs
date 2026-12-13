@@ -648,11 +648,9 @@ fn reground_props(
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PropBiome(pub Biome);
 
-/// A prop shows only over ground of its own biome: the savanna's where the
-/// savanna amount is above one half, the desert's elsewhere.
+/// A prop shows where its own biome accounts for most of the ground.
 pub fn prop_visibility(biome: &BiomeMap, level_x: f32, home: Biome) -> Visibility {
-    let savanna = biome.savanna_amount(level_x) > 0.5;
-    if savanna == (home == Biome::Savanna) {
+    if biome.amount(level_x, home) > 0.5 {
         Visibility::Inherited
     } else {
         Visibility::Hidden

@@ -112,11 +112,12 @@ const SAVANNA_DUNE_SCALE: f32 = 0.3;
 /// Dune height factor at level x: full in the desert, low on the savanna.
 fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
     1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
+        - 0.94 * biome.amount(level_x, crate::level::biome::Biome::Suburbs)
 }
 
 /// Vertex colours of a ground chunk: cave-mouth shading in RGB and the
-/// savanna amount in alpha, which the terrain shader uses to blend the sand
-/// texture into grass.
+/// signed biome weight in alpha. Positive values add grass and negative
+/// values add the canals of Veyra.
 fn ground_colors(
     positions: &[[f32; 3]],
     start_x: f32,
@@ -126,7 +127,7 @@ fn ground_colors(
     cave_shading(positions, start_x, spans, false)
         .into_iter()
         .zip(positions)
-        .map(|(shade, &[x, _, _])| [shade[0], shade[1], shade[2], biome.savanna_amount(start_x + x)])
+        .map(|(shade, &[x, _, _])| [shade[0], shade[1], shade[2], biome.savanna_amount(start_x + x) - biome.amount(start_x + x, crate::level::biome::Biome::Suburbs)])
         .collect()
 }
 

@@ -115,8 +115,12 @@ fn capture_path(index: usize) -> PathBuf {
     std::env::temp_dir().join(format!("spaceshooter_capture_{index}.png"))
 }
 
-fn auto_start(mut next: ResMut<NextState<AppState>>) {
-    next.set(AppState::Playing);
+fn auto_start(world: &mut World) {
+    if let Ok(id) = std::env::var("SPACESHOOTER_CAPTURE_LEVEL") {
+        crate::level::campaign::start_level(world, &id);
+        world.resource_mut::<CaptureState>().in_next = true;
+    }
+    world.resource_mut::<NextState<AppState>>().set(AppState::Playing);
 }
 
 /// The capture window is often unfocused, and losing focus pauses the game.

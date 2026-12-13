@@ -1,0 +1,639 @@
+//! The city communicates each attack before releasing its defenders.
+//! Warnings and combat share the fixed level clock, including on continue.
+mod bastion;
+mod forms;
+pub(crate) use forms::DefenderModels;
+mod scenery;
+
+use crate::{
+    audio::SoundCue,
+    boss::{
+        Boss, BossHealth,
+        sandworm::{BossPart, clear_enemy_bullets},
+    },
+    combat::{Bullet, Health, Hostile, Invulnerable, PlayerHit, ScriptedDeath},
+    core::{Collider, Depth, GameSet, InPlane, PlanePos},
+    enemies::{Enemy, PathDef, SwarmMember, SwarmRegistry, spawn_enemy},
+    flock::{FlockIds, FlockLeader, FlockMember, Scattered},
+    level::{campaign::LevelComplete, data::LevelData, timeline::LevelClock},
+    mechanics::{
+        lives::Lives,
+        score::{Score, add_score},
+    },
+    player::Player,
+};
+use bevy::prelude::*;
+use serde::Deserialize;
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub enum Attack {
+    Roots,
+    Wings,
+    Divers,
+}
+impl Attack {
+    fn windup(self) -> f32 {
+        match self {
+            Self::Wings => 1.2,
+            _ => 1.5,
+        }
+    }
+}
+#[derive(Component)]
+struct Warning {
+    attack: Attack,
+    count: u32,
+    height: f32,
+    start: f32,
+}
+pub(crate) fn warn_wave(c: &mut Commands, attack: Attack, count: u32, height: f32, start: f32) {
+    c.spawn((
+        Warning {
+            attack,
+            count,
+            height,
+            start,
+        },
+        BossPart,
+    ));
+}
+
+/// A carriage passes the launch point as the third note sounds. Project
+/// its centre onto the play plane from the 30-degree camera.
+fn launch_point(t: f32) -> Vec2 {
+    if t >= 240. {
+        return Vec2::new(11., 6.8);
+    }
+    let s = t - 105.;
+    let x = 19.6 - (19.6 + s * 6.).rem_euclid(5.6);
+    let p = scenery::train_position(x, s);
+    p.truncate() * 34. / (34. - p.z)
+}
+
+fn release(
+    mut c: Commands,
+    clock: Res<LevelClock>,
+    level: Res<LevelData>,
+    waves: Query<(Entity, &Warning)>,
+    player: Query<&PlanePos, With<Player>>,
+    mut swarms: ResMut<SwarmRegistry>,
+    mut flocks: ResMut<FlockIds>,
+    mut guardian: Query<&mut Guardian>,
+    mut sound: MessageWriter<SoundCue>,
+) {
+    for (entity, w) in &waves {
+        if clock.t < w.start + w.attack.windup() {
+            continue;
+        }
+        c.entity(entity).despawn();
+        let aim = player
+            .iter()
+            .next()
+            .map_or(0., |p| p.curr.y)
+            .clamp(-4.3, 8.);
+        let key = match w.attack {
+            Attack::Roots => "root",
+            Attack::Divers => "diver",
+            Attack::Wings => "sentinel",
+        };
+        let Some(base) = level.enemies.get(key) else {
+            continue;
+        };
+        let swarm = swarms.register(w.count, base.drop);
+        let flock = flocks.allocate();
+        if w.attack == Attack::Divers {
+            sound.write(SoundCue::Lock);
+        }
+        for i in 0..w.count {
+            let k = i as f32;
+            let side = if i % 2 == 0 { 1. } else { -1. };
+            let id = if w.attack == Attack::Wings && i > 0 {
+                "wing"
+            } else {
+                key
+            };
+            let Some(mut def) = level.enemies.get(id).cloned() else {
+                continue;
+            };
+            let pos = match w.attack {
+                Attack::Roots => {
+                    // Curl up out of the socket, then skim along the tangent.
+                    let rise = if guardian.is_empty() {
+                        (3.2 + 0.56 * w.height + 0.54 * (aim + 1.)).clamp(2.2, 10.4)
+                    } else {
+                        w.height + 4.2
+                    };
+                    let rise = rise + 1.06 * side + 0.58 * (k * 1.7).sin();
+                    def.path = PathDef::FromDepth {
+                        start_z: -9.,
+                        arrive_secs: 0.56 + k * 0.095,
+                        then: Box::new(PathDef::Curve {
+                            via: Vec2::new(-1., rise),
+                            to: Vec2::new(-7., rise),
+                            secs: 1.0,
+                        }),
+                    };
+                    Vec2::new(7.7 + k * 0.26, -4.1 + side * 0.36)
+                }
+                Attack::Divers => {
+                    let start = launch_point(w.start + w.attack.windup())
+                        + Vec2::new((k - 4.) * 0.38, side * 0.29);
+                    // The rear pair peels away to catch an early dodge.
+                    let lane = if i + 2 >= w.count {
+                        (aim + side * 2.35).clamp(-4., 8.)
+                    } else {
+                        aim
+                    };
+                    def.path = PathDef::FromDepth {
+                        start_z: -12.,
+                        arrive_secs: 0.62 + k * 0.113,
+                        then: Box::new(PathDef::Curve {
+                            via: Vec2::new(-2., lane - start.y),
+                            to: Vec2::new(-10., lane - start.y),
+                            secs: 1.24,
+                        }),
+                    };
+                    start
+                }
+                Attack::Wings => {
+                    if i == 0 {
+                        Vec2::new(17., w.height - 1.6)
+                    } else {
+                        let rank = ((i - 1) / 2) as f32;
+                        Vec2::new(
+                            17.95 + rank * 0.78,
+                            w.height + side * (1.65 + 0.23 * (rank * 0.7).sin()),
+                        )
+                    }
+                }
+            };
+            // Only spaced members of a swarm shoot. Their delay starts
+            // after the individual emergence, so the volley travels in waves.
+            if let PathDef::FromDepth { arrive_secs, .. } = &def.path {
+                let stride = if w.attack == Attack::Roots { 5 } else { 3 };
+                if i % stride != 0 {
+                    def.fire = None;
+                } else if let Some(fire) = def.fire.as_mut() {
+                    fire.start_delay += *arrive_secs;
+                }
+            }
+            let unit = spawn_enemy(&mut c, id, &def, pos);
+            c.entity(unit).insert(SwarmMember(swarm));
+            if w.attack == Attack::Wings {
+                if i == 0 {
+                    c.entity(unit).insert(FlockLeader(flock));
+                    if let Ok(mut eye) = guardian.single_mut() {
+                        eye.leader = Some(unit);
+                    }
+                } else {
+                    c.entity(unit).insert(FlockMember {
+                        flock,
+                        seed: k * 1.37,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn contact(
+    level: Res<LevelData>,
+    units: Query<(&PlanePos, &Collider), (With<Enemy>, With<InPlane>, Without<Scattered>)>,
+    player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
+    mut hit: MessageWriter<PlayerHit>,
+) {
+    if level.biome == crate::level::biome::Biome::Suburbs
+        && let Ok((p, r)) = player.single()
+        && units
+            .iter()
+            .any(|(q, s)| p.curr.distance(q.curr) < r.radius + s.radius)
+    {
+        hit.write(PlayerHit { pos: p.curr });
+    }
+}
+
+#[derive(Component, Default)]
+struct Guardian {
+    phase: usize,
+    elapsed: f32,
+    cycle: f32,
+    turns: u32,
+    open: bool,
+    dying: f32,
+    leader: Option<Entity>,
+    bonus: bool,
+}
+pub(crate) fn spawn_guardian(c: &mut Commands) {
+    let p = Vec2::new(20., 1.);
+    c.spawn((
+        Boss,
+        BossPart,
+        Guardian::default(),
+        Health { hp: 900, max: 900 },
+        Hostile,
+        ScriptedDeath,
+        Collider { radius: 1.46 },
+        PlanePos::new(p),
+        Depth(0.),
+        Transform::from_translation(p.extend(0.)),
+        Visibility::Inherited,
+    ));
+    c.insert_resource(BossHealth {
+        name: "THE WATCHER".into(),
+        frac: 1.,
+    });
+}
+
+fn guard(
+    mut c: Commands,
+    time: Res<Time<Fixed>>,
+    clock: Res<LevelClock>,
+    mut eyes: Query<(Entity, &mut Guardian, &Health, &mut PlanePos), Without<Player>>,
+    player: Query<&PlanePos, With<Player>>,
+    ammo: Res<crate::combat::BulletAssets>,
+    level: Res<LevelData>,
+    mut hud: Option<ResMut<BossHealth>>,
+    mut sound: MessageWriter<SoundCue>,
+    bullets: Query<(Entity, &Bullet)>,
+    units: Query<Entity, Or<(With<Enemy>, With<Warning>)>>,
+    mut kills: MessageReader<crate::combat::EnemyKilled>,
+    mut score: ResMut<Score>,
+    lives: Res<Lives>,
+    mut done: MessageWriter<LevelComplete>,
+) {
+    let Ok((root, mut eye, hp, mut pos)) = eyes.single_mut() else {
+        return;
+    };
+    let dt = time.delta_secs();
+    let frac = (hp.hp as f32 / hp.max as f32).max(0.);
+    if let Some(hud) = hud.as_mut() {
+        hud.frac = frac;
+    }
+    if hp.hp <= 0 {
+        if eye.dying == 0. {
+            c.entity(root).remove::<InPlane>();
+            clear_enemy_bullets(&mut c, &bullets);
+            for unit in &units {
+                c.entity(unit).try_despawn();
+            }
+            sound.write(SoundCue::Breath);
+        }
+        eye.dying += dt;
+        eye.open = false;
+        if eye.dying >= 5. && lives.0 > 0 {
+            c.entity(root).despawn();
+            c.remove_resource::<BossHealth>();
+            add_score(&mut score, 25000);
+            done.write(LevelComplete);
+        }
+        return;
+    }
+    let phase = if frac <= 0.35 {
+        2
+    } else if frac <= 0.7 {
+        1
+    } else {
+        0
+    };
+    if phase != eye.phase {
+        eye.phase = phase;
+        eye.elapsed = 0.;
+        eye.cycle = 0.;
+        eye.bonus = false;
+        eye.leader = None;
+        sound.write(SoundCue::BossPhase);
+    }
+    if kills.read().any(|k| Some(k.entity) == eye.leader) {
+        eye.bonus = true;
+    }
+    let side = if eye.turns.is_multiple_of(2) { 1. } else { -1. };
+    let y = 1.5 + side * 2.35;
+    let target = Vec2::new(10.5, if phase == 1 { y } else { 1.5 + side * 1.8 });
+    let p = pos.curr.lerp(target, 1. - (-dt * 3.).exp());
+    pos.set(p);
+    let t = eye.cycle;
+    if t == 0. {
+        let a = [Attack::Roots, Attack::Wings, Attack::Divers][phase];
+        warn_wave(&mut c, a, [14, 17, 8][phase], y, clock.t);
+    }
+    if phase == 2 && t < 2. && t + dt >= 2. {
+        warn_wave(&mut c, Attack::Roots, 10, 0., clock.t);
+    }
+    // A rotating curtain forces a change of lane even during the closed
+    // part of the cycle. Successive phases add a second and third pulse.
+    for burst in 0..=phase {
+        let when = 0.76 + burst as f32 * 1.52;
+        if t < when && t + dt >= when {
+            let spiral = crate::combat::patterns::Pattern::Spiral {
+                arms: 16,
+                step_deg: 11.25,
+                speed: 7.4 + phase as f32 * 0.8,
+            };
+            for mut shot in
+                crate::combat::patterns::emit(&spiral, p, Vec2::ZERO, eye.turns + burst as u32)
+            {
+                shot.radius = shot.kind.radius();
+                crate::combat::spawn_bullet(&mut c, &shot, &ammo);
+            }
+        }
+    }
+    let start = [3., 1.2, 2.4][phase];
+    let end = start + [2.55, 2.1, 1.9][phase] + if eye.bonus { 1.25 } else { 0. };
+    let open = t >= start && t < end;
+    if open != eye.open {
+        if open {
+            // The iris opens with one parryable fan, then stays exposed.
+            if let (Ok(pilot), Some(fire)) = (
+                player.single(),
+                level.enemies.get("scout").and_then(|d| d.fire.as_ref()),
+            ) {
+                crate::enemies::fire_pattern(&mut c, &ammo, fire, p, pilot.curr, eye.turns);
+            }
+            c.entity(root).insert(InPlane);
+        } else {
+            c.entity(root).remove::<InPlane>();
+        }
+        eye.open = open;
+    }
+    eye.elapsed += dt;
+    eye.cycle += dt;
+    if eye.cycle >= end + 1. {
+        eye.turns += 1;
+        eye.cycle = 0.;
+        eye.bonus = false;
+        eye.leader = None;
+    }
+}
+
+fn tones(
+    clock: Res<LevelClock>,
+    level: Res<LevelData>,
+    waves: Query<&Warning, Added<Warning>>,
+    mut sound: MessageWriter<SoundCue>,
+) {
+    if level.biome != crate::level::biome::Biome::Suburbs {
+        return;
+    }
+    for wave in &waves {
+        sound.write(match wave.attack {
+            Attack::Roots => SoundCue::Breath,
+            Attack::Wings => SoundCue::Shield,
+            Attack::Divers => SoundCue::Train,
+        });
+    }
+    if clock.prev_t < 240. && clock.t >= 240. || clock.prev_t == 240. && clock.t == 240. {
+        sound.write(SoundCue::Watcher);
+    }
+}
+pub(crate) fn build(app: &mut App) {
+    app.add_systems(
+        FixedUpdate,
+        (
+            guard.in_set(GameSet::Movement),
+            bastion::defend.in_set(GameSet::Movement),
+            (tones, release)
+                .chain()
+                .after(crate::level::enqueue_level_events)
+                .in_set(GameSet::Spawn),
+            contact.in_set(GameSet::Collision),
+        )
+            .run_if(resource_exists::<LevelData>),
+    );
+    scenery::build(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        GamePlugin,
+        level::{
+            LevelPlugin,
+            biome::{Biome, BiomeMap},
+            campaign::start_level,
+            data::{EventKind, parse_level},
+            timeline::{restart_from_section, section_at},
+        },
+        state::AppState,
+    };
+    use bevy::state::app::StatesPlugin;
+
+    fn app_at(section: usize) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, GamePlugin, LevelPlugin));
+        app.update();
+        app.update();
+        start_level(app.world_mut(), "suburbs");
+        restart_from_section(app.world_mut(), section);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Playing);
+        app.world_mut().run_schedule(StateTransition);
+        app
+    }
+    fn ticks(world: &mut World, n: usize) {
+        for _ in 0..n {
+            world
+                .resource_mut::<Time<Fixed>>()
+                .advance_by(std::time::Duration::from_secs_f32(1. / 120.));
+            world.run_schedule(FixedUpdate);
+        }
+    }
+    #[test]
+    fn veyra_timeline_has_four_escalating_districts() {
+        let level = parse_level(include_str!("../../assets/levels/suburbs.ron")).unwrap();
+        let mut totals = [0; 5];
+        let mut gates = Vec::new();
+        for e in &level.events {
+            let i = section_at(&level.sections, e.t);
+            totals[i] += match &e.kind {
+                EventKind::Flock {
+                    leader,
+                    member,
+                    count,
+                    ..
+                } => {
+                    assert!(level.enemies.contains_key(member));
+                    assert!(level.enemies[leader.as_ref().unwrap()].drop.is_some());
+                    count + 1
+                }
+                EventKind::Defence { attack, count, .. } => {
+                    assert!(e.t + attack.windup() < level.sections[i + 1].start);
+                    *count
+                }
+                EventKind::PerkGate => {
+                    gates.push(e.t);
+                    0
+                }
+                EventKind::Boss => {
+                    assert_eq!(e.t, 240.);
+                    0
+                }
+                _ => panic!("unexpected event"),
+            };
+        }
+        assert_eq!(totals, [110, 210, 280, 360, 0]);
+        assert_eq!(gates, [2.5, 100., 165.]);
+        assert!(level.sections.iter().all(|s| s.sun_elevation_deg < 0.));
+        assert!(level.next.is_none());
+    }
+    #[test]
+    fn warnings_replay_once_and_launch_out_of_plane() {
+        let mut app = app_at(3);
+        let w = app.world_mut();
+        assert_eq!(w.resource::<BiomeMap>().amount(0., Biome::Suburbs), 1.);
+        for _ in 0..2 {
+            restart_from_section(w, 3);
+            ticks(w, 120);
+            assert_eq!(w.query::<&Warning>().iter(w).count(), 1);
+            assert_eq!(w.query::<&Enemy>().iter(w).count(), 0);
+            ticks(w, 65);
+            assert_eq!(w.query::<&Warning>().iter(w).count(), 0);
+            assert_eq!(w.query::<&Enemy>().iter(w).count(), 12);
+            assert_eq!(
+                w.query_filtered::<&Enemy, With<InPlane>>().iter(w).count(),
+                0
+            );
+        }
+    }
+    #[test]
+    fn all_city_defenders_use_unique_new_models() {
+        let city = parse_level(include_str!("../../assets/levels/suburbs.ron")).unwrap();
+        let mut models = std::collections::HashSet::new();
+        for fighter in city.enemies.values() {
+            assert!(models.insert(&fighter.model));
+            assert!(forms::DEFENDERS.contains(&fighter.model.as_str()));
+        }
+        assert_eq!(models.len(), 7);
+        for text in [
+            include_str!("../../assets/levels/desert.ron"),
+            include_str!("../../assets/levels/savanna.ron"),
+        ] {
+            for old in parse_level(text).unwrap().enemies.values() {
+                assert!(!models.contains(&old.model));
+            }
+        }
+    }
+
+    #[test]
+    fn disabling_a_lifting_house_cancels_its_volley() {
+        for destroy in [false, true] {
+            let mut app = app_at(0);
+            let world = app.world_mut();
+            // Isolate the first house from its accompanying swarm.
+            world.resource_mut::<LevelData>().events.clear();
+            let mut clock = world.resource_mut::<LevelClock>();
+            clock.t = 19.29;
+            clock.prev_t = 19.28;
+            ticks(world, 10);
+            let pos = *world
+                .query_filtered::<&PlanePos, With<bastion::Core>>()
+                .single(world)
+                .unwrap();
+            if destroy {
+                world.spawn((
+                    Bullet {
+                        faction: crate::combat::Faction::Player,
+                        vel: Vec2::ZERO,
+                        damage: 12,
+                    },
+                    pos,
+                    Collider { radius: 0.1 },
+                ));
+            }
+            ticks(world, 130);
+            let bullets = world
+                .query::<&Bullet>()
+                .iter(world)
+                .filter(|b| b.faction == crate::combat::Faction::Enemy)
+                .count();
+            if destroy {
+                assert_eq!(bullets, 0);
+                assert_eq!(world.query::<&bastion::Core>().iter(world).count(), 0);
+                assert!(world.resource::<Score>().points >= 325);
+            } else {
+                assert_eq!(bullets, 3);
+                let next = world
+                    .query_filtered::<&PlanePos, With<bastion::Core>>()
+                    .single(world)
+                    .unwrap();
+                assert!(next.curr.y > pos.curr.y + 1.);
+            }
+            restart_from_section(world, 0);
+            assert_eq!(world.query::<&bastion::Core>().iter(world).count(), 0);
+        }
+    }
+
+    #[test]
+    fn giant_house_opens_three_independent_ports() {
+        let mut app = app_at(3);
+        let world = app.world_mut();
+        let mut clock = world.resource_mut::<LevelClock>();
+        clock.t = 207.79;
+        clock.prev_t = 207.78;
+        ticks(world, 6);
+        let mut xs: Vec<_> = world
+            .query_filtered::<&PlanePos, With<bastion::Core>>()
+            .iter(world)
+            .map(|p| p.curr.x)
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        assert!(
+            xs.windows(2).filter(|p| p[1] - p[0] > 3.).count() >= 2,
+            "{xs:?}"
+        );
+        ticks(world, 212);
+        let fired = world
+            .query::<&bastion::Core>()
+            .iter(world)
+            .filter(|core| core.next_shot > 210.2)
+            .count();
+        assert_eq!(
+            fired, 3,
+            "all three ports have advanced to their second volley"
+        );
+    }
+    #[test]
+    fn guardian_only_takes_hits_while_open_and_resets_on_continue() {
+        let mut app = app_at(4);
+        let w = app.world_mut();
+        ticks(w, 60);
+        let root = w
+            .query_filtered::<Entity, With<Guardian>>()
+            .single(w)
+            .unwrap();
+        let shoot = |w: &mut World| {
+            let p = *w.get::<PlanePos>(root).unwrap();
+            let shot = w
+                .spawn((
+                    Bullet {
+                        faction: crate::combat::Faction::Player,
+                        vel: Vec2::ZERO,
+                        damage: 280,
+                    },
+                    p,
+                    Collider { radius: 0.1 },
+                ))
+                .id();
+            ticks(w, 2);
+            if w.get_entity(shot).is_ok() {
+                w.despawn(shot);
+            }
+        };
+        shoot(w);
+        assert_eq!(w.get::<Health>(root).unwrap().hp, 900);
+        ticks(w, 320);
+        shoot(w);
+        assert_eq!(w.get::<Guardian>(root).unwrap().phase, 1);
+        ticks(w, 160);
+        shoot(w);
+        assert_eq!(w.get::<Health>(root).unwrap().hp, 340);
+        shoot(w);
+        assert_eq!(w.get::<Guardian>(root).unwrap().phase, 2);
+        restart_from_section(w, 4);
+        ticks(w, 2);
+        assert!(w.get::<Guardian>(root).is_none());
+        assert_eq!(w.query::<&Guardian>().single(w).unwrap().phase, 0);
+        assert_eq!(w.query::<&Warning>().iter(w).count(), 1);
+    }
+}

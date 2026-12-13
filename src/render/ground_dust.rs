@@ -106,7 +106,7 @@ fn kick_up_dust(
             DustMode::Trail => (TRAIL_DUST, pos.curr.x + radius * 0.8),
         };
         let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
-        let amount = over_biome(amount, biome.savanna_amount(clock.distance + x));
+        let amount = over_biome(amount, 1.0 - biome.amount(clock.distance + x, crate::level::biome::Biome::Desert));
         if amount <= 0.0 || duster.cooldown > 0.0 || !on_screen(x) {
             continue;
         }

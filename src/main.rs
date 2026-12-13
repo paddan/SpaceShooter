@@ -28,8 +28,8 @@ fn main() {
         .add_systems(Update, toggle_fullscreen);
 
     // Development helper: env-var-gated automated screenshots for visual
-    // checks (`SPACESHOOTER_CAPTURE=1`). Never part of a release build.
-    #[cfg(debug_assertions)]
+    // checks (`SPACESHOOTER_CAPTURE=1`). Opt-in for release profiling.
+    #[cfg(any(debug_assertions, feature = "capture"))]
     app.add_plugins(space_shooter::render::capture::CapturePlugin);
 
     app.run();

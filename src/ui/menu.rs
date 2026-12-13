@@ -458,6 +458,9 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<crate::level::timeline::CurrentLevel>().id, "savanna");
         press(&mut app, MenuChoice::Level);
+        assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(2));
+        assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Nightfall");
+        press(&mut app, MenuChoice::Level);
         assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(0));
         assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Desert");
     }

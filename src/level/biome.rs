@@ -17,6 +17,7 @@ pub enum Biome {
     #[default]
     Desert,
     Savanna,
+    Suburbs,
 }
 
 /// Biome boundaries along the scroll track, ordered by x.
@@ -40,12 +41,16 @@ impl BiomeMap {
 
     /// How much of the savanna shows at level x, 0..1.
     pub fn savanna_amount(&self, x: f32) -> f32 {
-        let mut amount = 0.0;
+        self.amount(x, Biome::Savanna)
+    }
+
+    pub fn amount(&self, x: f32, wanted: Biome) -> f32 {
+        let mut amount = if wanted == Biome::Desert { 1.0 } else { 0.0 };
         for &(start, biome) in &self.boundaries {
             if x <= start {
                 break;
             }
-            let target = if biome == Biome::Savanna { 1.0 } else { 0.0 };
+            let target = if biome == wanted { 1.0 } else { 0.0 };
             let t = ((x - start) / BIOME_BLEND_LEN).clamp(0.0, 1.0);
             let blend = t * t * (3.0 - 2.0 * t);
             amount += (target - amount) * blend;

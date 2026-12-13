@@ -614,7 +614,12 @@ fn update_lighting_targets(
 
     for change in changes.read() {
         if let Some(section) = level.sections.get(change.0) {
-            lighting.begin(LightingState::from_section(section));
+            let target = LightingState::from_section(section);
+            if level.biome == crate::level::biome::Biome::Suburbs || change.0 == 0 && lighting.current.sun_elevation_deg < 0.0 {
+                lighting.snap(target);
+            } else {
+                lighting.begin(target);
+            }
         }
     }
 }
@@ -647,17 +652,18 @@ pub(super) fn advance_scene_lighting(
 
     let state = lighting.current;
     let x = render_distance(clock.as_deref(), &fixed);
-    let daylight = terrain
+    let night = (-state.sun_elevation_deg / 16.0).clamp(0.0, 1.0);
+    let daylight = (1.0 - 0.76 * night) * terrain
         .as_deref()
         .map_or(1.0, |terrain| cave_daylight(terrain, x));
     for (mut sun, mut transform) in &mut suns {
         sun.color = state.sun_color;
         sun.illuminance = SUN_ILLUMINANCE * daylight;
-        *transform = sun_transform(state.sun_elevation_deg);
+        *transform = sun_transform(state.sun_elevation_deg.abs());
     }
 
     for mut fill in &mut fills {
-        fill.illuminance = FILL_ILLUMINANCE * daylight;
+        fill.illuminance = FILL_ILLUMINANCE * (daylight + night * 0.94);
     }
     for (mut fog, mut ambient, environment) in &mut cameras {
         let color = state.fog_color.to_linear();
@@ -749,7 +755,7 @@ impl Plugin for ScenePlugin {
                 (
                     (sync_camera_window, apply_camera_tilt).chain(),
                     advance_scene_lighting,
-                    update_lighting_targets.run_if(resource_exists::<LevelData>),
+                    update_lighting_targets.before(advance_scene_lighting).run_if(resource_exists::<LevelData>),
                     tilt_on_section.run_if(resource_exists::<LevelData>),
                     stream_terrain_chunks,
                     follow_terrain_chunks,
