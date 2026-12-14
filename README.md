@@ -1,6 +1,6 @@
 # SpaceShooter
 
-A horizontally scrolling 2.5D shoot'em'up for macOS, written in Rust with [Bevy](https://bevyengine.org/) 0.20.
+A horizontally scrolling 2.5D shoot'em'up for macOS, Windows and Linux, written in Rust with [Bevy](https://bevyengine.org/) 0.20. Ready-made builds are on the [releases page](https://github.com/paddan/SpaceShooter/releases).
 
 ![Title screen with the level, difficulty and AI pilot choices and the leaderboard](docs/screenshots/title.jpg)
 
@@ -31,12 +31,18 @@ The main mechanics are graze, parry, rescuable wingmen and terrain you can crash
 
 ## Requirements
 
-- macOS on Apple Silicon
+- macOS on Apple Silicon, Windows (x64) or Linux (x64)
 - Rust 1.99 or later (`rustup update`)
 - [Git LFS](https://git-lfs.com/): models, textures and `.blend` files are stored in LFS
 
 ```bash
 brew install git-lfs
+```
+
+On Linux, Bevy also needs the audio, input and windowing headers, e.g. on Debian or Ubuntu:
+
+```bash
+sudo apt install libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
 ```
 
 ```bash
