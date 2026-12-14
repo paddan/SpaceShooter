@@ -18,6 +18,13 @@ pub enum Biome {
     Desert,
     Savanna,
     Suburbs,
+    City,
+}
+
+impl Biome {
+    pub fn is_veyra(self) -> bool {
+        matches!(self, Self::Suburbs | Self::City)
+    }
 }
 
 /// Biome boundaries along the scroll track, ordered by x.
@@ -42,6 +49,10 @@ impl BiomeMap {
     /// How much of the savanna shows at level x, 0..1.
     pub fn savanna_amount(&self, x: f32) -> f32 {
         self.amount(x, Biome::Savanna)
+    }
+
+    pub fn paving_amount(&self, x: f32) -> f32 {
+        self.amount(x, Biome::Suburbs) + self.amount(x, Biome::City)
     }
 
     pub fn amount(&self, x: f32, wanted: Biome) -> f32 {

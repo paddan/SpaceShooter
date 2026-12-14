@@ -586,7 +586,6 @@ fn attach_placeholder_visuals(
 /// Spawns the fixed scenery layout once the terrain profile is available.
 fn spawn_scenery(
     mut commands: Commands,
-    models: Res<ModelLibrary>,
     terrain: Option<Res<TerrainProfile>>,
     clock: Option<Res<LevelClock>>,
     existing: Query<(), With<EnvironmentScenery>>,
@@ -602,12 +601,28 @@ fn spawn_scenery(
         let ground = terrain
             .as_ref()
             .map_or(-6.0, |terrain| terrain_height(terrain, BiomeMap::empty(), spec.level_x, spec.z));
-        let entity = spawn_model_with_fog(&mut commands, &models, spec.name);
-        if home == Biome::Savanna && matches!(spec.name, "canopy_tree" | "grass_tuft") {
+        use crate::veyra::frontier::Shape;
+        let shape = match spec.name {
+            "canopy_tree" | "hive_spire" => Shape::Bloom,
+            "grass_tuft" => Shape::Reef,
+            name if name.starts_with("mesa") || name.starts_with("cliff") => Shape::Orrery,
+            _ if home == Biome::Savanna => Shape::Reef,
+            _ => Shape::Shards,
+        };
+        let entity = commands.spawn((shape, Visibility::Inherited)).id();
+        if home == Biome::Savanna {
             commands
                 .entity(entity)
-                .insert(crate::render::wildlife::Swaying { phase: spec.level_x * 0.37 + spec.z });
+                .insert(crate::render::wildlife::Swaying {
+                    phase: spec.level_x * 0.37 + spec.z,
+                    yaw: spec.yaw_deg.to_radians(),
+                });
         }
+        let scale = spec.scale * match spec.name {
+            "grass_tuft" => 0.31,
+            "canopy_tree" => 1.65,
+            _ => 1.,
+        };
         commands.entity(entity).insert((
             SceneryProp {
                 level_x: spec.level_x,
@@ -617,7 +632,7 @@ fn spawn_scenery(
             PropBiome(home),
             Transform::from_xyz(spec.level_x - distance, ground + spec.y_offset, spec.z)
                 .with_rotation(Quat::from_rotation_y(spec.yaw_deg.to_radians()))
-                .with_scale(Vec3::splat(spec.scale)),
+                .with_scale(Vec3::splat(scale)),
         ));
     }
 }

@@ -173,6 +173,8 @@ pub const SEEKER_EVERY: u32 = 4;
 #[derive(Resource, Debug, Clone)]
 pub struct Perks {
     pub owned: Vec<Perk>,
+    selected: usize,
+    seeker_volleys: u32,
     /// The [`Perk::Plating`] shield is up.
     pub shield_up: bool,
     /// Seconds until the shield is back up.
@@ -190,6 +192,8 @@ impl Default for Perks {
             .map_or(0, |since| since.subsec_nanos());
         Self {
             owned: Vec::new(),
+            selected: 0,
+            seeker_volleys: 0,
             shield_up: false,
             shield_recharge: 0.0,
             seed,
@@ -199,15 +203,27 @@ impl Default for Perks {
 }
 
 impl Perks {
+    pub fn active(&self) -> Option<Perk> {
+        self.owned.get(self.selected).copied()
+    }
+
+    pub fn cycle(&mut self, step: i32) {
+        if !self.owned.is_empty() {
+            self.selected = (self.selected as i32 + step).rem_euclid(self.owned.len() as i32) as usize;
+        }
+    }
+
+    /// Gameplay effects depend on the equipped perk. Gate offers use the full inventory.
     pub fn has(&self, perk: Perk) -> bool {
-        self.owned.contains(&perk)
+        self.active() == Some(perk)
     }
 
     /// Takes a lasting perk. Instant perks are applied by the caller.
     pub fn take(&mut self, perk: Perk) {
-        if perk.is_instant() || self.has(perk) {
+        if perk.is_instant() || self.owned.contains(&perk) {
             return;
         }
+        self.selected = self.owned.len();
         self.owned.push(perk);
         if perk == Perk::Plating {
             self.shield_up = true;
@@ -238,13 +254,23 @@ impl Perks {
         }
     }
 
+    /// Only equipped volleys count. Switching pauses progress until the
+    /// perk returns, and a fresh run starts with an empty counter.
+    pub(crate) fn launch_seekers(&mut self) -> bool {
+        if !self.has(Perk::Seekers) {
+            return false;
+        }
+        self.seeker_volleys = (self.seeker_volleys + 1) % SEEKER_EVERY;
+        self.seeker_volleys == 0
+    }
+
     pub fn bonus_damage(&self) -> i32 {
         i32::from(self.has(Perk::HeavyRounds))
     }
 
     /// Spends the shield on a hit. Returns whether the hit was absorbed.
     pub fn absorb_hit(&mut self) -> bool {
-        if !self.shield_up {
+        if !self.has(Perk::Plating) || !self.shield_up {
             return false;
         }
         self.shield_up = false;
@@ -265,7 +291,7 @@ impl Perks {
     /// The three perks the next gate offers: lasting perks not owned yet in
     /// a shuffled order, topped up with instant ones.
     pub fn offer(&self, gate: u32) -> [Perk; 3] {
-        let mut open: Vec<Perk> = Perk::LASTING.into_iter().filter(|perk| !self.has(*perk)).collect();
+        let mut open: Vec<Perk> = Perk::LASTING.into_iter().filter(|perk| !self.owned.contains(perk)).collect();
         // Fisher-Yates with a small hash so the order is repeatable per gate.
         let mut state = self.seed ^ gate.wrapping_mul(0x9E37_79B9);
         for i in (1..open.len()).rev() {
@@ -576,7 +602,7 @@ fn sync_shield_bubble(
     }
     let pulse = 1.25 + 0.04 * (time.elapsed_secs() * 3.0).sin();
     for (mut visibility, mut transform) in &mut bubbles {
-        let wanted = if perks.shield_up { Visibility::Inherited } else { Visibility::Hidden };
+        let wanted = if perks.has(Perk::Plating) && perks.shield_up { Visibility::Inherited } else { Visibility::Hidden };
         if *visibility != wanted {
             *visibility = wanted;
         }
@@ -663,11 +689,52 @@ mod tests {
         run.take(Perk::Coolant);
         run.take(Perk::Overcharge);
         run.take(Perk::HeavyRounds);
-        assert_eq!(run.heat_factor(), COOLANT_HEAT_FACTOR);
-        assert_eq!(run.parry_cost(), OVERCHARGE_PARRY_COST);
         assert_eq!(run.bonus_damage(), 1);
+        assert_eq!(run.heat_factor(), 1.0);
+        run.cycle(-1);
+        assert_eq!(run.bonus_damage(), 0);
+        assert_eq!(run.parry_cost(), OVERCHARGE_PARRY_COST);
+        run.cycle(-1);
+        assert_eq!(run.heat_factor(), COOLANT_HEAT_FACTOR);
+        assert_eq!(run.parry_cost(), crate::mechanics::parry::PARRY_COST);
+        run.cycle(-1);
+        assert_eq!(run.active(), Some(Perk::HeavyRounds));
         run.take(Perk::Repair);
         assert!(!run.has(Perk::Repair), "instant perks are not kept");
+    }
+
+    #[test]
+    fn seekers_count_only_equipped_volleys_across_switches() {
+        let mut run = perks(0);
+        run.take(Perk::HeavyRounds);
+        for _ in 0..3 {
+            assert!(!run.launch_seekers());
+        }
+        run.take(Perk::Seekers);
+        assert!(!run.launch_seekers());
+        run.cycle(-1);
+        assert!(!run.launch_seekers());
+        run.cycle(1);
+        assert!(!run.launch_seekers());
+        assert!(!run.launch_seekers());
+        assert!(run.launch_seekers());
+        assert!(!run.launch_seekers());
+    }
+
+    #[test]
+    fn stored_plating_neither_absorbs_nor_resets_on_switch() {
+        let mut run = perks(0);
+        run.take(Perk::Plating);
+        run.take(Perk::Seekers);
+        assert!(!run.absorb_hit());
+        run.cycle(1);
+        assert!(run.absorb_hit());
+        run.cycle(1);
+        run.tick(SHIELD_RECHARGE_SECS);
+        run.cycle(1);
+        assert!(!run.absorb_hit());
+        run.tick(SHIELD_RECHARGE_SECS);
+        assert!(run.absorb_hit());
     }
 
     #[test]

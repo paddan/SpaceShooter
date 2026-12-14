@@ -2,7 +2,7 @@
 //! Warnings and combat share the fixed level clock, including on continue.
 mod bastion;
 mod forms;
-pub(crate) use forms::DefenderModels;
+pub(crate) use forms::{DefenderModels, frontier};
 mod scenery;
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     core::{Collider, Depth, GameSet, InPlane, PlanePos},
     enemies::{Enemy, PathDef, SwarmMember, SwarmRegistry, spawn_enemy},
     flock::{FlockIds, FlockLeader, FlockMember, Scattered},
-    level::{campaign::LevelComplete, data::LevelData, timeline::LevelClock},
+    level::{biome::Biome, campaign::LevelComplete, data::LevelData, timeline::LevelClock},
     mechanics::{
         lives::Lives,
         score::{Score, add_score},
@@ -30,6 +30,15 @@ pub enum Attack {
     Roots,
     Wings,
     Divers,
+    Portcullis,
+}
+
+// Omit three consecutive ranks. Both the beacon and the formation use
+// the authored height as the exact midpoint of the opening.
+fn shutter_y(i: u32, height: f32) -> f32 {
+    let below = ((height + 5.) / 0.75).round() as i32 - 1;
+    let rank = i as i32 - below;
+    height + 0.75 * (if rank < 0 { rank - 1 } else { rank + 2 }) as f32
 }
 impl Attack {
     fn windup(self) -> f32 {
@@ -91,7 +100,9 @@ fn release(
             .next()
             .map_or(0., |p| p.curr.y)
             .clamp(-4.3, 8.);
+        let city = level.biome == Biome::City;
         let key = match w.attack {
+            Attack::Portcullis => "shutter",
             Attack::Roots => "root",
             Attack::Divers => "diver",
             Attack::Wings => "sentinel",
@@ -116,6 +127,21 @@ fn release(
                 continue;
             };
             let pos = match w.attack {
+                Attack::Portcullis => Vec2::new(17., shutter_y(i, w.height)),
+                Attack::Roots if city => {
+                    // Paired augers climb in two helices around the beacon.
+                    let lane = (w.height + side * 1.65).clamp(-3., 6.5);
+                    def.path = PathDef::FromDepth {
+                        start_z: -8.,
+                        arrive_secs: 0.48 + (i / 2) as f32 * 0.17,
+                        then: Box::new(PathDef::Curve {
+                            via: Vec2::new(1.7 * side, lane + 4.),
+                            to: Vec2::new(-6., lane + 4.),
+                            secs: 1.18,
+                        }),
+                    };
+                    Vec2::new(9.5 + side * 0.9, -4.)
+                }
                 Attack::Roots => {
                     // Curl up out of the socket, then skim along the tangent.
                     let rise = if guardian.is_empty() {
@@ -139,7 +165,10 @@ fn release(
                     let start = launch_point(w.start + w.attack.windup())
                         + Vec2::new((k - 4.) * 0.38, side * 0.29);
                     // The rear pair peels away to catch an early dodge.
-                    let lane = if i + 2 >= w.count {
+                    let lane = if city {
+                        // Successive pairs fan out from the locked altitude.
+                        (aim + side * (i / 2) as f32 * 0.73).clamp(-4., 8.)
+                    } else if i + 2 >= w.count {
                         (aim + side * 2.35).clamp(-4., 8.)
                     } else {
                         aim
@@ -199,15 +228,26 @@ fn release(
 fn contact(
     level: Res<LevelData>,
     units: Query<(&PlanePos, &Collider), (With<Enemy>, With<InPlane>, Without<Scattered>)>,
+    mut bosses: Query<(&PlanePos, &Collider, &mut Guardian), With<InPlane>>,
     player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    if level.biome == crate::level::biome::Biome::Suburbs
-        && let Ok((p, r)) = player.single()
-        && units
-            .iter()
-            .any(|(q, s)| p.curr.distance(q.curr) < r.radius + s.radius)
-    {
+    if !level.biome.is_veyra() {
+        return;
+    }
+    let Ok((p, r)) = player.single() else { return };
+    let touches = |(q, s): (&PlanePos, &Collider)| p.curr.distance(q.curr) < r.radius + s.radius;
+    // The Pulse exposes its core during the rush. A shield can absorb
+    // the impact without a second hit from the same pass.
+    let ram = level.biome == Biome::City
+        && bosses.iter_mut().any(|(q, s, mut eye)| {
+            if eye.phase != 2 || eye.ram_hit || !touches((q, s)) {
+                return false;
+            }
+            eye.ram_hit = true;
+            true
+        });
+    if ram || units.iter().any(touches) {
         hit.write(PlayerHit { pos: p.curr });
     }
 }
@@ -222,14 +262,20 @@ struct Guardian {
     dying: f32,
     leader: Option<Entity>,
     bonus: bool,
+    ram_hit: bool,
 }
-pub(crate) fn spawn_guardian(c: &mut Commands) {
+pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
+    let (name, hp) = if biome == Biome::City {
+        ("THE PULSE", 1150)
+    } else {
+        ("THE WATCHER", 900)
+    };
     let p = Vec2::new(20., 1.);
     c.spawn((
         Boss,
         BossPart,
         Guardian::default(),
-        Health { hp: 900, max: 900 },
+        Health { hp, max: hp },
         Hostile,
         ScriptedDeath,
         Collider { radius: 1.46 },
@@ -239,7 +285,7 @@ pub(crate) fn spawn_guardian(c: &mut Commands) {
         Visibility::Inherited,
     ));
     c.insert_resource(BossHealth {
-        name: "THE WATCHER".into(),
+        name: name.into(),
         frac: 1.,
     });
 }
@@ -308,22 +354,52 @@ fn guard(
     }
     let side = if eye.turns.is_multiple_of(2) { 1. } else { -1. };
     let y = 1.5 + side * 2.35;
-    let target = Vec2::new(10.5, if phase == 1 { y } else { 1.5 + side * 1.8 });
+    let pulse = level.biome == Biome::City;
+    let target = if pulse {
+        // Follow the opening, then sweep forward through it on the last beat.
+        let surge = if phase == 2 {
+            (eye.cycle * 0.62).sin().powi(4)
+        } else {
+            0.
+        };
+        Vec2::new(10.5 - 8. * surge, y + 0.85 * (eye.elapsed * 2.).sin())
+    } else {
+        Vec2::new(10.5, if phase == 1 { y } else { 1.5 + side * 1.8 })
+    };
     let p = pos.curr.lerp(target, 1. - (-dt * 3.).exp());
     pos.set(p);
     let t = eye.cycle;
-    if t == 0. {
+    if pulse && t == 0. {
+        warn_wave(&mut c, Attack::Portcullis, 16, y, clock.t);
+    } else if t == 0. {
         let a = [Attack::Roots, Attack::Wings, Attack::Divers][phase];
         warn_wave(&mut c, a, [14, 17, 8][phase], y, clock.t);
     }
-    if phase == 2 && t < 2. && t + dt >= 2. {
+    if pulse && phase >= 1 && t < 2.5 && t + dt >= 2.5 {
+        warn_wave(&mut c, Attack::Divers, 6, y, clock.t);
+    } else if !pulse && phase == 2 && t < 2. && t + dt >= 2. {
         warn_wave(&mut c, Attack::Roots, 10, 0., clock.t);
     }
-    // A rotating curtain forces a change of lane even during the closed
-    // part of the cycle. Successive phases add a second and third pulse.
+    // The Pulse echoes the lantern volleys. The Watcher rotates a curtain.
     for burst in 0..=phase {
         let when = 0.76 + burst as f32 * 1.52;
         if t < when && t + dt >= when {
+            if pulse {
+                if let (Ok(pilot), Some(fire)) = (
+                    player.single(),
+                    level.enemies.get("captor").and_then(|d| d.fire.as_ref()),
+                ) {
+                    crate::enemies::fire_pattern(
+                        &mut c,
+                        &ammo,
+                        fire,
+                        p,
+                        pilot.curr,
+                        eye.turns + burst as u32,
+                    );
+                }
+                continue;
+            }
             let spiral = crate::combat::patterns::Pattern::Spiral {
                 arms: 16,
                 step_deg: 11.25,
@@ -337,7 +413,7 @@ fn guard(
             }
         }
     }
-    let start = [3., 1.2, 2.4][phase];
+    let start = if pulse { 1.55 } else { [3., 1.2, 2.4][phase] };
     let end = start + [2.55, 2.1, 1.9][phase] + if eye.bonus { 1.25 } else { 0. };
     let open = t >= start && t < end;
     if open != eye.open {
@@ -359,6 +435,7 @@ fn guard(
     eye.cycle += dt;
     if eye.cycle >= end + 1. {
         eye.turns += 1;
+        eye.ram_hit = false;
         eye.cycle = 0.;
         eye.bonus = false;
         eye.leader = None;
@@ -371,13 +448,13 @@ fn tones(
     waves: Query<&Warning, Added<Warning>>,
     mut sound: MessageWriter<SoundCue>,
 ) {
-    if level.biome != crate::level::biome::Biome::Suburbs {
+    if !level.biome.is_veyra() {
         return;
     }
     for wave in &waves {
         sound.write(match wave.attack {
             Attack::Roots => SoundCue::Breath,
-            Attack::Wings => SoundCue::Shield,
+            Attack::Portcullis | Attack::Wings => SoundCue::Shield,
             Attack::Divers => SoundCue::Train,
         });
     }
@@ -440,6 +517,127 @@ mod tests {
         }
     }
     #[test]
+    fn inner_city_has_its_own_models_and_ammunition() {
+        let city = parse_level(include_str!("../../assets/levels/city.ron")).unwrap();
+        let mut models = std::collections::HashSet::new();
+        let mut ammo = Vec::new();
+        for unit in city.enemies.values() {
+            assert!(models.insert(unit.model.as_str()));
+            assert!(forms::DEFENDERS.contains(&unit.model.as_str()));
+            if let Some(fire) = &unit.fire {
+                ammo.push(fire.bullet);
+            }
+        }
+        for kind in [
+            crate::combat::BulletKind::Echo,
+            crate::combat::BulletKind::Fork,
+            crate::combat::BulletKind::Comet,
+        ] {
+            assert!(ammo.contains(&kind));
+        }
+        for id in ["desert", "savanna", "suburbs"] {
+            let old = crate::level::data::load_level(crate::level::level_file_for(id)).unwrap();
+            for unit in old.enemies.values() {
+                assert!(!models.contains(unit.model.as_str()));
+                if let Some(fire) = &unit.fire {
+                    assert!(!ammo.contains(&fire.bullet));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn city_walls_leave_the_marked_lane_open() {
+        let level = parse_level(include_str!("../../assets/levels/city.ron")).unwrap();
+        assert_eq!(level.biome, Biome::City);
+        assert!(level.next.is_none());
+        let mut walls = [0; 5];
+        for event in &level.events {
+            if let EventKind::Defence {
+                attack: Attack::Portcullis,
+                count,
+                height,
+            } = event.kind
+            {
+                walls[section_at(&level.sections, event.t)] += 1;
+                let rows: Vec<_> = (0..count).map(|i| shutter_y(i, height)).collect();
+                assert!(rows[0] <= -4.5 && rows.last().unwrap() >= &8.);
+                assert!(rows.iter().all(|y| (y - height).abs() >= 1.5));
+                assert_eq!(rows.windows(2).filter(|r| r[1] - r[0] > 0.8).count(), 1);
+            }
+        }
+        assert!(walls[..4].iter().all(|n| *n > 0));
+    }
+
+    #[test]
+    fn only_a_live_pulse_rush_hits_once_per_pass() {
+        let mut world = World::new();
+        let data = parse_level(include_str!("../../assets/levels/city.ron")).unwrap();
+        world.insert_resource(data);
+        world.init_resource::<Messages<PlayerHit>>();
+        let player = world
+            .spawn((Player, PlanePos::new(Vec2::ZERO), Collider { radius: 0.1 }))
+            .id();
+        let boss = world
+            .spawn((
+                Guardian::default(),
+                PlanePos::new(Vec2::X),
+                Collider { radius: 1.46 },
+                InPlane,
+            ))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(contact);
+        let mut hits = |world: &mut World| {
+            schedule.run(world);
+            world.resource_mut::<Messages<PlayerHit>>().drain().count()
+        };
+        assert_eq!(hits(&mut world), 0);
+        world.get_mut::<Guardian>(boss).unwrap().phase = 2;
+        world.resource_mut::<LevelData>().biome = Biome::Suburbs;
+        assert_eq!(hits(&mut world), 0);
+        world.resource_mut::<LevelData>().biome = Biome::City;
+        world.entity_mut(boss).remove::<InPlane>();
+        assert_eq!(hits(&mut world), 0);
+        world.entity_mut(boss).insert(InPlane);
+        world.entity_mut(player).insert(Invulnerable { secs: 1. });
+        assert_eq!(hits(&mut world), 0);
+        world.entity_mut(player).remove::<Invulnerable>();
+        assert_eq!(hits(&mut world), 1);
+        assert_eq!(hits(&mut world), 0);
+    }
+
+    #[test]
+    fn pulse_opens_after_the_wall_and_restarts_closed() {
+        let mut app = app_at(0);
+        let w = app.world_mut();
+        start_level(w, "city");
+        for _ in 0..2 {
+            restart_from_section(w, 4);
+            ticks(w, 100);
+            assert_eq!(
+                w.query::<&Warning>().single(w).unwrap().attack,
+                Attack::Portcullis
+            );
+            assert!(!w.query::<&Guardian>().single(w).unwrap().open);
+            ticks(w, 100);
+            assert_eq!(
+                w.query::<&Enemy>()
+                    .iter(w)
+                    .filter(|e| e.def_id == "shutter")
+                    .count(),
+                16
+            );
+            assert!(
+                w.query_filtered::<&Guardian, With<InPlane>>()
+                    .single(w)
+                    .unwrap()
+                    .open
+            );
+        }
+    }
+
+    #[test]
     fn veyra_timeline_has_four_escalating_districts() {
         let level = parse_level(include_str!("../../assets/levels/suburbs.ron")).unwrap();
         let mut totals = [0; 5];
@@ -475,7 +673,7 @@ mod tests {
         assert_eq!(totals, [110, 210, 280, 360, 0]);
         assert_eq!(gates, [2.5, 100., 165.]);
         assert!(level.sections.iter().all(|s| s.sun_elevation_deg < 0.));
-        assert!(level.next.is_none());
+        assert_eq!(level.next.as_deref(), Some("city"));
     }
     #[test]
     fn warnings_replay_once_and_launch_out_of_plane() {

@@ -106,7 +106,7 @@ fn handle_player_hits(
     lives.0 = lives.0.saturating_sub(1);
     // Surplus stacks banked at max level are spent before a weapon level.
     if !surplus.absorb_hit() {
-        weapon.0 = weapon.0.saturating_sub(1).max(1);
+        weapon.downgrade();
     }
     graze.value = 0.0;
     score.multiplier = 1.0;
@@ -328,13 +328,13 @@ mod tests {
     fn hit_costs_life_and_weapon_level() {
         let mut app = test_app();
         app.insert_resource(Lives(3));
-        app.insert_resource(WeaponLevel(3));
+        app.insert_resource(WeaponLevel::new(3));
 
         hit(&mut app, Vec2::ZERO);
         tick(&mut app);
 
         assert_eq!(app.world().resource::<Lives>().0, 2);
-        assert_eq!(app.world().resource::<WeaponLevel>().0, 2);
+        assert_eq!(app.world().resource::<WeaponLevel>().clamped_level(), 2);
     }
 
     #[test]
@@ -361,14 +361,14 @@ mod tests {
         use crate::combat::weapons::MAX_WEAPON_LEVEL;
         let mut app = test_app();
         app.insert_resource(Lives(3));
-        app.insert_resource(WeaponLevel(MAX_WEAPON_LEVEL));
-        app.insert_resource(WeaponSurplus { stacks: 2, overdrive: 3.0 });
+        app.insert_resource(WeaponLevel::new(MAX_WEAPON_LEVEL));
+        app.insert_resource(WeaponSurplus { stacks: 1, overdrive: 3.0 });
 
         hit(&mut app, Vec2::ZERO);
         tick(&mut app);
 
         assert_eq!(app.world().resource::<Lives>().0, 2);
-        assert_eq!(app.world().resource::<WeaponLevel>().0, MAX_WEAPON_LEVEL);
+        assert_eq!(app.world().resource::<WeaponLevel>().clamped_level(), MAX_WEAPON_LEVEL);
         assert_eq!(*app.world().resource::<WeaponSurplus>(), WeaponSurplus::default());
     }
 
@@ -376,12 +376,12 @@ mod tests {
     fn weapon_level_floor_is_one() {
         let mut app = test_app();
         app.insert_resource(Lives(3));
-        app.insert_resource(WeaponLevel(1));
+        app.insert_resource(WeaponLevel::new(1));
 
         hit(&mut app, Vec2::ZERO);
         tick(&mut app);
 
-        assert_eq!(app.world().resource::<WeaponLevel>().0, 1);
+        assert_eq!(app.world().resource::<WeaponLevel>().clamped_level(), 1);
         assert_eq!(app.world().resource::<Lives>().0, 2);
     }
 

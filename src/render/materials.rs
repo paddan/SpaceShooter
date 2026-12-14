@@ -97,6 +97,9 @@ pub fn bullet_material(kind: BulletKind) -> StandardMaterial {
             fog_enabled: false,
             ..default()
         },
+        BulletKind::Fork | BulletKind::Echo | BulletKind::Comet => {
+            crate::render::projectiles::core_material(kind)
+        }
         BulletKind::Orb => StandardMaterial {
             base_color: Color::srgb(1.0, 0.17, 0.84),
             emissive: LinearRgba::rgb(9.0, 0.5, 5.5),

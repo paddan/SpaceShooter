@@ -19,7 +19,6 @@ use crate::mechanics::{
 };
 use crate::player::Player;
 use crate::render::{
-    models::{ModelLibrary, spawn_model},
     vfx::{self, ScreenShake, VfxAssets},
 };
 
@@ -148,7 +147,6 @@ pub(crate) fn spawn_sandworm(
     def: &BossDef,
     terrain: &TerrainProfile,
     clock: &LevelClock,
-    models: &ModelLibrary,
 ) {
     let start = path_position(0.0, 1.0, terrain, clock);
     let spacing = def.spacing.max(0.1);
@@ -188,15 +186,16 @@ pub(crate) fn spawn_sandworm(
             Visibility::default(),
         ))
         .id();
-    let model = spawn_model(commands, models, "sandworm_head");
+    use crate::veyra::frontier::Shape;
+    let model = commands.spawn((Shape::Maw, Visibility::Inherited)).id();
     commands
         .entity(model)
         .insert((Transform::default(), ChildOf(head)));
 
     for index in 1..=def.segments {
         let pos = start - Vec2::Y * spacing * index as f32;
-        let segment = spawn_model(commands, models, "sandworm_segment");
-        let armor = spawn_model(commands, models, "sandworm_armor");
+        let segment = commands.spawn(Shape::Scale).id();
+        let armor = commands.spawn((Shape::Plate, Visibility::Inherited)).id();
         commands
             .entity(armor)
             .insert((armor_mount(), ChildOf(segment)));
@@ -217,7 +216,7 @@ pub(crate) fn spawn_sandworm(
         ));
     }
 
-    commands.insert_resource(BossHealth { frac: 1.0, name: "SANDWORM".into() });
+    commands.insert_resource(BossHealth { frac: 1.0, name: "THE SUN EATER".into() });
 }
 
 fn armor_mount() -> Transform {

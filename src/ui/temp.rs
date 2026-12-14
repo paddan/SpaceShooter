@@ -231,18 +231,24 @@ fn spawn_hud(mut commands: Commands) {
     ));
 }
 
-/// Lists the perks owned and the gate on screen.
+/// Show equipped modules, active perk and the gate on screen.
 fn update_perk_hud(
+    weapon: Res<WeaponLevel>,
     perks: Res<Perks>,
     badges: Query<(&PerkPickup, &PlanePos)>,
     mut owned: Query<&mut Text, (With<HudPerks>, Without<HudGate>)>,
     mut gate: Query<(&mut Text, &mut Node), With<HudGate>>,
 ) {
     if let Ok(mut text) = owned.single_mut() {
-        let mut line = String::new();
-        if !perks.owned.is_empty() {
-            line.push_str("PERKS ");
-            line.push_str(&perks.owned.iter().map(|perk| perk.name()).collect::<Vec<_>>().join(", "));
+        let mut line = weapon.loadout_name();
+        if weapon.pair_count() > 1 {
+            line.push_str(&format!("   {}/{}  [WHEEL]", weapon.pair_number(), weapon.pair_count()));
+        }
+        if let Some(perk) = perks.active() {
+            line.push_str(&format!("\nPERK  {}", perk.name()));
+            if perks.owned.len() > 1 {
+                line.push_str("   [CTRL + WHEEL]");
+            }
         }
         if perks.has(Perk::Plating) {
             let shield = if perks.shield_up {
@@ -366,15 +372,14 @@ fn update_hud(
 
     if let Ok(mut text) = status.single_mut() {
         let surplus_tag = if surplus.stacks > 0 {
-            format!(" +{}", surplus.stacks)
+            "  GUARD".to_string()
         } else {
             String::new()
         };
         let line = format!(
-            "LIVES {}   SCORE {}   {} {}{}   x{:.2}",
+            "LIVES {}   SCORE {}   LV {}{}   x{:.2}",
             lives.0,
             score.points,
-            weapon.name(),
             weapon.clamped_level(),
             surplus_tag,
             score.multiplier

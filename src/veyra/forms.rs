@@ -7,6 +7,7 @@ use bevy::{
     prelude::*,
 };
 use std::f32::consts::{PI, TAU};
+pub(crate) mod frontier;
 type Pigment = [f32; 3];
 const INK: Pigment = [0.009, 0.009, 0.035];
 const BLUE: Pigment = [0.052, 0.075, 0.19];
@@ -399,7 +400,15 @@ const PLASMA: Pigment = [3.9, 0.12, 0.33];
 const ICE: Pigment = [0.06, 2.1, 2.4];
 const AMETHYST: Pigment = [1.06, 0.14, 2.14];
 const HONEY: Pigment = [3.4, 1.35, 0.04];
-pub(super) const DEFENDERS: [&str; 8] = [
+pub(super) const DEFENDERS: [&str; 16] = [
+    "kite_pair",
+    "tuning_fork",
+    "lantern_cage",
+    "auger",
+    "ribbon_ray",
+    "gyro_crown",
+    "falling_star",
+    "sun_lock",
     "prism_skate",
     "crown_hornet",
     "vault_weaver",
@@ -414,6 +423,126 @@ fn defender(name: &str) -> (Form, Form) {
     let mut body = Form::default();
     let mut fins = Form::default();
     let glow = match name {
+        // The inner rings use luminous seams and open frames instead
+        // of the suburbs' pupils. Moving parts rotate around the seams.
+        "kite_pair" => {
+            body.oval([0.; 3], [0.94, 0.22, 0.29], ICE);
+            for s in [-1., 1.] {
+                fins.pod(
+                    Vec3::new(0.13, s * 0.48, 0.),
+                    Vec3::new(0.39, 0.97, 0.2),
+                    -s * 1.07,
+                    JADE,
+                    8,
+                );
+                fins.pod(
+                    Vec3::new(0.31, s * 0.52, 0.2),
+                    Vec3::new(0.09, 0.65, 0.12),
+                    -s * 1.07,
+                    HONEY,
+                    8,
+                );
+            }
+            return (body, fins);
+        }
+        "tuning_fork" => {
+            body.oval([0.38, 0., 0.], [0.49, 0.92, 0.43], JADE);
+            for s in [-1., 1.] {
+                body.oval([-0.33, s * 0.68, 0.], [1.12, 0.27, 0.35], PEARL);
+                body.bead(Vec3::new(-1.36, s * 0.68, 0.), 0.23, ICE);
+                fins.pod(
+                    Vec3::new(0.81, s * 0.52, 0.),
+                    Vec3::new(0.2, 0.89, 0.19),
+                    -s * 0.63,
+                    GOLD,
+                    10,
+                );
+            }
+            return (body, fins);
+        }
+        "lantern_cage" => {
+            body.oval([0.; 3], [0.44, 1.04, 0.44], PLASMA);
+            for i in 0..4 {
+                let a = i as f32 * PI / 2.;
+                fins.arc(1.16, 0.14, 0., a + 0.12, 1.32, GOLD);
+                fins.bead((Vec2::from_angle(a) * 1.17).extend(0.), 0.22, HONEY);
+                body.oval([0., i as f32 * 0.4 - 0.6, 0.44], [0.67, 0.07, 0.11], PEARL);
+            }
+            return (body, fins);
+        }
+        "auger" => {
+            body.oval([0.; 3], [0.55, 0.55, 0.58], HONEY);
+            for i in 0..3 {
+                let a = i as f32 * TAU / 3.;
+                fins.arc(0.86, 0.18, 0., a, 1.45, AMETHYST);
+                fins.pod(
+                    (Vec2::from_angle(a) * 0.96).extend(0.),
+                    Vec3::new(0.17, 0.62, 0.17),
+                    a - 0.8,
+                    PEARL,
+                    8,
+                );
+            }
+            return (body, fins);
+        }
+        "ribbon_ray" => {
+            body.oval([-0.33, 0., 0.], [0.72, 0.49, 0.38], CORAL);
+            for s in [-1., 1.] {
+                for j in 0..7 {
+                    let t = j as f32 / 6.;
+                    fins.bead(
+                        Vec3::new(-0.2 + 1.92 * t, s * (0.32 + 0.37 * (t * 5.).sin()), 0.),
+                        0.29 - t * 0.16,
+                        if j % 2 == 0 { HONEY } else { GOLD },
+                    );
+                }
+            }
+            return (body, fins);
+        }
+        "gyro_crown" => {
+            body.arc(0.71, 0.21, 0., 0., TAU, AMETHYST);
+            body.bead(Vec3::ZERO, 0.33, ICE);
+            for i in 0..6 {
+                let a = i as f32 * TAU / 6.;
+                fins.pod(
+                    (Vec2::from_angle(a) * 1.08).extend(0.),
+                    Vec3::new(0.51, 0.17, 0.22),
+                    a + 0.48,
+                    PEARL,
+                    10,
+                );
+            }
+            return (body, fins);
+        }
+        "falling_star" => {
+            body.oval([0.3, 0., 0.], [1.54, 0.2, 0.24], PLASMA);
+            for i in 0..4 {
+                let a = i as f32 * PI / 2.;
+                fins.pod(
+                    (Vec2::from_angle(a) * 0.51).extend(0.24),
+                    Vec3::new(0.78, 0.29, 0.2),
+                    a,
+                    ICE,
+                    8,
+                );
+            }
+            body.bead(Vec3::Z * 0.56, 0.41, INK);
+            return (body, fins);
+        }
+        "sun_lock" => {
+            body.oval([0.; 3], [0.83, 0.97, 0.52], MAUVE);
+            for sign in [-1., 1.] {
+                body.oval([0., sign * 0.84, 0.], [0.62, 0.16, 0.38], HONEY);
+                fins.pod(
+                    Vec3::new(0.55, sign * 0.38, 0.),
+                    Vec3::new(0.19, 0.86, 0.24),
+                    -sign * 1.19,
+                    CORAL,
+                    10,
+                );
+            }
+            HONEY
+        }
         "prism_skate" => {
             // Two swept, translucent-looking purple sails and a forked tail.
             for sign in [-1., 1.] {
@@ -573,8 +702,13 @@ impl DefenderModels {
     pub(super) fn bake(meshes: &mut Assets<Mesh>, mat: Handle<StandardMaterial>) -> Self {
         let parts = DEFENDERS
             .into_iter()
+            .chain(frontier::NAMES)
             .map(|name| {
-                let (body, fins) = defender(name);
+                let (body, fins) = if frontier::NAMES.contains(&name) {
+                    frontier::creature(name)
+                } else {
+                    defender(name)
+                };
                 (name, (meshes.add(body.mesh()), meshes.add(fins.mesh())))
             })
             .collect();
@@ -585,6 +719,13 @@ impl DefenderModels {
             return false;
         };
         let spin = match name {
+            "orbit_wheel" => -4.7,
+            "resonator" => 1.65,
+            "seed_ferry" => -1.9,
+            "gyro_crown" => 3.2,
+            "lantern_cage" => -1.7,
+            "auger" => 6.4,
+            "falling_star" => -4.8,
             "house_heart" => 2.8,
             "vault_weaver" => -2.2,
             "iris_warden" => 4.2,
@@ -626,4 +767,56 @@ pub(super) fn animate_fins(
             tr.rotation = Quat::from_rotation_z(t * fin.spin + charge * charge * 3.);
         }
     }
+}
+
+// A stack of inhabited terraces tapering to a forked beacon. The same
+// mesh hangs from the upper ring and rises from the lower one.
+pub(super) fn spire() -> Form {
+    let mut f = Form::default();
+    f.oval([0., 0., 0.], [1.32, 10., 1.32], INK);
+    for side in [-1., 1.] {
+        f.pod(
+            Vec3::new(side * 0.85, 6., 0.),
+            Vec3::new(0.26, 5., 0.28),
+            side * 0.09,
+            BLUE,
+            12,
+        );
+        f.bead(Vec3::new(side * 0.4, 11., 0.), 0.14, GOLD);
+    }
+    for floor in 0..15 {
+        let y = floor as f32 * 0.62;
+        let r = 1.8 - y * 0.095 + 0.32 * (y * 1.6).cos();
+        f.oval(
+            [0., y, 0.],
+            [r, 0.44, r],
+            if floor % 4 == 0 { MAUVE } else { BLUE },
+        );
+        for j in -5..=5 {
+            let a = j as f32 * 0.27;
+            f.bead(
+                Vec3::new(r * a.sin(), y, r * a.cos()),
+                0.065,
+                if (floor + j) % 4 == 0 { GOLD } else { JADE },
+            );
+        }
+    }
+    f
+}
+
+pub(super) fn pulse(blade: bool) -> Form {
+    let mut f = Form::default();
+    if blade {
+        f.oval([0., 1.45, 0.], [0.71, 1.55, 0.44], MAUVE);
+        f.oval([0., 1.62, 0.36], [0.42, 1.17, 0.18], INK);
+        f.oval([0., 1.72, 0.51], [0.11, 0.88, 0.09], GOLD);
+        f.bead(Vec3::new(0., 2.92, 0.), 0.15, HONEY);
+    } else {
+        f.oval([0.; 3], [1.4, 1.4, 0.68], PLASMA);
+        for i in 0..3 {
+            f.arc(1.38, 0.12, 0.16, i as f32 * TAU / 3., 1.92, HONEY);
+        }
+        f.oval([0., 0., 0.6], [0.72, 0.72, 0.27], [4., 2., 1.]);
+    }
+    f
 }

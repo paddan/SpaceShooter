@@ -15,6 +15,9 @@ enum HousePart {
 }
 #[derive(Component)]
 enum Piece {
+    Spire(usize),
+    Blade(usize),
+    Heart,
     Ring(usize),
     Skyline(usize),
     Pier(usize),
@@ -65,6 +68,15 @@ fn setup(
     let middle = subdued(0.54);
     let mut pieces = Vec::new();
     let mut bake = |form: forms::Form| meshes.add(form.mesh());
+    let spire = bake(forms::spire());
+    for i in 0..36 {
+        pieces.push((spire.clone(), Piece::Spire(i)));
+    }
+    let blade = bake(forms::pulse(true));
+    for i in 0..8 {
+        pieces.push((blade.clone(), Piece::Blade(i)));
+    }
+    pieces.push((bake(forms::pulse(false)), Piece::Heart));
     let ring = bake(forms::ring());
     for i in 0..4 {
         pieces.push((ring.clone(), Piece::Ring(i)));
@@ -119,6 +131,7 @@ fn setup(
         pieces.push((thread.clone(), Piece::Cue(Attack::Roots, i)));
     }
     for i in 0..2 {
+        pieces.push((thread.clone(), Piece::Cue(Attack::Portcullis, i)));
         pieces.push((arc.clone(), Piece::Cue(Attack::Wings, i)));
     }
     for i in 0..9 {
@@ -145,7 +158,7 @@ fn mount(
     if !level.is_changed() {
         return;
     }
-    let active = level.biome == Biome::Suburbs;
+    let active = level.biome.is_veyra();
     if !active {
         for mut v in &mut parts {
             *v = Visibility::Hidden;
@@ -163,8 +176,10 @@ fn mount(
     for (mesh, part) in pieces.drain(..) {
         let mat = match part {
             Piece::House(_, HousePart::Bell) => glass.clone(),
-            Piece::House(18.., _) => distant.clone(),
-            Piece::Train(_) | Piece::House(2.., _) | Piece::Dock(_) => middle.clone(),
+            Piece::Spire(24..) | Piece::House(18.., _) => distant.clone(),
+            Piece::Spire(_) | Piece::Train(_) | Piece::House(2.., _) | Piece::Dock(_) => {
+                middle.clone()
+            }
             _ => opaque.clone(),
         };
         c.spawn((
@@ -374,6 +389,14 @@ fn train(i: usize, t: f32) -> Option<Transform> {
 fn signal(attack: Attack, i: usize, u: f32, height: f32, end: f32) -> Transform {
     let k = i as f32;
     match attack {
+        Attack::Portcullis => {
+            let sign = if i == 0 { 1. } else { -1. };
+            pose(
+                Vec3::new(13. - 2. * u, height + sign * 1.1, -0.3),
+                0.65 + u,
+                PI / 2.,
+            )
+        }
         Attack::Roots => {
             let h = 0.25 + u * 1.65;
             let mut tr = pose(
@@ -424,9 +447,10 @@ fn animate(
     divers: Query<(&crate::enemies::Enemy, &crate::enemies::EnemyBehaviour)>,
     mut parts: Query<(&Piece, &mut Transform, &mut Visibility)>,
 ) {
-    if level.biome != Biome::Suburbs {
+    if !level.biome.is_veyra() {
         return;
     }
+    let city = level.biome == Biome::City;
     let t = clock.t;
     // When arriving in flight the first homes come in from the right.
     // Direct start and checkpoint previews begin inside the district.
@@ -456,6 +480,52 @@ fn animate(
     });
     for (piece, mut tr, mut vis) in &mut parts {
         let next = match *piece {
+            Piece::Spire(i) if city => {
+                let row = i / 12;
+                let side = if row == 1 { -1. } else { 1. };
+                let n = i as f32;
+                let spacing = [6., 7., 9.][row];
+                let speed = [3.7, 2.6, 1.3][row];
+                let x = (n * spacing - speed * t).rem_euclid(12. * spacing) - 6. * spacing;
+                let rise = if row == 1 {
+                    ease((t - 40.) / 10.)
+                } else {
+                    1. - entry
+                };
+                let retreat = ease((t - 162.) / 20.);
+                let y =
+                    if row == 1 { 18. } else { -10. } - side * (14. * (1. - rise) + 6. * retreat);
+                let mut tower = pose(
+                    Vec3::new(x, y, [-17., -24., -42.][row]),
+                    1.,
+                    if row == 1 { PI } else { 0. },
+                );
+                tower.scale.y = 0.65 + 0.53 * (n * 4.7).sin().abs() + 0.42 * row as f32;
+                Some(tower)
+            }
+            Piece::Ring(i) if city => {
+                let n = i as f32;
+                let inward = ease((t - 155.) / 75.);
+                let x = (n - 1.5) * 21. * (1. - inward);
+                let r = 8. + n * 3. + inward * (4. + n) + exit * 6.;
+                Some(pose(
+                    Vec3::new(x, 3. + 5. * (n * 3.).cos() * (1. - inward), -66. + n * 5.),
+                    r,
+                    t * (0.03 + n * 0.012),
+                ))
+            }
+            Piece::Heart if city => eye.and_then(|(g, p)| {
+                g.open
+                    .then(|| pose(p.curr.extend(-0.75), 1. + 0.06 * (t * 12.).sin(), t * 1.6))
+            }),
+            Piece::Blade(i) if city => eye.map(|(g, p)| {
+                let a = i as f32 * PI / 4. + t * 0.85;
+                let d = if g.open { 1.5 } else { 0. };
+                let offset = Vec2::from_angle(a).perp() * (d + exit * 6.);
+                pose((p.curr + offset).extend(-0.65), 1. - ease(exit / 3.), a)
+            }),
+            Piece::Spire(_) | Piece::Heart | Piece::Blade(_) => None,
+            Piece::House(..) | Piece::Dock(_) | Piece::Eye | Piece::Shell(_) if city => None,
             Piece::Ring(i) => {
                 if i == 0 {
                     Some(ring_pose(t, exit, rotation))
@@ -494,7 +564,7 @@ fn animate(
                 Some(tr)
             }
             Piece::Pier(i) => {
-                let x = (8. * i as f32 - 5.4 * t + 36.).rem_euclid(72.) - 36.;
+                let x = (8. * i as f32 - clock.distance + 36.).rem_euclid(72.) - 36.;
                 let y = terrain.ground_y(clock.distance + x);
                 Some(pose(Vec3::new(x, y, -0.46), 1., 0.))
             }
@@ -547,7 +617,7 @@ fn animate(
             match piece {
                 Piece::House(..) | Piece::Pier(_) => next.translation.x += entry * 69.,
                 Piece::Skyline(_) => next.translation.y -= entry * 16.,
-                Piece::Ring(0) => next.translation.y -= entry * 25.,
+                Piece::Ring(0) if !city => next.translation.y -= entry * 25.,
                 _ => {}
             }
             *tr = next;
@@ -564,6 +634,7 @@ pub(super) fn build(app: &mut App) {
     if app.get_sub_app(bevy::render::RenderApp).is_none() {
         return;
     }
+    super::frontier::build(app);
     app.add_systems(Startup, setup).add_systems(
         Update,
         (mount, animate, forms::animate_fins)

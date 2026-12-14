@@ -304,7 +304,16 @@ pub(crate) fn spawn_herd_leader(
             Visibility::default(),
         ))
         .id();
-    if models.has(&def.model) {
+    if def.model == "choir_titan" {
+        use crate::veyra::frontier::Shape;
+        for (shape, offset) in [
+            (Shape::Chorus, Vec3::ZERO),
+            (Shape::Crown, Vec3::new(0., 0.48, -0.15)),
+            (Shape::Tendril, super::trunk_laser::TRUNK_ROOT.extend(1.38)),
+        ] {
+            commands.spawn((shape, Transform::from_translation(offset), Visibility::Inherited, ChildOf(root)));
+        }
+    } else if models.has(&def.model) {
         let model = spawn_model(commands, models, &def.model);
         commands
             .entity(model)

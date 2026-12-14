@@ -15,85 +15,126 @@ pub const BULLET_RADIUS: f32 = 0.12;
 /// Highest weapon level.
 pub const MAX_WEAPON_LEVEL: u8 = 6;
 
-/// The player's current weapon level.
+/// Each row adds the pairs made possible by the latest pickup. Zero
+/// denotes an empty slot. Pulse always fires down the centre.
+const PAIRS: [[u8; 2]; 10] = [
+    [2, 3],
+    [2, 4],
+    [3, 4],
+    [2, 5],
+    [3, 5],
+    [4, 5],
+    [2, 6],
+    [3, 6],
+    [4, 6],
+    [5, 6],
+];
+
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WeaponLevel(pub u8);
+pub struct WeaponLevel {
+    unlocked: u8,
+    pair: usize,
+}
 
 impl Default for WeaponLevel {
     fn default() -> Self {
-        Self(1)
+        Self::new(1)
     }
 }
 
 impl WeaponLevel {
-    /// The level clamped to the supported range.
+    pub fn new(level: u8) -> Self {
+        let unlocked = level.clamp(1, MAX_WEAPON_LEVEL);
+        let mut weapon = Self { unlocked, pair: 0 };
+        weapon.pair = weapon.pair_count() - 1;
+        weapon
+    }
+
     pub fn clamped_level(&self) -> u8 {
-        self.0.clamp(1, MAX_WEAPON_LEVEL)
+        self.unlocked
+    }
+
+    pub fn pair_count(&self) -> usize {
+        PAIRS
+            .iter()
+            .take_while(|pair| pair[1] <= self.unlocked)
+            .count()
+            .max(1)
+    }
+
+    pub fn pair_number(&self) -> usize {
+        self.pair + 1
+    }
+
+    pub fn cycle(&mut self, step: i32) {
+        self.pair = (self.pair as i32 + step).rem_euclid(self.pair_count() as i32) as usize;
+    }
+
+    pub fn downgrade(&mut self) {
+        self.unlocked = self.unlocked.saturating_sub(1).max(1);
+        self.pair = self.pair.min(self.pair_count() - 1);
+    }
+
+    fn modules(&self) -> [u8; 2] {
+        match self.unlocked {
+            1 => [0, 0],
+            2 => [2, 0],
+            _ => PAIRS[self.pair],
+        }
     }
 
     pub fn name(&self) -> &'static str {
-        match self.clamped_level() {
-            1 => "PULSE",
-            2 => "TRIDENT",
-            3 => "FAN",
-            4 => "TWIN LANCE",
-            5 => "CROSSFIRE",
-            _ => "STORM",
+        module_name(self.unlocked)
+    }
+
+    pub fn loadout_name(&self) -> String {
+        match self.modules() {
+            [0, 0] => "PULSE".into(),
+            [a, 0] => module_name(a).into(),
+            [a, b] => format!("{} + {}", module_name(a), module_name(b)),
         }
     }
 
     pub fn fire_interval(&self) -> f32 {
-        match self.clamped_level() {
-            4 => 0.095,
-            5 => 0.09,
-            6 => 0.105,
-            _ => FIRE_INTERVAL,
-        }
+        // Heavy modules trade fire rate for damage.
+        FIRE_INTERVAL + 0.016 * self.modules().iter().filter(|&&m| m >= 4).count() as f32
     }
 }
 
-/// Most surplus stacks a maxed weapon can hold.
-pub const MAX_SURPLUS: u8 = 3;
-/// Extra damage per surplus stack on the volley's heavy shots.
-pub const SURPLUS_HEAVY_DAMAGE: i32 = 1;
-/// Overdrive seconds one surplus pickup grants.
-pub const OVERDRIVE_SECS: f32 = 6.0;
-/// Overdrive time stacks up to this many seconds.
-pub const MAX_OVERDRIVE_SECS: f32 = 15.0;
-/// Fire interval multiplier while overdrive runs.
-pub const OVERDRIVE_INTERVAL: f32 = 0.7;
+fn module_name(id: u8) -> &'static str {
+    match id {
+        1 => "PULSE",
+        2 => "TRIDENT",
+        3 => "FAN",
+        4 => "TWIN LANCE",
+        5 => "CROSSFIRE",
+        6 => "STORM",
+        _ => unreachable!(),
+    }
+}
 
-/// What weapon upgrades beyond [`MAX_WEAPON_LEVEL`] are worth.
-///
-/// Every upgrade collected at max level:
-/// * starts or extends **overdrive**: no heat and faster fire for a few seconds;
-/// * adds a **surplus stack** (up to [`MAX_SURPLUS`]): each one gives the heavy
-///   shots more damage, and a hit drains the stacks instead of a weapon level.
+/// A surplus pickup protects one module loss and refreshes a short burst.
+/// Neither damage nor overdrive duration stacks.
+pub const MAX_SURPLUS: u8 = 1;
+pub const OVERDRIVE_SECS: f32 = 2.0;
+pub const OVERDRIVE_INTERVAL: f32 = 0.85;
+
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 pub struct WeaponSurplus {
     pub stacks: u8,
-    /// Seconds of overdrive left.
     pub overdrive: f32,
 }
 
 impl WeaponSurplus {
-    /// Banks one upgrade collected at max level.
     pub fn charge(&mut self) {
-        self.stacks = (self.stacks + 1).min(MAX_SURPLUS);
-        self.overdrive = (self.overdrive + OVERDRIVE_SECS).min(MAX_OVERDRIVE_SECS);
+        self.stacks = MAX_SURPLUS;
+        self.overdrive = OVERDRIVE_SECS;
     }
 
     pub fn overdrive_active(&self) -> bool {
         self.overdrive > 0.0
     }
 
-    /// Extra damage for heavy shots.
-    pub fn heavy_bonus(&self) -> i32 {
-        i32::from(self.stacks) * SURPLUS_HEAVY_DAMAGE
-    }
-
-    /// Takes a hit: drains every stack and returns whether one was there to
-    /// shield the weapon level. Overdrive ends as well.
     pub fn absorb_hit(&mut self) -> bool {
         self.overdrive = 0.0;
         std::mem::take(&mut self.stacks) > 0
@@ -117,8 +158,8 @@ pub fn strip_weapon(world: &mut World) {
 
 /// Raises the weapon one level, or banks surplus at the cap.
 pub fn upgrade_weapon(weapon: &mut WeaponLevel, surplus: &mut WeaponSurplus) {
-    if weapon.0 < MAX_WEAPON_LEVEL {
-        weapon.0 += 1;
+    if weapon.unlocked < MAX_WEAPON_LEVEL {
+        *weapon = WeaponLevel::new(weapon.unlocked + 1);
     } else {
         surplus.charge();
     }
@@ -198,23 +239,8 @@ pub fn seeker_salvo(origin: Vec2, damage: i32) -> [BulletSpawn; 2] {
     })
 }
 
-/// Builds one volley for the given weapon level.
-pub fn player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn> {
-    let (core, angles): (&[(f32, f32)], &[f32]) = match level.clamp(1, MAX_WEAPON_LEVEL) {
-        1 => (&[], &[0.0]),
-        2 => (&[], &[0.0, 5.0, -5.0]),
-        3 => (&[], &[0.0, 5.0, -5.0, 12.0, -12.0]),
-        4 => (&[(0.32, 0.0), (-0.32, 0.0)], &[0.0, 5.0, -5.0]),
-        5 => (
-            &[(0.73, -7.0), (-0.73, 7.0)],
-            &[0.0, 10.0, -10.0, 20.0, -20.0],
-        ),
-        _ => (
-            &[(0.0, 0.0), (0.52, 3.0), (-0.52, -3.0)],
-            &[10.0, -10.0, 21.0, -21.0],
-        ),
-    };
-
+/// Each shot keeps the style of its source module, even in a mixed pair.
+pub fn player_volley(weapon: &WeaponLevel, origin: Vec2) -> Vec<(u8, BulletSpawn)> {
     let shot = |offset_y: f32, angle_deg: f32, heavy: bool| {
         let angle = angle_deg.to_radians();
         BulletSpawn {
@@ -235,10 +261,23 @@ pub fn player_volley(level: u8, origin: Vec2) -> Vec<BulletSpawn> {
             kind: BulletKind::Player,
         }
     };
-    core.iter()
-        .map(|&(offset, angle)| shot(offset, angle, true))
-        .chain(angles.iter().map(|&angle| shot(0.0, angle, false)))
-        .collect()
+    let mut volley = Vec::with_capacity(5);
+    volley.push((1, shot(0., 0., false)));
+    for module in weapon.modules() {
+        let (offset, angle, heavy) = match module {
+            0 => continue,
+            2 => (0., 5., false),
+            3 => (0., 12., false),
+            4 => (0.32, 0., true),
+            5 => (0.73, -7., true),
+            6 => (0.18, 21., true),
+            _ => unreachable!(),
+        };
+        for sign in [1., -1.] {
+            volley.push((module, shot(offset * sign, angle * sign, heavy)));
+        }
+    }
+    volley
 }
 
 #[cfg(test)]
@@ -271,27 +310,35 @@ mod tests {
 
     #[test]
     fn hotter_guns_fire_more_slowly() {
-        let warm = WeaponHeat { value: 0.5, overheated: false };
-        let hot = WeaponHeat { value: 0.9, overheated: false };
+        let warm = WeaponHeat {
+            value: 0.5,
+            overheated: false,
+        };
+        let hot = WeaponHeat {
+            value: 0.9,
+            overheated: false,
+        };
         assert!(warm.interval_multiplier() > 1.0);
         assert!(hot.interval_multiplier() > warm.interval_multiplier());
     }
 
     #[test]
     fn upgrades_past_max_bank_surplus_and_overdrive() {
-        let mut weapon = WeaponLevel(MAX_WEAPON_LEVEL - 1);
+        let mut weapon = WeaponLevel::new(MAX_WEAPON_LEVEL - 1);
         let mut surplus = WeaponSurplus::default();
         upgrade_weapon(&mut weapon, &mut surplus);
-        assert_eq!((weapon.0, surplus.stacks), (MAX_WEAPON_LEVEL, 0));
+        assert_eq!(
+            (weapon.clamped_level(), surplus.stacks),
+            (MAX_WEAPON_LEVEL, 0)
+        );
         assert!(!surplus.overdrive_active());
 
         for _ in 0..10 {
             upgrade_weapon(&mut weapon, &mut surplus);
         }
-        assert_eq!(weapon.0, MAX_WEAPON_LEVEL);
+        assert_eq!(weapon.clamped_level(), MAX_WEAPON_LEVEL);
         assert_eq!(surplus.stacks, MAX_SURPLUS);
-        assert_eq!(surplus.heavy_bonus(), i32::from(MAX_SURPLUS) * SURPLUS_HEAVY_DAMAGE);
-        assert_eq!(surplus.overdrive, MAX_OVERDRIVE_SECS);
+        assert_eq!(surplus.overdrive, OVERDRIVE_SECS);
 
         assert!(surplus.absorb_hit());
         assert_eq!(surplus, WeaponSurplus::default());
@@ -301,32 +348,60 @@ mod tests {
     #[test]
     fn volley_counts() {
         assert_eq!(
-            [1, 2, 3].map(|level| player_volley(level, Vec2::ZERO).len()),
+            [1, 2, 3].map(|level| player_volley(&WeaponLevel::new(level), Vec2::ZERO).len()),
             [1, 3, 5]
         );
     }
 
     #[test]
     fn volley_level3_angles() {
-        let volley = player_volley(3, Vec2::ZERO);
+        let volley = player_volley(&WeaponLevel::new(3), Vec2::ZERO);
         let mut angles: Vec<i32> = volley
             .iter()
-            .map(|bullet| bullet.vel.to_angle().to_degrees().round() as i32)
+            .map(|(_, bullet)| bullet.vel.to_angle().to_degrees().round() as i32)
             .collect();
         angles.sort();
         assert_eq!(angles, vec![-12, -5, 0, 5, 12]);
     }
 
     #[test]
-    fn advanced_upgrades_have_distinct_patterns() {
-        let lance = player_volley(4, Vec2::ZERO);
-        let crossfire = player_volley(5, Vec2::ZERO);
-        let storm = player_volley(MAX_WEAPON_LEVEL, Vec2::ZERO);
-        assert!(lance[0].pos.y > 0.0 && lance[0].vel.y == 0.0 && lance[0].damage == 2);
-        assert!(crossfire[0].pos.y > 0.0 && crossfire[0].vel.y < 0.0);
-        assert!(crossfire[1].pos.y < 0.0 && crossfire[1].vel.y > 0.0);
-        assert_eq!(storm[0].pos, Vec2::ZERO);
-        assert!(storm[0].damage > BULLET_DAMAGE);
-        assert!(storm.iter().map(|shot| shot.damage).sum::<i32>() > 8);
+    fn all_pairs_are_reachable_in_both_directions_and_limit_firepower() {
+        let mut weapon = WeaponLevel::new(MAX_WEAPON_LEVEL);
+        let mut pairs = std::collections::HashSet::new();
+        for _ in 0..10 {
+            let [a, b] = weapon.modules();
+            assert!(a >= 2 && a < b && b <= MAX_WEAPON_LEVEL);
+            assert!(pairs.insert([a, b]));
+            let volley = player_volley(&weapon, Vec2::ZERO);
+            assert_eq!(volley.len(), 5);
+            assert_eq!(
+                volley.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                [1, a, a, b, b]
+            );
+            assert!(volley.iter().map(|(_, shot)| shot.damage).sum::<i32>() <= 9);
+            weapon.cycle(1);
+        }
+        assert_eq!(weapon.modules(), [5, 6]);
+        weapon.cycle(1);
+        assert_eq!(weapon.modules(), [2, 3]);
+        weapon.downgrade();
+        assert_eq!(weapon.modules(), [2, 3]);
+        weapon.cycle(-1);
+        assert_eq!(weapon.modules(), [4, 5]);
+        weapon.downgrade();
+        assert_eq!(weapon.modules(), [3, 4]);
+    }
+
+    #[test]
+    fn advanced_modules_have_distinct_patterns() {
+        let mut weapon = WeaponLevel::new(6);
+        weapon.cycle(-1);
+        let volley = player_volley(&weapon, Vec2::ZERO);
+        assert!(volley[1].1.pos.y > 0. && volley[1].1.vel.y == 0. && volley[1].1.damage == 2);
+        assert!(volley[3].1.vel.y > 0. && volley[4].1.vel.y < 0.);
+        weapon.cycle(1);
+        let volley = player_volley(&weapon, Vec2::ZERO);
+        assert!(volley[1].1.pos.y > 0. && volley[1].1.vel.y < 0.);
+        assert!(volley[2].1.pos.y < 0. && volley[2].1.vel.y > 0.);
     }
 }

@@ -159,8 +159,48 @@ fn update_triggers(
         hw_fire || players.iter().any(|actions| actions.pressed(&Action::Fire));
 }
 
+/// Consume scroll once per rendered frame, before the fixed firing ticks.
+/// Keep fractional trackpad movement separate for the two selectors.
+#[derive(Resource, Default)]
+struct LoadoutScroll([f32; 2]);
+
+fn switch_loadout(
+    keys: Res<ButtonInput<KeyCode>>,
+    scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
+    mut pending: ResMut<LoadoutScroll>,
+    mut weapon: ResMut<crate::combat::weapons::WeaponLevel>,
+    mut perks: ResMut<crate::mechanics::perks::Perks>,
+) {
+    use bevy::input::mouse::MouseScrollUnit;
+    let mut steps = [
+        i32::from(keys.just_pressed(KeyCode::KeyE)) - i32::from(keys.just_pressed(KeyCode::KeyQ)),
+        i32::from(keys.just_pressed(KeyCode::KeyX)) - i32::from(keys.just_pressed(KeyCode::KeyZ)),
+    ];
+    if let Some(scroll) = scroll {
+        let slot = usize::from(keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+        let delta = match scroll.unit {
+            MouseScrollUnit::Line => scroll.delta.y,
+            MouseScrollUnit::Pixel => scroll.delta.y / 60.,
+        };
+        let remainder = &mut pending.0[slot];
+        if delta * *remainder < 0. {
+            *remainder = 0.;
+        }
+        *remainder += delta;
+        steps[slot] += remainder.trunc() as i32;
+        *remainder = remainder.fract();
+    }
+    if steps[0] != 0 {
+        weapon.cycle(steps[0]);
+    }
+    if steps[1] != 0 {
+        perks.cycle(steps[1]);
+    }
+}
+
 /// Drops presses left over when gameplay is left, so none fires on return.
-fn clear_triggers(mut triggers: ResMut<TriggerState>) {
+fn clear_triggers(mut triggers: ResMut<TriggerState>, mut scroll: ResMut<LoadoutScroll>) {
+    *scroll = default();
     *triggers = TriggerState::default();
 }
 
@@ -171,9 +211,11 @@ impl Plugin for PlayerInputPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(InputManagerPlugin::<Action>::default())
             .init_resource::<TriggerState>()
+            .init_resource::<LoadoutScroll>()
             .add_systems(
                 PreUpdate,
-                update_triggers
+                (update_triggers, switch_loadout)
+                    .after(bevy::input::InputSystems)
                     .after(leafwing_input_manager::plugin::InputManagerSystem::Update)
                     .run_if(in_state(crate::state::AppState::Playing)),
             )
@@ -184,6 +226,47 @@ impl Plugin for PlayerInputPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_switches_only_the_selected_slots_once_per_frame() {
+        use bevy::input::{mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
+        use bevy::state::app::StatesPlugin;
+        use crate::{combat::weapons::{WeaponHeat, WeaponLevel}, mechanics::perks::{Perk, Perks}, state::AppState};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut().resource_mut::<NextState<AppState>>().set(AppState::Playing);
+        app.update();
+        let world = app.world_mut();
+        world.insert_resource(WeaponLevel::new(6));
+        world.resource_mut::<WeaponHeat>().value = 0.6;
+        world.resource_mut::<Perks>().take(Perk::HeavyRounds);
+        world.resource_mut::<Perks>().take(Perk::Seekers);
+        let scroll = |world: &mut World, unit, y| {
+            world.write_message(MouseWheel {
+                unit, x: 0., y, window: Entity::PLACEHOLDER, phase: TouchPhase::Moved,
+            });
+            world.run_schedule(PreUpdate);
+        };
+        scroll(world, MouseScrollUnit::Line, 1.);
+        assert_eq!(world.resource::<WeaponLevel>().pair_number(), 1);
+        world.run_schedule(PreUpdate);
+        assert_eq!(world.resource::<WeaponLevel>().pair_number(), 1);
+        scroll(world, MouseScrollUnit::Pixel, -30.);
+        assert_eq!(world.resource::<WeaponLevel>().pair_number(), 1);
+        scroll(world, MouseScrollUnit::Pixel, -30.);
+        assert_eq!(world.resource::<WeaponLevel>().pair_number(), 10);
+        assert_eq!(world.resource::<Perks>().active(), Some(Perk::Seekers));
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+        scroll(world, MouseScrollUnit::Line, -1.);
+        assert_eq!(world.resource::<Perks>().active(), Some(Perk::HeavyRounds));
+        assert_eq!(world.resource::<WeaponLevel>().pair_number(), 10);
+        assert_eq!(world.resource::<WeaponHeat>().value, 0.6);
+        world.resource_mut::<NextState<AppState>>().set(AppState::Paused);
+        world.run_schedule(StateTransition);
+        scroll(world, MouseScrollUnit::Line, 1.);
+        assert_eq!(world.resource::<Perks>().active(), Some(Perk::HeavyRounds));
+    }
 
     #[test]
     fn movement_has_keyboard_and_gamepad_bindings() {

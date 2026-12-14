@@ -121,7 +121,7 @@ pub fn apply_powerup(
 ) {
     match kind {
         PowerupKind::Weapon => {
-            if weapon.0 >= MAX_WEAPON_LEVEL {
+            if weapon.clamped_level() >= MAX_WEAPON_LEVEL {
                 add_score(score, WEAPON_FULL_SCORE);
             }
             upgrade_weapon(weapon, surplus);
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn weapon_powerup_levels_up_and_caps_with_score() {
-        let mut weapon = WeaponLevel(MAX_WEAPON_LEVEL - 1);
+        let mut weapon = WeaponLevel::new(MAX_WEAPON_LEVEL - 1);
         let mut surplus = WeaponSurplus::default();
         let mut graze = GrazeMeter::default();
         let mut lives = Lives(3);
@@ -428,7 +428,7 @@ mod tests {
             &mut lives,
             &mut score,
         );
-        assert_eq!(weapon.0, MAX_WEAPON_LEVEL);
+        assert_eq!(weapon.clamped_level(), MAX_WEAPON_LEVEL);
         assert_eq!(score.points, 0, "no score while the weapon can still grow");
 
         apply_powerup(
@@ -439,7 +439,7 @@ mod tests {
             &mut lives,
             &mut score,
         );
-        assert_eq!(weapon.0, MAX_WEAPON_LEVEL);
+        assert_eq!(weapon.clamped_level(), MAX_WEAPON_LEVEL);
         assert_eq!(
             score.points, 2000,
             "a weapon powerup at max level awards 1000 times the multiplier"
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn graze_powerup_caps_at_100() {
-        let mut weapon = WeaponLevel(1);
+        let mut weapon = WeaponLevel::new(1);
         let mut graze = GrazeMeter { value: 90.0 };
         let mut lives = Lives(3);
         let mut score = Score::default();
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn extra_life_caps_at_5() {
-        let mut weapon = WeaponLevel(1);
+        let mut weapon = WeaponLevel::new(1);
         let mut graze = GrazeMeter::default();
         let mut lives = Lives(5);
         let mut score = Score::default();

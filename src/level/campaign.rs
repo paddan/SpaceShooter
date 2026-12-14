@@ -210,8 +210,8 @@ mod tests {
         world.insert_resource(Messages::<TerrainRebuild>::default());
         world.insert_resource(Score { points: 4321, ..default() });
         world.insert_resource(Lives(2));
-        world.insert_resource(crate::combat::weapons::WeaponLevel(6));
-        world.insert_resource(crate::combat::weapons::WeaponSurplus { stacks: 2, overdrive: 4.0 });
+        world.insert_resource(crate::combat::weapons::WeaponLevel::new(6));
+        world.insert_resource(crate::combat::weapons::WeaponSurplus { stacks: 1, overdrive: 4.0 });
         world.insert_resource(State::new(AppState::Playing));
         world.insert_resource(NextState::<AppState>::default());
         world
@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn savanna_boss_death_leads_to_nightfall_and_guardian_to_victory() {
+    fn boss_deaths_lead_through_nightfall_and_veyra_to_victory() {
         use crate::boss::herd_leader::HerdLeader;
         use crate::combat::{Bullet, Faction, Health};
         use crate::core::{Collider, PlanePos};
@@ -583,6 +583,17 @@ mod tests {
         let world = app.world_mut();
         let guardian = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
         world.get_mut::<Health>(guardian).unwrap().hp = 0;
+        tick(&mut app, 720);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(app.world().resource::<CurrentLevel>().id, "city");
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Playing);
+        crate::level::timeline::restart_from_section(app.world_mut(), 4);
+        tick(&mut app, 120);
+        let world = app.world_mut();
+        let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
+        assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE PULSE");
+        world.get_mut::<Health>(core).unwrap().hp = 0;
         tick(&mut app, 720);
         app.update();
         app.world_mut().run_schedule(StateTransition);

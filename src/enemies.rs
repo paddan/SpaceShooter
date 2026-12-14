@@ -380,7 +380,7 @@ pub struct EnemyBehaviour {
 impl EnemyBehaviour {
     /// Several enemy definitions share a creature model (e.g. locusts and flyers).
     pub fn is_organic(&self) -> bool {
-        matches!(
+        crate::veyra::frontier::NAMES.contains(&self.model.as_str()) || matches!(
             self.model.as_str(),
             "flock_flyer" | "flock_matriarch" | "herd_runner" | "herd_bull"
                 | "stinger_glider" | "spore_pod" | "herd_leader" | "war_elephant"

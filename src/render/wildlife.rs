@@ -248,6 +248,7 @@ pub fn settle_toward(y: f32, home: f32, dt: f32) -> f32 {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Swaying {
     pub phase: f32,
+    pub yaw: f32,
 }
 
 /// Tilt of a tree crown: a slow, small rock that grows a little with the
@@ -472,17 +473,27 @@ fn sway_savanna(
     time: Res<Time>,
     storm: Option<Res<Storm>>,
     players: Query<&PlanePos, With<Player>>,
-    swaying: Query<(&Swaying, &Transform, &Visibility, &WildRig)>,
+    mut swaying: Query<(&Swaying, &mut Transform, &Visibility, Option<&WildRig>, Option<&crate::veyra::frontier::Shape>)>,
     mut parts: Query<&mut Transform, Without<Swaying>>,
 ) {
     let t = time.elapsed_secs();
     let wind = storm.map_or(0.0, |storm| storm.wind).max(0.25);
     let ship = players.iter().next().map(|pos| pos.curr);
-    for (sway, transform, visibility, rig) in &swaying {
+    for (sway, mut transform, visibility, rig, shape) in &mut swaying {
         if *visibility == Visibility::Hidden {
             continue;
         }
         let push = ship.map_or(0.0, |ship| reed_push(transform.translation.x, transform.translation.y, ship));
+        // Procedural colonies are a single mesh rooted at the soil.
+        if let Some(shape) = shape {
+            let angle = if *shape == crate::veyra::frontier::Shape::Bloom {
+                canopy_sway(t, sway.phase, wind)
+            } else {
+                blade_bend(t, sway.phase, 0, wind) + push
+            };
+            transform.rotation = Quat::from_rotation_z(-angle) * Quat::from_rotation_y(sway.yaw);
+        }
+        let Some(rig) = rig else { continue };
         for (part, entity, rest) in &rig.parts {
             let angle = match part {
                 Part::Canopy => canopy_sway(t, sway.phase, wind),

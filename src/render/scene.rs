@@ -615,7 +615,7 @@ fn update_lighting_targets(
     for change in changes.read() {
         if let Some(section) = level.sections.get(change.0) {
             let target = LightingState::from_section(section);
-            if level.biome == crate::level::biome::Biome::Suburbs || change.0 == 0 && lighting.current.sun_elevation_deg < 0.0 {
+            if level.biome.is_veyra() || change.0 == 0 && lighting.current.sun_elevation_deg < 0.0 {
                 lighting.snap(target);
             } else {
                 lighting.begin(target);

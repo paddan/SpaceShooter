@@ -690,6 +690,7 @@ fn start_collapse(
         Option<&DamageShown>,
     )>,
     library: Option<Res<ModelLibrary>>,
+    defenders: Option<Res<crate::veyra::DefenderModels>>,
     vfx: Option<Res<VfxAssets>>,
     mut collapsing: ResMut<CollapsingEnemies>,
 ) {
@@ -729,6 +730,9 @@ fn start_collapse(
     if stage >= 2 {
         let fx = vfx.as_ref().map_or(&none, |vfx| &vfx.damage_sparks);
         spawn_effect_child(&mut commands, wreck, fx, DamageSparks);
+    }
+    if let Some(bank) = defenders.as_deref() {
+        bank.attach(&mut commands, wreck, &behaviour.model, collider.map_or(0.5, |c| c.radius));
     }
     if let Some(library) = library.filter(|lib| lib.has(&behaviour.model)) {
         let model = spawn_model(&mut commands, &library, &behaviour.model);
@@ -1294,9 +1298,9 @@ mod tests {
     fn desert_level_has_creature_enemies() {
         let level = crate::level::data::parse_level(include_str!("../../assets/levels/desert.ron"))
             .expect("desert.ron should parse");
-        for id in ["spore_pod", "stinger_glider"] {
+        for (id, model) in [("spore_pod", "ember_cyst"), ("stinger_glider", "amber_sail")] {
             let def = level.enemies.get(id).unwrap_or_else(|| panic!("no enemy {id}"));
-            assert_eq!(def.model, id);
+            assert_eq!(def.model, model);
             let spawns = level
                 .events
                 .iter()

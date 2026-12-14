@@ -58,6 +58,18 @@ pub fn core_mesh(kind: BulletKind) -> Mesh {
             .translated_by(Vec3::X * -1.5),
             bolt(0.16, 5.0).translated_by(Vec3::X * -3.5),
         ]),
+        BulletKind::Fork => merged([-1., 1.].into_iter().flat_map(|side| {
+            [-1., 1.].map(|x| bolt(0.17, 1.92)
+                .rotated_by(Quat::from_rotation_z(-side * 0.46))
+                .translated_by(Vec3::new(x, side * 0.35, 0.)))
+        })),
+        BulletKind::Echo => merged([-1., 1.].map(|side|
+            bolt(0.25, 3.65).translated_by(Vec3::Y * side * 0.49))),
+        BulletKind::Comet => merged([
+            Mesh::from(Sphere::new(0.68)).translated_by(Vec3::X * 0.75),
+            bolt(0.18, 2.9).translated_by(Vec3::new(-0.88, 0.5, 0.)),
+            bolt(0.18, 2.9).translated_by(Vec3::new(-0.88, -0.5, 0.)),
+        ]),
         // A thin, fast needle.
         BulletKind::Dart => bolt(0.3, 6.0),
         // Rockets: a hot exhaust flame behind the nozzle and a glowing
@@ -119,6 +131,11 @@ impl RocketSpec {
 /// A slim homing missile with canards, or a stubby, heavy tank rocket.
 pub fn rocket_spec(kind: BulletKind) -> RocketSpec {
     match kind {
+        BulletKind::Comet => RocketSpec {
+            radius: 0.5, tube_len: 1.5, nose_len: 0.6,
+            nozzle_len: 0.45, nozzle_radius: 0.35,
+            fin: Vec2::ZERO, canard: None,
+        },
         // Small enough to read as a projectile, not a ship: about half a
         // world unit long at the collider radius.
         BulletKind::Shell => RocketSpec {
@@ -158,6 +175,9 @@ fn fins(x: f32, radius: f32, size: Vec2) -> Vec<Mesh> {
 /// The lit metal body of solid projectiles, or `None` for pure energy shots.
 pub fn body_mesh(kind: BulletKind) -> Option<Mesh> {
     match kind {
+        BulletKind::Comet => Some(merged([-1., 1.].map(|side|
+            bolt(0.22, 2.4).rotated_by(Quat::from_rotation_z(-side * 0.30))
+                .translated_by(Vec3::new(-0.22, side * 0.39, 0.))))),
         // The rocket's tube and bell nozzle, in dark painted metal.
         BulletKind::Shell | BulletKind::Missile => {
             let spec = rocket_spec(kind);
@@ -214,6 +234,9 @@ pub fn accent_mesh(kind: BulletKind) -> Option<Mesh> {
 /// enemy threats.
 pub fn glow_color(kind: BulletKind) -> LinearRgba {
     match kind {
+        BulletKind::Fork => LinearRgba::rgb(0.18, 2.8, 10.),
+        BulletKind::Echo => LinearRgba::rgb(10., 0.12, 0.52),
+        BulletKind::Comet => LinearRgba::rgb(4.6, 0.28, 10.),
         BulletKind::Player => LinearRgba::rgb(3.2, 1.4, 0.3),
         BulletKind::Orb => LinearRgba::rgb(7.0, 0.35, 4.6),
         BulletKind::Dart => LinearRgba::rgb(0.4, 4.0, 6.5),
@@ -268,7 +291,11 @@ pub fn glow_mesh() -> Mesh {
 /// much wider, so the sprite's soft falloff surrounds the hot core.
 pub fn glow_transform(kind: BulletKind) -> Transform {
     // The shard gets a tight glow so it stays crisp, not a soft blob.
-    let width = if kind == BulletKind::Orb { 1.8 } else { 2.5 };
+    let width = match kind {
+        BulletKind::Fork | BulletKind::Echo | BulletKind::Comet => 1.65,
+        BulletKind::Orb => 1.8,
+        _ => 2.5,
+    };
     glow_around(&core_mesh(kind), width)
 }
 
@@ -472,12 +499,15 @@ pub fn silhouette_bounds(kind: BulletKind) -> (Vec3, Vec3) {
     (lo, hi)
 }
 
-pub const ALL_KINDS: [BulletKind; 5] = [
+pub const ALL_KINDS: [BulletKind; 8] = [
     BulletKind::Player,
     BulletKind::Orb,
     BulletKind::Dart,
     BulletKind::Missile,
     BulletKind::Shell,
+    BulletKind::Fork,
+    BulletKind::Echo,
+    BulletKind::Comet,
 ];
 
 #[cfg(test)]

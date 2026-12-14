@@ -33,7 +33,7 @@ fn clouds(p: vec2<f32>) -> f32 {
 
 // Project an inclined ring plane. Its near arc crosses the lit hemisphere.
 fn gas_giant(background: vec3<f32>, p: vec2<f32>, t: f32, day: f32) -> vec3<f32> {
-    let q = (p - vec2<f32>(0.213, 0.106)) / 0.074;
+    let q = (p - vec2<f32>(0.174, 0.131)) / 0.104;
     let r = length(q);
     if r > 2.4 {
         return background;
@@ -63,20 +63,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy / 470.0;
     let t = sky.clock.x;
     let elevation = sky.weather.x;
-    // Over the savanna the daytime sky is clearer and bluer and the dust
-    // haze thins out; dawn and dusk keep their warm colours.
+    // The amber dust gives way to a cold layer of luminous vapour.
     let savanna = sky.palette.x;
     let dust = sky.weather.y * (1.0 - 0.8 * savanna);
     let day = smoothstep(9.0, 29.0, elevation);
     let height = smoothstep(-0.048, 0.198, p.y);
-    let day_horizon = mix(vec3<f32>(0.78, 0.43, 0.40), vec3<f32>(0.46, 0.76, 0.66), savanna);
-    let day_zenith = mix(vec3<f32>(0.055, 0.022, 0.165), vec3<f32>(0.019, 0.048, 0.18), savanna);
-    let horizon = mix(vec3<f32>(0.82, 0.31, 0.26), day_horizon, day);
+    let day_horizon = mix(vec3<f32>(0.42, 0.13, 0.26), vec3<f32>(0.037, 0.21, 0.26), savanna);
+    let day_zenith = mix(vec3<f32>(0.039, 0.009, 0.12), vec3<f32>(0.012, 0.017, 0.105), savanna);
+    let horizon = mix(mix(vec3<f32>(0.37,0.072,0.13), vec3<f32>(0.17,0.11,0.33), savanna), day_horizon, day);
     let zenith = mix(vec3<f32>(0.042, 0.012, 0.105), day_zenith, day);
     var color = mix(horizon, zenith, height);
     color = mix(color, mix(vec3<f32>(0.75, 0.35, 0.13), vec3<f32>(0.30, 0.20, 0.15), height), dust);
 
-    color = mix(color, gas_giant(color, p, t, day), (1.0 - dust) * smoothstep(0.012, 0.091, p.y));
+    // The inner moon eclipses the giant as the flight reaches the next ring.
+    let orbit = (p - vec2<f32>(-0.155, 0.128)) / 0.113;
+    let rim_dist = length(orbit);
+    let shadow = smoothstep(0.98, 1.02, length(orbit - vec2<f32>(-0.26,0.18)));
+    let moon = mix(vec3<f32>(0.041,0.039,0.144),vec3<f32>(0.27,0.76,0.71),shadow);
+    let edge = exp(-abs(rim_dist - 1.0)*44.0);
+    let eclipse = mix(color,moon,1.0-smoothstep(0.99,1.01,rim_dist)) + edge*vec3<f32>(0.14,0.54,0.75);
+    let bodies = mix(gas_giant(color,p,t,day),eclipse,savanna);
+    color = mix(color,bodies,(1.0-dust)*smoothstep(0.012,0.091,p.y));
 
     // Cloud drift is integrated on the CPU (weather.w) so gusts change the
     // speed without teleporting the clouds. Each layer mixes two noise
@@ -94,7 +101,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let cloud = smoothstep(0.39, 0.69, veil * 0.72 + detail * 0.28);
     let light = mix(vec3<f32>(0.81, 0.38, 0.26), vec3<f32>(0.59, 0.55, 0.81), day);
     let cloud_color = mix(light, vec3<f32>(0.55, 0.30, 0.15), dust);
-    color = mix(color, cloud_color, cloud * smoothstep(-0.02, 0.075, p.y) * 0.49);
+    color = mix(color, cloud_color, cloud * smoothstep(-0.02, 0.075, p.y) * 0.19);
 
     // A lower, denser layer of cumulus near the horizon that races past
     // faster than the high veil and shades darker underneath.
@@ -104,7 +111,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let low_band = smoothstep(0.0, 0.03, p.y) * (1.0 - smoothstep(0.09, 0.16, p.y));
     let low_lit = mix(light * 0.92, vec3<f32>(0.47, 0.27, 0.14), dust);
     let low_shade = mix(low_lit, low_lit * 0.62, smoothstep(0.55, 0.9, low));
-    color = mix(color, low_shade, low * low_band * 0.8);
+    color = mix(color, low_shade, low * low_band * 0.31);
 
     let sun_distance = length(p - vec2<f32>(-0.30, elevation * 0.008));
     let halo = exp(-sun_distance * 14.0) * (1.0 - dust * 0.82);
@@ -115,6 +122,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     color = mix(color, vec3<f32>(0.76, 0.41, 0.21), dust * blowing_dust * 0.58);
     // Gusts darken a storm sky by up to 45 %.
     color *= 1.0 - 0.45 * dust * wind;
+    // Long filaments trace the magnetic field over the outer rings.
+    let pole = p.y + 0.065 * sin(p.x*8.0 + drift*0.032) + 0.03 * detail;
+    let filaments = pow(max(0.0, sin(pole*128.0 + 1.4*veil)), 6.0);
+    let curtain = exp(-abs(pole-0.123)*20.0) * (0.32 + 0.68*detail);
+    color += mix(vec3<f32>(0.22,0.045,0.19),vec3<f32>(0.017,0.32,0.28),savanna)
+        * curtain * (0.56+0.44*filaments) * (1.0-dust);
     let night = smoothstep(0.0, 16.0, -elevation);
     if night > 0.0 {
         let grid = p * 195.0;

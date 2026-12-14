@@ -44,6 +44,12 @@ pub enum BulletKind {
     Missile,
     /// Heavy enemy rocket.
     Shell,
+    /// Paired blue chevrons crossing ahead of their source.
+    Fork,
+    /// Twin red rails fired in successive pulses.
+    Echo,
+    /// A breakable violet missile that takes a single bearing in flight.
+    Comet,
 }
 
 /// Collision radius of an [`BulletKind::Orb`].
@@ -68,6 +74,9 @@ impl BulletKind {
             BulletKind::Dart => DART_RADIUS,
             BulletKind::Missile => MISSILE_RADIUS,
             BulletKind::Shell => SHELL_RADIUS,
+            BulletKind::Fork => 0.17,
+            BulletKind::Echo => 0.18,
+            BulletKind::Comet => 0.23,
         }
     }
 
@@ -86,13 +95,13 @@ impl BulletKind {
             BulletKind::Orb => 1.3,
             BulletKind::Dart => 1.45,
             BulletKind::Missile => 0.7,
-            BulletKind::Shell => 1.0,
+            BulletKind::Shell | BulletKind::Fork | BulletKind::Echo | BulletKind::Comet => 1.0,
         }
     }
 
     /// Rockets (homing missiles and tank rockets) can be shot down.
     pub const fn is_rocket(self) -> bool {
-        matches!(self, BulletKind::Missile | BulletKind::Shell)
+        matches!(self, BulletKind::Missile | BulletKind::Shell | BulletKind::Comet)
     }
 
     /// Turn rate for a homing bullet, or `None` for kinds that fly straight.
@@ -181,6 +190,9 @@ pub struct BulletAssets {
     pub dart: ProjectileHandles,
     pub missile: ProjectileHandles,
     pub shell: ProjectileHandles,
+    pub fork: ProjectileHandles,
+    pub echo: ProjectileHandles,
+    pub comet: ProjectileHandles,
     /// The player's shot styles, indexed by
     /// [`ShotStyle::index`](crate::render::projectiles::ShotStyle::index).
     /// Empty in headless tests, which fall back to [`Self::player`].
@@ -197,6 +209,9 @@ impl BulletAssets {
             BulletKind::Dart => &self.dart,
             BulletKind::Missile => &self.missile,
             BulletKind::Shell => &self.shell,
+            BulletKind::Fork => &self.fork,
+            BulletKind::Echo => &self.echo,
+            BulletKind::Comet => &self.comet,
         }
     }
 
@@ -212,6 +227,9 @@ impl BulletAssets {
             BulletKind::Dart => &mut self.dart,
             BulletKind::Missile => &mut self.missile,
             BulletKind::Shell => &mut self.shell,
+            BulletKind::Fork => &mut self.fork,
+            BulletKind::Echo => &mut self.echo,
+            BulletKind::Comet => &mut self.comet,
         }
     }
 }
@@ -361,7 +379,36 @@ fn spawn_bullet_with(
     if spawn.faction == Faction::Enemy && spawn.kind.is_rocket() {
         bullet.insert(Shootable);
     }
+    if spawn.faction == Faction::Enemy && spawn.kind == BulletKind::Comet {
+        bullet.insert(CometLock(0.55));
+    }
     bullet.id()
+}
+
+/// A comet drifts apart from its partner, then commits to one bearing.
+/// A parry during the drift cancels the lock.
+#[derive(Component)]
+struct CometLock(f32);
+
+fn lock_comets(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut comets: Query<(Entity, &mut CometLock, &mut Bullet, &PlanePos)>,
+    players: Query<&PlanePos, With<Player>>,
+) {
+    for (entity, mut delay, mut bullet, pos) in &mut comets {
+        delay.0 -= time.delta_secs();
+        if bullet.faction == Faction::Enemy {
+            if delay.0 > 0. {
+                continue;
+            }
+            if let Some(player) = players.iter().next() {
+                let bearing = steer(bullet.vel, pos.curr, player.curr, 1.2, 1.);
+                bullet.vel = bearing * 2.25;
+            }
+        }
+        commands.entity(entity).remove::<CometLock>();
+    }
 }
 
 /// Creates the shared bullet meshes and materials when asset resources exist.
@@ -496,8 +543,7 @@ fn player_fire(
     mut cooldown: Local<f32>,
     mut sound: MessageWriter<crate::audio::SoundCue>,
     players: Query<(&ActionState<Action>, &PlanePos), With<Player>>,
-    perks: Option<Res<crate::mechanics::perks::Perks>>,
-    mut volleys: Local<u32>,
+    mut perks: Option<ResMut<crate::mechanics::perks::Perks>>,
 ) {
     let dt = time.delta_secs();
     // Overdrive keeps the guns cold and counts down whether or not they fire.
@@ -527,34 +573,27 @@ fn player_fire(
     *cooldown = level.fire_interval()
         * heat.interval_multiplier()
         * if overdrive { weapons::OVERDRIVE_INTERVAL } else { 1.0 };
-    let perks = perks.as_deref();
+    let perks = perks.as_deref_mut();
     if !overdrive {
-        heat.add_scaled_volley(perks.map_or(1.0, |perks| perks.heat_factor()));
+        heat.add_scaled_volley(perks.as_ref().map_or(1.0, |perks| perks.heat_factor()));
     }
     sound.write(crate::audio::SoundCue::Shot);
-    let bonus = perks.map_or(0, |perks| perks.bonus_damage());
-    *volleys = volleys.wrapping_add(1);
+    let bonus = perks.as_ref().map_or(0, |perks| perks.bonus_damage());
 
     // Just past the ship's nose, so the first shot is visible on the very
     // frame it is fired instead of being born inside the hull.
     let origin = pos.curr + Vec2::new(1.1, 0.0);
     use crate::render::projectiles::ShotStyle;
-    let weapon_level = level.clamped_level();
-    for mut shot in weapons::player_volley(weapon_level, origin) {
+    for (module, mut shot) in weapons::player_volley(&level, origin) {
         let heavy = shot.damage > weapons::BULLET_DAMAGE;
-        let style = ShotStyle::for_volley(weapon_level, heavy);
-        if heavy && surplus.stacks > 0 {
-            shot.damage += surplus.heavy_bonus();
-            shot.radius *= 1.0 + 0.12 * f32::from(surplus.stacks);
-        }
+        let style = ShotStyle::for_volley(module, heavy);
         if bonus > 0 {
             shot.damage += bonus;
             shot.radius *= 1.2;
         }
         spawn_player_shot(&mut commands, &shot, &assets, style);
     }
-    let seekers = perks.is_some_and(|perks| perks.has(crate::mechanics::perks::Perk::Seekers));
-    if seekers && volleys.is_multiple_of(crate::mechanics::perks::SEEKER_EVERY) {
+    if perks.is_some_and(|perks| perks.launch_seekers()) {
         for shot in weapons::seeker_salvo(pos.curr, 1 + bonus) {
             let entity = spawn_player_shot(&mut commands, &shot, &assets, ShotStyle::Seeker);
             commands.entity(entity).insert(Homing { turn_rate: weapons::SEEKER_TURN_RATE });
@@ -596,7 +635,7 @@ impl Plugin for CombatPlugin {
                 FixedUpdate,
                 (
                     // Before bullet movement, so a homing shot turns then moves.
-                    steer_homing.in_set(GameSet::Input),
+                    (steer_homing, lock_comets).in_set(GameSet::Input),
                     (move_bullets, orient_shots.after(move_bullets)).in_set(GameSet::Movement),
                     player_fire.in_set(GameSet::Spawn),
                     (
@@ -715,6 +754,39 @@ mod tests {
         ] {
             assert_eq!(kind.damage(), 1, "{kind:?} should deal 1 damage");
         }
+    }
+
+    #[test]
+    fn comet_locks_once_unless_parried() {
+        let mut world = World::new();
+        let mut time = Time::<Fixed>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(0.3));
+        world.insert_resource(time);
+        let pilot = world.spawn((Player, PlanePos::new(Vec2::ONE))).id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(lock_comets);
+        let [live, parried] = [0, 1].map(|_| {
+            spawn_bullet(&mut world.commands(), &BulletSpawn {
+                pos: Vec2::ZERO,
+                vel: Vec2::X,
+                radius: BulletKind::Comet.radius(),
+                damage: 1,
+                faction: Faction::Enemy,
+                kind: BulletKind::Comet,
+            }, &BulletAssets::default())
+        });
+        world.flush();
+        assert!(world.get::<Shootable>(live).is_some());
+        schedule.run(&mut world);
+        assert_eq!(world.get::<Bullet>(live).unwrap().vel, Vec2::X);
+        world.get_mut::<Bullet>(parried).unwrap().faction = Faction::Player;
+        schedule.run(&mut world);
+        let locked = world.get::<Bullet>(live).unwrap().vel;
+        assert!(locked.distance(Vec2::ONE.normalize() * 2.25) < 1e-4);
+        world.get_mut::<PlanePos>(pilot).unwrap().set(Vec2::NEG_Y);
+        schedule.run(&mut world);
+        assert_eq!(world.get::<Bullet>(live).unwrap().vel, locked);
+        assert_eq!(world.get::<Bullet>(parried).unwrap().vel, Vec2::X);
     }
 
     #[test]

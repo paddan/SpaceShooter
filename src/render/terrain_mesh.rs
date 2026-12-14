@@ -104,7 +104,7 @@ pub fn terrain_height(profile: &TerrainProfile, biome: &BiomeMap, level_x: f32, 
 }
 
 /// Tint of the savanna grass texture: a cool blue-green under the violet blades.
-const GRASS_TINT: Color = Color::srgb(0.36, 0.84, 0.97);
+const GRASS_TINT: Color = Color::srgb(0.47, 0.49, 0.85);
 
 /// How much of the desert's dune height is left on the savanna.
 const SAVANNA_DUNE_SCALE: f32 = 0.3;
@@ -112,7 +112,7 @@ const SAVANNA_DUNE_SCALE: f32 = 0.3;
 /// Dune height factor at level x: full in the desert, low on the savanna.
 fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
     1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
-        - 0.94 * biome.amount(level_x, crate::level::biome::Biome::Suburbs)
+        - 0.94 * biome.paving_amount(level_x)
 }
 
 /// Vertex colours of a ground chunk: cave-mouth shading in RGB and the
@@ -127,7 +127,7 @@ fn ground_colors(
     cave_shading(positions, start_x, spans, false)
         .into_iter()
         .zip(positions)
-        .map(|(shade, &[x, _, _])| [shade[0], shade[1], shade[2], biome.savanna_amount(start_x + x) - biome.amount(start_x + x, crate::level::biome::Biome::Suburbs)])
+        .map(|(shade, &[x, _, _])| [shade[0], shade[1], shade[2], biome.savanna_amount(start_x + x) - biome.paving_amount(start_x + x)])
         .collect()
 }
 
@@ -437,7 +437,7 @@ pub fn setup_terrain_materials(
     let mut cave_material = terrain_material(
         &asset_server,
         "textures/desert/cliff_side",
-        Color::srgb(0.62, 0.50, 0.38),
+        Color::srgb(0.42, 0.25, 0.55),
         0.85,
     );
     // The warm distance fog would lift the rear wall out of shadow indoors.

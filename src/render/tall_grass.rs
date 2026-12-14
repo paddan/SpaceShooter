@@ -44,8 +44,8 @@ pub struct GrassRow {
 }
 
 /// The rows, front to back. The foreground rows fill the ground below the
-/// fight; the row just in front of the plane stays short and sparse so the
-/// ground fight stays readable; the rows behind the plane are the tall ones,
+/// fight; the row just in front of the plane masks the smaller
+/// creatures in patches; the rows behind the plane are the tall ones,
 /// and wider patches carry the grass out towards the horizon.
 pub const GRASS_ROWS: [GrassRow; 13] = [
     GrassRow { z: (12.0, 16.0), height: (1.3, 1.8), step: 3.0, spread: 1.5 },
@@ -53,7 +53,8 @@ pub const GRASS_ROWS: [GrassRow; 13] = [
     GrassRow { z: (6.6, 9.0), height: (1.1, 1.5), step: 3.0, spread: 1.2 },
     GrassRow { z: (4.4, 6.6), height: (1.0, 1.3), step: 2.8, spread: 1.1 },
     GrassRow { z: (2.6, 4.4), height: (0.85, 1.1), step: 2.8, spread: 1.0 },
-    GrassRow { z: (0.9, 2.2), height: (0.55, 0.8), step: 5.5, spread: 1.0 },
+    // Broken cover in front of the herd hides small bodies between leaps.
+    GrassRow { z: (0.9, 2.2), height: (1.24, 1.94), step: 5.5, spread: 1.32 },
     GrassRow { z: (-1.2, -0.3), height: (1.25, 1.7), step: 3.0, spread: 1.0 },
     GrassRow { z: (-3.0, -1.5), height: (1.4, 1.9), step: 3.0, spread: 1.0 },
     GrassRow { z: (-5.5, -3.0), height: (1.5, 2.0), step: 3.0, spread: 1.1 },
@@ -121,8 +122,9 @@ pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>
         for segment in 0..=SEGMENTS {
             let u = segment as f32 / SEGMENTS as f32;
             let centre = root + Vec3::Y * height * u + bend * height * u * u;
-            let half = width * (1.0 - u).max(0.0) * 0.5;
-            let shade = base.lerp(tip, u.powf(1.6));
+            // Swollen luminous buds above a narrow stalk.
+            let half = width * [0.45, 0.32, 0.25, 0.83, 0.0][segment];
+            let shade = base.lerp(tip, u.powf(1.6)) * if segment >= 3 { 1.65 } else { 1.0 };
             for offset in [-half, half] {
                 positions.push((centre + side * offset).to_array());
                 normals.push(normal.to_array());

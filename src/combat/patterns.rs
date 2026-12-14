@@ -19,6 +19,10 @@ pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 /// A data-driven enemy bullet pattern.
 #[derive(Deserialize, Clone, Debug)]
 pub enum Pattern {
+    /// Pairs launched from opposite sides, crossing on the aim line.
+    Scissors { pairs: u32, speed: f32, span: f32 },
+    /// Two interleaved fans. The second arrives after the first has passed.
+    EchoFan { rays: u32, speed: f32, step_deg: f32 },
     /// `count` bullets centred on the direction to the target, spread across
     /// `spread_deg`. A single shot goes exactly at the target.
     Aimed {
@@ -63,11 +67,36 @@ fn shot(pos: Vec2, vel: Vec2) -> BulletSpawn {
 
 /// Builds the bullets for one shot of `p`.
 ///
-/// `target` is only used by [`Pattern::Aimed`]; `shot_index` only by
-/// [`Pattern::Spiral`]. Enemy bullets always use [`ENEMY_BULLET_RADIUS`],
+/// Directional patterns use `target` and successive volleys use `shot_index`.
+/// Enemy bullets default to [`ENEMY_BULLET_RADIUS`],
 /// [`ENEMY_BULLET_DAMAGE`] and [`Faction::Enemy`].
 pub fn emit(p: &Pattern, origin: Vec2, target: Vec2, shot_index: u32) -> Vec<BulletSpawn> {
     match p {
+        Pattern::Scissors { pairs, speed, span } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            let mut shots = Vec::new();
+            for rank in 1..=*pairs {
+                let offset = axis.perp() * (*span * rank as f32 / *pairs as f32);
+                for side in [-1., 1.] {
+                    let start = origin + offset * side;
+                    let vel = (axis * 5. - offset * side).normalize() * *speed;
+                    shots.push(shot(start, vel));
+                }
+            }
+            shots
+        }
+        Pattern::EchoFan { rays, speed, step_deg } => {
+            let aim = (target - origin).to_angle();
+            let step = step_deg.to_radians();
+            let sign = if shot_index.is_multiple_of(2) { 1. } else { -1. };
+            let mut shots = Vec::new();
+            for i in 0..*rays {
+                let angle = aim + (i as f32 - (*rays as f32 - 1.) * 0.5) * step;
+                shots.push(shot(origin, Vec2::from_angle(angle) * *speed));
+                shots.push(shot(origin, Vec2::from_angle(angle + sign * step * 0.5) * (*speed * 0.66)));
+            }
+            shots
+        }
         Pattern::Aimed {
             count,
             spread_deg,
@@ -151,6 +180,24 @@ pub fn emit(p: &Pattern, origin: Vec2, target: Vec2, shot_index: u32) -> Vec<Bul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scissors_cross_and_echoes_arrive_in_two_beats() {
+        let cross = Pattern::Scissors { pairs: 2, span: 1.25, speed: 12. };
+        let shots = emit(&cross, Vec2::ZERO, Vec2::NEG_X, 0);
+        assert_eq!(shots.len(), 4);
+        for shot in shots {
+            let at_crossing = shot.pos + shot.vel * (-5. / shot.vel.x);
+            assert!(at_crossing.y.abs() < 1e-5);
+        }
+        let echo = Pattern::EchoFan { rays: 3, speed: 12., step_deg: 20. };
+        let shots = emit(&echo, Vec2::ZERO, Vec2::NEG_X, 0);
+        assert_eq!(shots.len(), 6);
+        for pair in shots.chunks_exact(2) {
+            assert!(pair[0].vel.length() > pair[1].vel.length());
+            assert!((pair[0].vel.angle_to(pair[1].vel).to_degrees() - 10.).abs() < 1e-4);
+        }
+    }
 
     #[test]
     fn aimed_center_points_at_target() {
