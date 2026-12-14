@@ -261,19 +261,83 @@ fn system_prompt() -> &'static str {
     TEXT.get_or_init(|| format!("{PROMPT}\n\n{}", rules::rules()))
 }
 
+/// Reads the model's plan, forgiving what small models get wrong: prose or a
+/// `<think>` block around the JSON, code fences, extra fields, numbers and
+/// booleans written as strings, and values just outside their range (they are
+/// clamped). The last JSON object that makes a plan wins, since models tend to
+/// reason first and answer last.
 fn parse_intent(text: &str) -> Result<Intent, String> {
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(text);
-    let intent: Intent =
-        serde_json::from_str(text).map_err(|_| "Model did not return a valid JSON plan.")?;
-    if !intent.is_valid() {
-        return Err("Plan outside limits. Use x and y -1 to 1 and hunt 0 to 1.".into());
+    json_objects(text)
+        .filter_map(|candidate| match serde_json::from_str(candidate) {
+            Ok(Value::Object(fields)) => intent_from(fields),
+            _ => None,
+        })
+        .last()
+        .ok_or_else(|| "Model did not return a valid JSON plan.".into())
+}
+
+/// Every top-level `{...}` in `text`, braces inside strings skipped.
+fn json_objects(text: &str) -> impl Iterator<Item = &str> {
+    let mut objects = vec![];
+    let (mut depth, mut start, mut in_string, mut escaped) = (0usize, 0, false, false);
+    for (i, c) in text.char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' if depth > 0 => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = i;
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    objects.push(&text[start..=i]);
+                }
+            }
+            _ => {}
+        }
     }
-    Ok(intent)
+    objects.into_iter()
+}
+
+/// A plan from the known fields of one JSON object, or `None` if it has none
+/// or a field cannot be read.
+fn intent_from(fields: serde_json::Map<String, Value>) -> Option<Intent> {
+    const NUMBERS: [&str; 3] = ["x", "y", "hunt"];
+    const FLAGS: [&str; 3] = ["pickups", "fire", "parry"];
+    const NAMES: [&str; 3] = ["loadout", "perk", "gate"];
+    let mut known = serde_json::Map::new();
+    for (key, value) in fields {
+        let key = key.trim().to_ascii_lowercase();
+        let value = match (key.as_str(), value) {
+            (k, Value::String(text)) if NUMBERS.contains(&k) => serde_json::from_str(text.trim()).ok()?,
+            (k, Value::String(text)) if FLAGS.contains(&k) => Value::Bool(text.trim().eq_ignore_ascii_case("true")),
+            (k, Value::String(text)) if NAMES.contains(&k) && matches!(text.trim(), "" | "null" | "none") => {
+                Value::Null
+            }
+            (k, value) if NUMBERS.contains(&k) || FLAGS.contains(&k) || NAMES.contains(&k) => value,
+            _ => continue,
+        };
+        known.insert(key, value);
+    }
+    if known.is_empty() {
+        return None;
+    }
+    let mut intent: Intent = serde_json::from_value(Value::Object(known)).ok()?;
+    intent.x = intent.x.clamp(-1., 1.);
+    intent.y = intent.y.clamp(-1., 1.);
+    intent.hunt = intent.hunt.clamp(0., 1.);
+    intent.is_valid().then_some(intent)
 }
 
 fn http_error(e: ureq::Error) -> String {
@@ -473,17 +537,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reject_invalid_commands_and_never_echo_content() {
+    fn reject_unreadable_plans_and_never_echo_content() {
         for text in [
-            r#"{"x":0,"y":0,"hunt":1.5}"#,
-            r#"{"x":-2,"y":0}"#,
-            r#"{"x":0,"y":0,"fire":true,"op":"start"}"#,
             "secret-response",
+            r#"{"op":"start"}"#,
+            r#"{"x":"left","y":0}"#,
+            r#"{"x":0,"perk":"\u0007bell"}"#,
+            "{\"x\":0,",
         ] {
-            assert!(!parse_intent(text).unwrap_err().contains(text));
+            assert!(!parse_intent(text).unwrap_err().contains(text), "{text}");
         }
         let partial = parse_intent("```json\n{\"x\":-0.5,\"fire\":false}\n```").unwrap();
         assert_eq!((partial.x, partial.fire, partial.hunt), (-0.5, false, 0.8));
+    }
+
+    #[test]
+    fn forgive_what_small_models_get_wrong() {
+        let wrapped = parse_intent(
+            "<think>The ship is {low}, so climb.</think>\nHere is my plan: {\"x\": \"0.5\", \"y\": 2, \"hunt\": -1, \
+             \"Fire\": \"false\", \"reason\": \"dodge {brace}\", \"perk\": \"null\"} Good luck!",
+        )
+        .unwrap();
+        assert_eq!((wrapped.x, wrapped.y, wrapped.hunt, wrapped.fire), (0.5, 1., 0., false));
+        assert_eq!(wrapped.perk, None);
+        let last = parse_intent(r#"Draft {"x":-1} final {"x":0.25,"gate":"MAGNET"}"#).unwrap();
+        assert_eq!((last.x, last.gate.as_deref()), (0.25, Some("MAGNET")));
     }
 
     pub(crate) fn server(
