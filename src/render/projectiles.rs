@@ -65,6 +65,13 @@ pub fn core_mesh(kind: BulletKind) -> Mesh {
         })),
         BulletKind::Echo => merged([-1., 1.].map(|side|
             bolt(0.25, 3.65).translated_by(Vec3::Y * side * 0.49))),
+        BulletKind::Prism => merged([-1., 1.].map(|s|
+            bolt(0.22, 4.3).rotated_by(Quat::from_rotation_z(s * 0.32)))),
+        BulletKind::Drill => merged((0..4).map(|i| {
+            let k = i as f32;
+            bolt(0.24, 0.48 + k * 0.33).rotated_by(Quat::from_rotation_z(1.31))
+                .translated_by(Vec3::X * (1.65 - k * 1.1))
+        })),
         BulletKind::Comet => merged([
             Mesh::from(Sphere::new(0.68)).translated_by(Vec3::X * 0.75),
             bolt(0.18, 2.9).translated_by(Vec3::new(-0.88, 0.5, 0.)),
@@ -235,6 +242,8 @@ pub fn accent_mesh(kind: BulletKind) -> Option<Mesh> {
 pub fn glow_color(kind: BulletKind) -> LinearRgba {
     match kind {
         BulletKind::Fork => LinearRgba::rgb(0.18, 2.8, 10.),
+        BulletKind::Prism => LinearRgba::rgb(10., 0.22, 2.4),
+        BulletKind::Drill => LinearRgba::rgb(12., 3.2, 0.08),
         BulletKind::Echo => LinearRgba::rgb(10., 0.12, 0.52),
         BulletKind::Comet => LinearRgba::rgb(4.6, 0.28, 10.),
         BulletKind::Player => LinearRgba::rgb(3.2, 1.4, 0.3),
@@ -292,7 +301,7 @@ pub fn glow_mesh() -> Mesh {
 pub fn glow_transform(kind: BulletKind) -> Transform {
     // The shard gets a tight glow so it stays crisp, not a soft blob.
     let width = match kind {
-        BulletKind::Fork | BulletKind::Echo | BulletKind::Comet => 1.65,
+        BulletKind::Fork | BulletKind::Echo | BulletKind::Comet | BulletKind::Prism | BulletKind::Drill => 1.65,
         BulletKind::Orb => 1.8,
         _ => 2.5,
     };
@@ -499,7 +508,7 @@ pub fn silhouette_bounds(kind: BulletKind) -> (Vec3, Vec3) {
     (lo, hi)
 }
 
-pub const ALL_KINDS: [BulletKind; 8] = [
+pub const ALL_KINDS: [BulletKind; 10] = [
     BulletKind::Player,
     BulletKind::Orb,
     BulletKind::Dart,
@@ -508,6 +517,8 @@ pub const ALL_KINDS: [BulletKind; 8] = [
     BulletKind::Fork,
     BulletKind::Echo,
     BulletKind::Comet,
+    BulletKind::Prism,
+    BulletKind::Drill,
 ];
 
 #[cfg(test)]

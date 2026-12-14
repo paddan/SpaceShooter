@@ -1,6 +1,7 @@
 //! The city communicates each attack before releasing its defenders.
 //! Warnings and combat share the fixed level clock, including on continue.
 mod bastion;
+pub(crate) mod maze;
 mod forms;
 pub(crate) use forms::{DefenderModels, frontier};
 mod scenery;
@@ -265,7 +266,9 @@ struct Guardian {
     ram_hit: bool,
 }
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
-    let (name, hp) = if biome == Biome::City {
+    let (name, hp) = if biome == Biome::Maze {
+        ("THE CARTOGRAPHER", 1320)
+    } else if biome == Biome::City {
         ("THE PULSE", 1150)
     } else {
         ("THE WATCHER", 900)
@@ -348,6 +351,10 @@ fn guard(
         eye.bonus = false;
         eye.leader = None;
         sound.write(SoundCue::BossPhase);
+    }
+    if level.biome == Biome::Maze {
+        maze::cartographer(&mut c, root, &mut eye, &mut pos, &level, &ammo, dt);
+        return;
     }
     if kills.read().any(|k| Some(k.entity) == eye.leader) {
         eye.bonus = true;
@@ -476,6 +483,7 @@ pub(crate) fn build(app: &mut App) {
         )
             .run_if(resource_exists::<LevelData>),
     );
+    maze::build(app);
     scenery::build(app);
 }
 
@@ -550,7 +558,7 @@ mod tests {
     fn city_walls_leave_the_marked_lane_open() {
         let level = parse_level(include_str!("../../assets/levels/city.ron")).unwrap();
         assert_eq!(level.biome, Biome::City);
-        assert!(level.next.is_none());
+        assert_eq!(level.next.as_deref(), Some("maze"));
         let mut walls = [0; 5];
         for event in &level.events {
             if let EventKind::Defence {
@@ -605,6 +613,25 @@ mod tests {
         world.entity_mut(player).remove::<Invulnerable>();
         assert_eq!(hits(&mut world), 1);
         assert_eq!(hits(&mut world), 0);
+    }
+
+    #[test]
+    fn cartographer_restarts_armoured_and_clears_its_escorts() {
+        let mut app = app_at(0);
+        let w = app.world_mut();
+        start_level(w, "maze");
+        for _ in 0..2 {
+            restart_from_section(w, 4);
+            ticks(w, 10);
+            assert!(w.query::<&Enemy>().iter(w).next().is_none());
+            assert!(w.query::<&Bullet>().iter(w).next().is_none());
+            let (id, g) = w.query::<(Entity, &Guardian)>().single(w).unwrap();
+            assert!(!g.open && w.get::<InPlane>(id).is_none());
+            w.get_mut::<Health>(id).unwrap().hp = 300;
+            ticks(w, 150);
+            assert!(w.get::<InPlane>(id).is_some());
+            assert!(w.query::<&Enemy>().iter(w).any(|e| e.def_id == "driller"));
+        }
     }
 
     #[test]

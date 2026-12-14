@@ -450,11 +450,12 @@ fn animate(
     if !level.biome.is_veyra() {
         return;
     }
-    let city = level.biome == Biome::City;
+    let maze = level.biome == Biome::Maze;
+    let city = level.biome == Biome::City || maze;
     let t = clock.t;
     // When arriving in flight the first homes come in from the right.
     // Direct start and checkpoint previews begin inside the district.
-    let entry = if current.origin > 0. {
+    let entry = if current.origin > 0. && !maze {
         1. - ease(t / 6.)
     } else {
         0.
@@ -480,6 +481,7 @@ fn animate(
     });
     for (piece, mut tr, mut vis) in &mut parts {
         let next = match *piece {
+            _ if maze && t > 14. => None,
             Piece::Spire(i) if city => {
                 let row = i / 12;
                 let side = if row == 1 { -1. } else { 1. };

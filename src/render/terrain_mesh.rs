@@ -634,13 +634,20 @@ pub fn stream_terrain_chunks(
 
 /// Scrolls the terrain chunks with the level.
 pub fn follow_terrain_chunks(
+    terrain: Option<Res<TerrainProfile>>,
     clock: Option<Res<LevelClock>>,
     fixed: Res<Time<Fixed>>,
     mut chunks: Query<(&TerrainChunk, &mut Transform)>,
 ) {
     let distance = render_distance(clock.as_deref(), &fixed);
 
+    // Let the last stretch of city paving fall away once both rails fill the screen.
+    let sink = terrain.and_then(|t| t.maze_origin)
+        .map_or(0., |start| ((distance - start - 52.) / 12.).clamp(0., 1.) * 10.);
     for (chunk, mut transform) in &mut chunks {
+        if transform.translation.y != -sink {
+            transform.translation.y = -sink;
+        }
         let x = chunk.start_x - distance;
         if (transform.translation.x - x).abs() > f32::EPSILON {
             transform.translation.x = x;

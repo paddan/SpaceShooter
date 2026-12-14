@@ -634,7 +634,9 @@ pub(crate) fn advance_enemies(
         // gameplay unit tests, they keep the raw path position.
         let grounded = matches!(behaviour.path, PathDef::Ground { .. });
         if let (Some(terrain), Some(clock)) = (&terrain, &clock) {
-            if grounded {
+            if let Some(path) = terrain.corridor(clock.distance + next.x) {
+                next.y = path.lane(next.y, enemy.spawn.y, collider.radius);
+            } else if grounded {
                 next.y = terrain.ground_y(clock.distance + next.x) + collider.radius;
             } else if z.abs() < IN_PLANE_DEPTH {
                 let x = clock.distance + next.x;

@@ -49,6 +49,7 @@ impl TerrainRebuild {
 /// A level's terrain, sampled and ready for collision and spawn queries.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct TerrainProfile {
+    pub(crate) maze_origin: Option<f32>,
     /// Ground samples `(x, y)`, ordered by x. May be empty.
     ground: Vec<(f32, f32)>,
     /// Ground of following levels, each a spline that takes over from its
@@ -94,9 +95,21 @@ impl TerrainProfile {
         );
     }
 
+    pub(crate) fn from_level(data: &super::data::LevelData) -> Self {
+        let mut profile = Self::from_def(&data.terrain);
+        profile.maze_origin = (data.biome == super::biome::Biome::Maze).then_some(0.);
+        profile
+    }
+
+    pub(crate) fn corridor(&self, x: f32) -> Option<crate::veyra::maze::Passage> {
+        let local = x - self.maze_origin?;
+        (local >= crate::veyra::maze::ENTRANCE).then(|| crate::veyra::maze::passage(local))
+    }
+
     /// Builds a profile from the level's terrain definition.
     pub fn from_def(def: &TerrainDef) -> Self {
         Self {
+            maze_origin: None,
             ground: def.ground.clone(),
             later_ground: Vec::new(),
             ceilings: def
@@ -140,6 +153,9 @@ impl TerrainProfile {
 
     /// Whether a circle at `(x, y)` with radius `r` touches ground or ceiling.
     pub fn collides(&self, x: f32, y: f32, r: f32) -> bool {
+        if let Some(path) = self.corridor(x) {
+            return path.hits(y, r);
+        }
         if y - r <= self.ground_y(x) {
             return true;
         }
@@ -149,6 +165,9 @@ impl TerrainProfile {
     /// A safe y for spawning at level x: the middle of the free gap, clamped
     /// inside the playfield.
     pub fn safe_spawn_y(&self, x: f32) -> f32 {
+        if let Some(path) = self.corridor(x) {
+            return path.safe_y();
+        }
         let ground = self.ground_y(x);
         let ceiling = self.ceiling_y(x).unwrap_or(PLAY_HALF_H);
         let mid = 0.5 * (ground + ceiling);

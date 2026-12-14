@@ -193,6 +193,7 @@ fn setup_powerup_assets(
 
 /// Drifts every powerup left with the level scroll.
 fn drift_powerups(
+    terrain: Option<Res<crate::level::terrain::TerrainProfile>>,
     time: Res<Time<Fixed>>,
     clock: Option<Res<LevelClock>>,
     mut powerups: Query<&mut PlanePos, (With<Powerup>, Without<Player>)>,
@@ -204,6 +205,7 @@ fn drift_powerups(
         .is_some_and(|perks| perks.has(Perk::Magnet))
         .then(|| players.iter().next().map(|pos| pos.curr))
         .flatten();
+    let distance = clock.as_ref().map_or(0., |clock| clock.distance);
     let speed = clock
         .map(|clock| clock.speed)
         .filter(|speed| *speed > 0.0)
@@ -217,6 +219,10 @@ fn drift_powerups(
         {
             let pull = (ship - next).clamp_length_max(MAGNET_PULL_SPEED * time.delta_secs());
             next += pull;
+            // Keep magnetised rewards on the reachable side of the divider.
+            if let Some(path) = terrain.as_ref().and_then(|t| t.corridor(distance + next.x)) {
+                next.y = path.lane(next.y, pos.curr.y, 0.35);
+            }
         }
         pos.set(next);
     }
@@ -290,6 +296,8 @@ fn swarm_kill_rewards(
 
 /// Collects powerups that come within [`PICKUP_RADIUS`] of the ship centre.
 fn collect_powerups(
+    terrain: Option<Res<crate::level::terrain::TerrainProfile>>,
+    clock: Option<Res<LevelClock>>,
     mut commands: Commands,
     mut weapon: ResMut<WeaponLevel>,
     mut surplus: ResMut<WeaponSurplus>,
@@ -306,8 +314,12 @@ fn collect_powerups(
     };
     let reach = perks.map_or(PICKUP_RADIUS, |perks| perks.pickup_radius());
 
+    let maze_distance = terrain.and_then(|t| t.maze_origin)
+        .zip(clock).map(|(origin, clock)| clock.distance - origin);
     for (entity, powerup, pos) in &powerups {
-        if pos.curr.distance(ship.curr) > reach {
+        if pos.curr.distance(ship.curr) > reach
+            || maze_distance.is_some_and(|d| crate::veyra::maze::divider_blocks(d, ship.curr, pos.curr))
+        {
             continue;
         }
 
@@ -402,6 +414,39 @@ mod tests {
             .single(app.world())
             .expect("the player is spawned on entering Playing")
             .curr
+    }
+
+    #[test]
+    fn magnet_requires_a_clear_path_at_a_divider_tip() {
+        use crate::level::terrain::TerrainProfile;
+        use crate::mechanics::perks::{Perk, Perks};
+
+        let mut app = test_app();
+        let world = app.world_mut();
+        let mut terrain = TerrainProfile::default();
+        terrain.maze_origin = Some(1200.);
+        let distance = 1444.5;
+        let (lo, hi) = terrain.corridor(distance).unwrap().island.unwrap();
+        world.insert_resource(terrain);
+        world.insert_resource(LevelClock { distance, ..default() });
+        world.resource_mut::<Perks>().take(Perk::Magnet);
+        let ship = world.query_filtered::<Entity, With<Player>>().single(world).unwrap();
+        for (y, other) in [(lo - 0.55, hi + 0.55), (hi + 0.55, lo - 0.55)] {
+            let at = Vec2::new(0., y);
+            world.entity_mut(ship).insert(PlanePos::new(at));
+            let mut pickup = |p| world.spawn((Powerup(PowerupKind::Graze), PlanePos::new(p))).id();
+            let blocked = pickup(Vec2::new(0., other));
+            let clear = pickup(at - Vec2::X);
+            assert!(at.distance(Vec2::new(0., other)) < world.resource::<Perks>().pickup_radius());
+            world.run_system_once(collect_powerups).unwrap();
+            assert!(world.get_entity(clear).is_err());
+            assert!(world.get_entity(blocked).is_ok());
+            // Just outside the first rib the same vertical path is open.
+            world.resource_mut::<LevelClock>().distance = distance - 1.;
+            world.run_system_once(collect_powerups).unwrap();
+            assert!(world.get_entity(blocked).is_err());
+            world.resource_mut::<LevelClock>().distance = distance;
+        }
     }
 
     fn powerup_count(app: &mut App) -> usize {

@@ -97,7 +97,7 @@ pub fn bullet_material(kind: BulletKind) -> StandardMaterial {
             fog_enabled: false,
             ..default()
         },
-        BulletKind::Fork | BulletKind::Echo | BulletKind::Comet => {
+        BulletKind::Fork | BulletKind::Echo | BulletKind::Comet | BulletKind::Prism | BulletKind::Drill => {
             crate::render::projectiles::core_material(kind)
         }
         BulletKind::Orb => StandardMaterial {

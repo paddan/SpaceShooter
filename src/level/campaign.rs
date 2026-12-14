@@ -64,6 +64,7 @@ pub fn hand_over(world: &mut World, id: String, data: LevelData) {
     let splice = handoff_splice_x(origin);
     if let Some(mut terrain) = world.get_resource_mut::<TerrainProfile>() {
         terrain.append(&data.terrain, splice);
+        terrain.maze_origin = (data.biome == Biome::Maze).then_some(origin);
     }
     world.write_message(TerrainRebuild { from_x: splice });
     if data.biome != previous_biome {
@@ -100,7 +101,7 @@ pub fn restart_campaign(world: &mut World) {
     if !on_first {
         match load_level(level_file_for(FIRST_LEVEL)) {
             Ok(data) => {
-                world.insert_resource(TerrainProfile::from_def(&data.terrain));
+                world.insert_resource(TerrainProfile::from_level(&data));
                 world.write_message(TerrainRebuild::ALL);
                 world.insert_resource(data);
             }
@@ -128,7 +129,7 @@ pub fn start_level(world: &mut World, id: &str) {
             return;
         }
     };
-    world.insert_resource(TerrainProfile::from_def(&data.terrain));
+    world.insert_resource(TerrainProfile::from_level(&data));
     let mut biome = BiomeMap::default();
     if data.biome != Biome::Desert {
         // Fully blended well before anything the camera can see.
@@ -198,7 +199,7 @@ mod tests {
     fn desert_world(distance: f32, t: f32) -> World {
         let data = parse_level(DESERT).unwrap();
         let mut world = World::new();
-        world.insert_resource(TerrainProfile::from_def(&data.terrain));
+        world.insert_resource(TerrainProfile::from_level(&data));
         world.insert_resource(data);
         world.insert_resource(LevelClock { t, prev_t: t, distance, prev_distance: distance, speed: 4.0 });
         world.insert_resource(CurrentLevel::default());
@@ -593,6 +594,17 @@ mod tests {
         let world = app.world_mut();
         let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
         assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE PULSE");
+        world.get_mut::<Health>(core).unwrap().hp = 0;
+        tick(&mut app, 720);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(app.world().resource::<CurrentLevel>().id, "maze");
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Playing);
+        crate::level::timeline::restart_from_section(app.world_mut(), 4);
+        tick(&mut app, 120);
+        let world = app.world_mut();
+        let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
+        assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE CARTOGRAPHER");
         world.get_mut::<Health>(core).unwrap().hp = 0;
         tick(&mut app, 720);
         app.update();

@@ -40,7 +40,7 @@ pub const FIRST_LEVEL: &str = "desert";
 
 /// The levels a run can start in from the title screen, as (id, name), in
 /// campaign order.
-pub const LEVELS: [(&str, &str); 4] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall"), ("city", "Veyra")];
+pub const LEVELS: [(&str, &str); 5] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall"), ("city", "Veyra"), ("maze", "Labyrinth")];
 
 /// Directory that relative asset paths are resolved against.
 ///
@@ -87,7 +87,7 @@ fn load_level_on_enter(mut commands: Commands, mut next: ResMut<NextState<AppSta
             commands.insert_resource(LevelClock::default());
             commands.insert_resource(CurrentLevel::default());
             commands.insert_resource(CurrentSection(0));
-            commands.insert_resource(TerrainProfile::from_def(&data.terrain));
+            commands.insert_resource(TerrainProfile::from_level(&data));
             commands.insert_resource(data);
         }
         Err(err) => error!("Failed to load level {FIRST_LEVEL}: {err}"),
@@ -306,7 +306,7 @@ fn reload_level_on_f5(world: &mut World) {
             // A later level's ground is spliced onto the earlier ones, so only
             // the first level's terrain can be rebuilt from its own file.
             if level.origin == 0.0 {
-                world.insert_resource(TerrainProfile::from_def(&data.terrain));
+                world.insert_resource(TerrainProfile::from_level(&data));
                 world.write_message(terrain::TerrainRebuild::ALL);
             }
             world.insert_resource(data);

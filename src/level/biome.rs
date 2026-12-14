@@ -19,11 +19,12 @@ pub enum Biome {
     Savanna,
     Suburbs,
     City,
+    Maze,
 }
 
 impl Biome {
     pub fn is_veyra(self) -> bool {
-        matches!(self, Self::Suburbs | Self::City)
+        matches!(self, Self::Suburbs | Self::City | Self::Maze)
     }
 }
 
@@ -52,7 +53,7 @@ impl BiomeMap {
     }
 
     pub fn paving_amount(&self, x: f32) -> f32 {
-        self.amount(x, Biome::Suburbs) + self.amount(x, Biome::City)
+        self.amount(x, Biome::Suburbs) + self.amount(x, Biome::City) + self.amount(x, Biome::Maze)
     }
 
     pub fn amount(&self, x: f32, wanted: Biome) -> f32 {

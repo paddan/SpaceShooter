@@ -2,6 +2,7 @@
 (
     name: "Veyra",
     biome: City,
+    next: Some("maze"),
     scroll_speed: 6.0,
     sections: [
         (name: "Lantern Quays", start: 0.0, sun_elevation_deg: -16.0, sun_color: (0.50, 0.66, 1.0),

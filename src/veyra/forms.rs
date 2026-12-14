@@ -8,6 +8,7 @@ use bevy::{
 };
 use std::f32::consts::{PI, TAU};
 pub(crate) mod frontier;
+pub(super) mod labyrinth;
 type Pigment = [f32; 3];
 const INK: Pigment = [0.009, 0.009, 0.035];
 const BLUE: Pigment = [0.052, 0.075, 0.19];
@@ -703,8 +704,11 @@ impl DefenderModels {
         let parts = DEFENDERS
             .into_iter()
             .chain(frontier::NAMES)
+            .chain(labyrinth::NAMES)
             .map(|name| {
-                let (body, fins) = if frontier::NAMES.contains(&name) {
+                let (body, fins) = if labyrinth::NAMES.contains(&name) {
+                    labyrinth::creature(name)
+                } else if frontier::NAMES.contains(&name) {
                     frontier::creature(name)
                 } else {
                     defender(name)
@@ -719,6 +723,7 @@ impl DefenderModels {
             return false;
         };
         let spin = match name {
+            "facet" => 3.8,
             "orbit_wheel" => -4.7,
             "resonator" => 1.65,
             "seed_ferry" => -1.9,

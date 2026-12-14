@@ -50,6 +50,8 @@ pub enum BulletKind {
     Echo,
     /// A breakable violet missile that takes a single bearing in flight.
     Comet,
+    Prism,
+    Drill,
 }
 
 /// Collision radius of an [`BulletKind::Orb`].
@@ -77,6 +79,8 @@ impl BulletKind {
             BulletKind::Fork => 0.17,
             BulletKind::Echo => 0.18,
             BulletKind::Comet => 0.23,
+            BulletKind::Prism => 0.16,
+            BulletKind::Drill => 0.22,
         }
     }
 
@@ -95,19 +99,20 @@ impl BulletKind {
             BulletKind::Orb => 1.3,
             BulletKind::Dart => 1.45,
             BulletKind::Missile => 0.7,
-            BulletKind::Shell | BulletKind::Fork | BulletKind::Echo | BulletKind::Comet => 1.0,
+            BulletKind::Shell | BulletKind::Fork | BulletKind::Echo | BulletKind::Comet | BulletKind::Prism | BulletKind::Drill => 1.0,
         }
     }
 
     /// Rockets (homing missiles and tank rockets) can be shot down.
     pub const fn is_rocket(self) -> bool {
-        matches!(self, BulletKind::Missile | BulletKind::Shell | BulletKind::Comet)
+        matches!(self, BulletKind::Missile | BulletKind::Shell | BulletKind::Comet | BulletKind::Drill)
     }
 
     /// Turn rate for a homing bullet, or `None` for kinds that fly straight.
     pub const fn homing_turn_rate(self) -> Option<f32> {
         match self {
             BulletKind::Missile => Some(MISSILE_HOMING_TURN_RATE),
+            BulletKind::Drill => Some(0.55),
             _ => None,
         }
     }
@@ -193,6 +198,8 @@ pub struct BulletAssets {
     pub fork: ProjectileHandles,
     pub echo: ProjectileHandles,
     pub comet: ProjectileHandles,
+    pub prism: ProjectileHandles,
+    pub drill: ProjectileHandles,
     /// The player's shot styles, indexed by
     /// [`ShotStyle::index`](crate::render::projectiles::ShotStyle::index).
     /// Empty in headless tests, which fall back to [`Self::player`].
@@ -212,6 +219,8 @@ impl BulletAssets {
             BulletKind::Fork => &self.fork,
             BulletKind::Echo => &self.echo,
             BulletKind::Comet => &self.comet,
+            BulletKind::Prism => &self.prism,
+            BulletKind::Drill => &self.drill,
         }
     }
 
@@ -230,6 +239,8 @@ impl BulletAssets {
             BulletKind::Fork => &mut self.fork,
             BulletKind::Echo => &mut self.echo,
             BulletKind::Comet => &mut self.comet,
+            BulletKind::Prism => &mut self.prism,
+            BulletKind::Drill => &mut self.drill,
         }
     }
 }
@@ -485,7 +496,7 @@ pub fn steer(vel: Vec2, pos: Vec2, target: Vec2, turn_rate: f32, dt: f32) -> Vec
 }
 
 /// Advances every bullet by one fixed step.
-fn move_bullets(time: Res<Time<Fixed>>, mut bullets: Query<(&Bullet, &mut PlanePos)>) {
+pub(crate) fn move_bullets(time: Res<Time<Fixed>>, mut bullets: Query<(&Bullet, &mut PlanePos)>) {
     let dt = time.delta_secs();
     for (bullet, mut pos) in &mut bullets {
         let next = pos.curr + bullet.vel * dt;
