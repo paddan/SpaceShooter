@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SpaceShooter
+Comment=Horizontally scrolling shoot'em'up
+Exec=@EXEC@
+Icon=spaceshooter
+Terminal=false
+Categories=Game;ArcadeGame;

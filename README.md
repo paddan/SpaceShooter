@@ -57,6 +57,19 @@ cargo run --release
 
 The game finds `assets/` through `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (set by `cargo run`), then the executable's folder or `../Resources` in a `.app` bundle. So it does not need to be started from the repository root, as long as `assets/` sits next to the binary.
 
+### Installing
+
+```bash
+make install
+```
+
+builds a release and installs it. On macOS that is `SpaceShooter.app` in
+`/Applications` (`make install APPDIR=~/Applications` for another folder). On
+Linux the game goes to `~/.local/share/spaceshooter`, with a `spaceshooter`
+command in `~/.local/bin` and a menu entry (`PREFIX=/usr/local` changes the
+root). `make uninstall` removes it again; scores and AI profiles in
+`~/.space_shooter` are kept.
+
 ## Play with a language model
 
 Run `cargo run --release`. Select a level on the title screen, then open
