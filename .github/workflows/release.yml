@@ -28,7 +28,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Only the game's assets: the Blender sources under art/ are not needed.
       - name: Fetch assets from LFS
         run: git lfs pull --include="assets/**,packaging/**"
@@ -59,7 +59,7 @@ jobs:
       - name: Package
         run: packaging/package.sh ${{ matrix.platform }} "$VERSION"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SpaceShooter-${{ matrix.platform }}
           path: dist/SpaceShooter-*
@@ -70,7 +70,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
