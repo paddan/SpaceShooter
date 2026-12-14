@@ -28,7 +28,14 @@ pub fn loading_to_menu(mut next: ResMut<NextState<AppState>>) {
 }
 
 /// Locks the native cursor inside the focused game window.
-pub fn capture_cursor(mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
+pub fn capture_cursor(
+    mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
+    #[cfg(all(unix, feature = "mcp"))] session: Option<Res<crate::playtest::Session>>,
+) {
+    #[cfg(all(unix, feature = "mcp"))]
+    if session.is_some() {
+        return;
+    }
     for (mut window, mut cursor) in &mut windows {
         if !window.focused {
             continue;
@@ -60,6 +67,7 @@ pub fn update_pause(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut focused: MessageReader<WindowFocused>,
     mut connections: MessageReader<GamepadConnectionEvent>,
+    #[cfg(all(unix, feature = "mcp"))] session: Option<Res<crate::playtest::Session>>,
     mut was_pressed: Local<bool>,
     state: Res<State<AppState>>,
     mut next: ResMut<NextState<AppState>>,
@@ -78,6 +86,8 @@ pub fn update_pause(
 
     let can_play = crate::render::capture::enabled()
         || (!lost_focus && windows.iter().all(|window| window.focused));
+    #[cfg(all(unix, feature = "mcp"))]
+    let can_play = can_play || session.is_some();
     if matches!(
         *next,
         NextState::Pending(AppState::Playing) | NextState::PendingIfDifferent(AppState::Playing)

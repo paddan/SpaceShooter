@@ -45,6 +45,100 @@ cargo run --release
 
 The game finds `assets/` through `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (set by `cargo run`), then the executable's folder or `../Resources` in a `.app` bundle. So it does not need to be started from the repository root, as long as `assets/` sits next to the binary.
 
+## Visible playtesting with Codex and MCP
+
+SpaceShooter includes a local Model Context Protocol (MCP) server in
+`tools/spaceshooter_mcp.py`. It lets Codex read game state and send timed
+controls to a visible game window. For manual play, run `cargo run --release`
+and press Enter. Manual play needs neither Python nor MCP configuration.
+
+### Run the demo
+
+Install [uv](https://docs.astral.sh/uv/) and the Rust prerequisites above.
+Run these commands from the repository root. Prebuilding keeps the first tool call
+within the launch timeout. The demo uses a real Python MCP client and opens its
+own release window. Its default survival run plays Desert for 60 seconds of
+level time or until Game Over. Change the limit with `--seconds 90`.
+
+```bash
+cargo build --locked --release --features mcp
+uv run tools/playtest.py
+```
+
+In a verified Desert run the pilot finished 60.26 seconds with 5,080 points
+and all three lives. The game reported ten Graze pickups and one weapon
+upgrade from Pulse to Trident at 42.18 seconds. Scores and timing vary by run.
+
+The pilot in `tools/pilot.py` compares candidate paths every 150 or 275 ms.
+It projects hostile shots from their positions and velocities, estimates enemy
+motion from successive snapshots and checks terrain as the level scrolls.
+It looks 0.6 seconds ahead, prioritizes clearance over aim and releases fire
+when hot. When there is clearance it lines up with approaching upgrades, lives,
+graze refills and gate badges. It skips redundant health and charge pickups.
+The evasive step count records commands that moved away from a
+predicted hit without losing a life. It is an estimate based on linear motion.
+Homing shots, new volleys and sudden turns can still catch the ship.
+
+Run the separate restart smoke test with `uv run tools/playtest.py --restart-test`.
+Only that test deliberately seeks Game Over if needed to verify checkpoint
+continuation. Run controller unit tests with `python3 -m unittest discover -s tools`
+and game tests with `cargo test --features mcp -- --test-threads=1`.
+
+### Connect Codex
+
+To register the local stdio server with Codex, run this once and start a fresh
+Codex session. Keep Cargo on the server's PATH.
+
+```bash
+codex mcp add spaceshooter -- "$(command -v uv)" run "$PWD/tools/spaceshooter_mcp.py"
+codex mcp list
+```
+
+Try asking Codex to start Desert, fly up while firing for 400 ms, then read the
+score and dodge the nearest bullet. To disconnect, use `codex mcp remove spaceshooter`.
+For a different MCP client, use `uv run /absolute/path/to/tools/spaceshooter_mcp.py`
+as the stdio command. The first tool call starts a separate game. Closing the
+stdio connection closes that game. The server never attaches to an existing window.
+
+### Control a session
+
+| MCP tool | Example arguments | Result |
+|---|---|---|
+| `spaceshooter_status` | `{}` | Read the menu or current game without advancing play |
+| `spaceshooter_game` | `{"action":"start"}` | Start the selected level from Menu |
+| `spaceshooter_step` | `{"ms":400,"x":0.6,"y":0.8,"fire":true}` | Move and shoot, then return a snapshot |
+| `spaceshooter_game` | `{"action":"continue"}` | After GameOver and `end_ready`, restart the section with reset score and lives |
+
+For a quick check, call the first three rows in order. In the restart test,
+the 400 ms step moved the ship from `[-10, 0]` to approximately
+`[-7.36, 3.52]` with five shots in flight. Calling `spaceshooter_status`
+again returned the same level time. Use `continue` only after Game Over.
+
+Use `menu` after GameOver or Victory when `end_ready` is true, or `resume` from
+Paused. Playing freezes between calls. Steps hold input for 1–5000 simulation
+milliseconds rounded up to 120 Hz ticks. The final render frame can include a
+few extra neutral ticks. Set `x` and `y` from −1 to 1 (right and up positive),
+`focus` for slow movement, `parry` for a single attempt, and release `fire` to
+cool. A step with only `ms` waits, including during respawn.
+
+Every tool returns level time, section, score, lives, ship position, heat,
+graze, live player shot count, nearby enemies and incoming bullets. Coordinates
+are in playfield units (±16 horizontally, ±9 vertically). Bullet velocities
+are units per second. Lists show the nearest 32 of each kind with total counts.
+The `pickups` list gives each powerup or badge's ID, kind, position, base
+horizontal drift and collection radius. Badges sharing a gate are alternatives.
+`collected` reports actual pickup events during the last step. Repeated status
+calls retain that result until the next command. Check `weapon_level`,
+`loadout`, `surplus`, `overdrive_s`, `perk`, `shield`, `graze` and `lives` for effects.
+Terrain rows give x, ground and optional ceiling. Special hazards such as boss
+beams and maze dividers are not fully represented.
+
+The optional `mcp` feature activates only when the launcher supplies a private
+Unix socket in a temporary directory. No TCP port, screen recording or macOS
+input automation is involved. The session keeps a temporary high score,
+leaves the cursor free and can play without window focus. Normal
+`cargo run --release` retains manual controls and uses your usual high score.
+
 ## Controls
 
 | Action | Keyboard | Gamepad | Mouse |

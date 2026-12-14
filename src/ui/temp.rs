@@ -637,6 +637,11 @@ enum EndChoice {
     Back,
 }
 
+#[cfg(all(unix, feature = "mcp"))]
+pub(crate) fn end_screen_ready(world: &World) -> bool {
+    world.get_resource::<EndScreenAge>().is_some_and(|age| age.0 >= END_SCREEN_INPUT_DELAY)
+}
+
 /// Reads an end-screen choice once the input delay has passed.
 fn end_screen_choice(world: &mut World) -> Option<EndChoice> {
     let dt = world.get_resource::<Time>().map_or(0.0, |time| time.delta_secs());

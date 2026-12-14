@@ -257,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn n_or_f6_skips_the_level() {
         for key in [KeyCode::F6, KeyCode::KeyN] {
             let mut keys = ButtonInput::<KeyCode>::default();

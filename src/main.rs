@@ -32,6 +32,9 @@ fn main() {
     #[cfg(any(debug_assertions, feature = "capture"))]
     app.add_plugins(space_shooter::render::capture::CapturePlugin);
 
+    #[cfg(all(unix, feature = "mcp"))]
+    space_shooter::playtest::connect(&mut app);
+
     app.run();
 }
 

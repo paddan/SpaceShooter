@@ -14,6 +14,8 @@ pub mod hunters;
 pub mod input;
 pub mod level;
 pub mod mechanics;
+#[cfg(all(unix, feature = "mcp"))]
+pub mod playtest;
 pub mod player;
 pub mod render;
 pub mod state;
