@@ -45,6 +45,84 @@ cargo run --release
 
 The game finds `assets/` through `BEVY_ASSET_ROOT`, then `CARGO_MANIFEST_DIR` (set by `cargo run`), then the executable's folder or `../Resources` in a `.app` bundle. So it does not need to be started from the repository root, as long as `assets/` sits next to the binary.
 
+## Play with a language model
+
+Run `cargo run --release`. Select a level on the title screen, then open
+**AI pilot**. **Start game** still starts a manual run. Neither mode needs
+the MCP server.
+
+1. Click **+ New profile** or use the arrows to select a saved profile.
+2. Click the provider button to cycle through presets. Changing providers
+   resets the server, model and key variable. Enter the server base URL and
+   the exact model ID, or click **List models** to pick one the server
+   offers. The profile name follows as `provider/model` until you type your
+   own.
+3. Leave **Key variable** empty for a keyless local server. Otherwise enter
+   the name of an environment variable available to the game at launch.
+   Never paste credentials into the editor. Only use servers you trust with
+   the selected key and game state.
+4. Click **Test connection** to send a sample position and check that the
+   model returns a valid plan. **Save** stores the profile without a request.
+   **Start AI run** saves the profile and uses it immediately.
+
+| Provider | Example base URL | Key variable |
+|---|---|---|
+| Ollama | `http://localhost:11434/v1` | Usually empty |
+| oMLX | `http://127.0.0.1:8000/v1` | Usually empty |
+| LM Studio | `http://localhost:1234/v1` | Usually empty |
+| OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| Custom OpenAI compatible | Your server's API base including any version prefix | As required |
+| Anthropic | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
+
+The client appends `/chat/completions` for OpenAI-compatible servers and
+uses the native Anthropic Messages endpoint for Anthropic. Plain HTTP is
+limited to loopback. Redirects are disabled. The game stores profiles in
+`~/.space_shooter/ai-profiles.json` and resolves
+key variables at request time.
+
+Testing uses one inference. During play the game runs in real time. A local
+pilot (a Rust port of `tools/pilot.py`) flies the ship 40 times a second: it
+dodges bullets, enemies and terrain, aims, fires and collects pickups. The
+model acts as tactician. About once a second, when no request is pending, it
+receives a fresh snapshot (ship, coarse terrain, enemies, bullets, pickups,
+score and its current plan) and returns an intent: the horizontal line to
+hold, a preferred altitude, how hard to hunt enemies, and whether to fire,
+parry or detour for pickups. A slow model only updates tactics less often.
+Remote providers may charge for each request. After an invalid reply or a
+30-second timeout the pilot keeps flying on the last plan and retries after
+five seconds; press **R** to retry sooner or **Esc** to stop and return to
+the menu. A request already in flight may finish after you stop. AI scores
+are excluded from manual high scores.
+
+### Leaderboard and saved data
+
+Every run that ends in game over or victory joins one leaderboard, ranked by
+score. Manual runs are listed as `Player`, AI runs by profile name and MCP
+sessions as `MCP pilot`. The title screen shows the top five, and the end
+screen shows the run's rank with the top five. The game keeps the best 100
+runs.
+
+Saved data lives in `~/.space_shooter/`: `highscore.ron`, `leaderboard.ron`
+and `ai-profiles.json`. On first start the game moves these files from the
+old `~/Library/Application Support/SpaceShooter/` folder, unless the new
+folder already has them.
+
+For a reproducible local check, start oMLX with an installed model and set
+the following values to match your local server. This optional demo runs
+the connection test and a bounded flight against loopback with no API key.
+It uses a temporary profile and saves a menu screenshot in the system
+temporary directory. Leave `SPACESHOOTER_CAPTURE` unset for normal game rules.
+
+```bash
+SPACESHOOTER_OMLX_DEMO=gemma-4-31B-it-qat-4bit \
+SPACESHOOTER_OMLX_PORT=8000 SPACESHOOTER_AI_STEPS=14 \
+cargo run --release --features capture
+```
+
+`SPACESHOOTER_AI_STEPS` is the number of tactical plans before the demo
+exits. Hardware, model settings and game state affect latency. Run `cargo test --release ai:: -- --test-threads=1` to test against
+temporary loopback fixtures without requesting inference from a real model.
+
 ## Visible playtesting with Codex and MCP
 
 SpaceShooter includes a local Model Context Protocol (MCP) server in
@@ -195,6 +273,25 @@ cargo clippy --all-targets
 - **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`, `suburbs.ron`, `city.ron`, `maze.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. A `Flock` event spawns an optional leader and its members in a `Line`, `Vee` or `Cluster` formation; ground enemies can carry a `leap`. Enemy paths are `Straight`, `Sine`, `Weave`, `FromDepth`, `Ground`, `Hold`, `Loop`, `Zigzag` and `Arc`; an enemy can also `dash`, `split` into another enemy, fire mines with a `fuse`, fly as a `locust` in its spawn wave's swarm (`cloud` sets how spread out it arrives, `lurk` hides the swarm in the grass until the ship is that close), `stoop` like a vulture, `snipe` from the grass with a laser like a poacher (`aim`, `beam`), and set its model `scale` and `tint`. A `PerkGate` event opens an upgrade gate, each section can set a `camera` framing (`pitch_deg`, `yaw_deg`, `zoom`), and a `Camera` event reframes it in between. The Sun Eater uses `boss`. The Chorus uses `herd_leader` with `name` for the health bar and a per-phase `trunk_laser` for the tendril beam. In Nightfall each `Defence` event schedules a warning and its attack together. The `Suburbs` biome uses the Watcher for its `Boss` event and `City` uses the Pulse. In `Maze`, the Cartographer guards the exit. The tunnel profile in `src/veyra/maze.rs` controls collision, enemy paths and the moving ribs drawn by `src/veyra/forms/labyrinth.rs`. In a `Portcullis` wave, `height` marks the centre of the gap. The next level is then handed over mid-flight: its clock starts at 0, its ground and `biome` are spliced in on the first terrain chunk boundary at least 96 units ahead, just out of sight. Checkpoints and Continue stay in the current level; the title screen starts a run in the level picked there (the desert by default). **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** or **N** (debug builds only) ends the current level at once, to try the handoff; on a Mac keyboard the F-keys need **fn** held.
 - **Automated screenshots** (debug builds or `--release --features capture`): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times. `SPACESHOOTER_CAPTURE_LEVEL=suburbs` starts directly in Nightfall. Use `SPACESHOOTER_CAPTURE_LEVEL=city` for Veyra or `SPACESHOOTER_CAPTURE_LEVEL=maze` for Labyrinth. Alternatively, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, `SPACESHOOTER_CAPTURE_SECTION=4` then jumps to that section of the next level, `SPACESHOOTER_CAPTURE_BOSS_HP=0.3` sets the boss to that share of its health to show later phases, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate.
 - **Graphics:** the outer rings use procedural models in `src/veyra/forms/frontier.rs`. Nightfall and Veyra use `src/veyra/forms.rs`. For imported models the source files are in `art/blender/` and the exported GLB models in `assets/models/`. A model is replaced by exporting a new `assets/models/<name>.glb`, with no code changes needed. Third-party assets are credited in [assets/CREDITS.md](assets/CREDITS.md).
+
+## Releases
+
+Push a version tag to build and publish a GitHub release for macOS (Apple
+Silicon `.dmg`), Windows (`.zip`) and Linux (`.tar.gz`):
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` builds each platform and runs
+`packaging/package.sh`, which also works locally after
+`cargo build --release` (`packaging/package.sh macos 0.2.0` writes `dist/`).
+Running the workflow by hand builds the packages without a release. The macOS
+app is only ad-hoc signed: the first time, open it with right-click > Open.
+
+The app icon is drawn by `tools/make_icon.py`, which writes
+`packaging/icon.png`, `icon.ico`, `AppIcon.icns` and the window icon
+`assets/icon/icon.png`.
 
 ## Structure
 

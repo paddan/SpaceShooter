@@ -12,6 +12,7 @@ use crate::audio::SoundCue;
 use crate::level::LEVELS;
 use crate::mechanics::lives::reset_run;
 use crate::mechanics::score::HighScore;
+use crate::mechanics::difficulty::Difficulty;
 use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
 use crate::state::AppState;
 
@@ -31,11 +32,19 @@ enum MenuChoice {
     #[default]
     Start,
     Level,
+    Difficulty,
+    Ai,
     Quit,
 }
 
 impl MenuChoice {
-    const ORDER: [MenuChoice; 3] = [MenuChoice::Start, MenuChoice::Level, MenuChoice::Quit];
+    const ORDER: [MenuChoice; 5] = [
+        MenuChoice::Start,
+        MenuChoice::Level,
+        MenuChoice::Difficulty,
+        MenuChoice::Ai,
+        MenuChoice::Quit,
+    ];
 
     /// The choice `step` places down the list, wrapping around.
     fn moved(self, step: i32) -> Self {
@@ -69,6 +78,20 @@ impl ChosenLevel {
 struct LevelName {
     /// Drawn as the level button (with arrows) rather than the subtitle.
     button: bool,
+}
+
+/// Text that shows the chosen difficulty: the button, or the line explaining it.
+#[derive(Component)]
+struct DifficultyName {
+    button: bool,
+}
+
+fn difficulty_text(difficulty: Difficulty, button: bool) -> String {
+    if button {
+        format!("Difficulty   <  {}  >", difficulty.name())
+    } else {
+        difficulty.summary()
+    }
 }
 
 fn level_text(level: ChosenLevel, button: bool) -> String {
@@ -105,7 +128,9 @@ fn spawn_menu(
     mut selection: ResMut<MenuSelection>,
     models: Res<ModelLibrary>,
     high: Res<HighScore>,
+    board: Res<crate::mechanics::leaderboard::Leaderboard>,
     level: Res<ChosenLevel>,
+    difficulty: Res<Difficulty>,
 ) {
     let level = *level;
     *selection = MenuSelection::default();
@@ -189,6 +214,8 @@ fn spawn_menu(
                         for (choice, title) in [
                             (MenuChoice::Start, "Start game".to_string()),
                             (MenuChoice::Level, level_text(level, true)),
+                            (MenuChoice::Difficulty, difficulty_text(*difficulty, true)),
+                            (MenuChoice::Ai, "AI pilot".to_string()),
                             (MenuChoice::Quit, "Quit".to_string()),
                         ] {
                             let mut button = buttons.spawn((
@@ -209,6 +236,8 @@ fn spawn_menu(
                             button.observe(click_button);
                             if choice == MenuChoice::Level {
                                 button.with_child((label(title, 19.0, TEXT), LevelName { button: true }));
+                            } else if choice == MenuChoice::Difficulty {
+                                button.with_child((label(title, 19.0, TEXT), DifficultyName { button: true }));
                             } else {
                                 button.with_child(label(title, 19.0, TEXT));
                             }
@@ -223,9 +252,14 @@ fn spawn_menu(
                         ..default()
                     },))
                     .with_children(|details| {
+                        details.spawn((label(difficulty_text(*difficulty, false), 14.0, MUTED), DifficultyName { button: false }));
                         details.spawn(label(format!("BEST SCORE  {:06}", high.0), 16.0, SAND));
                         details.spawn(label("Enter / A to select   Left / Right to pick the level", 14.0, MUTED));
                     });
+
+                panel.spawn(Node::default()).with_children(|table| {
+                    super::leaderboard::spawn_table(table, &board, 5, None, 15.0);
+                });
             });
         });
 }
@@ -264,16 +298,23 @@ fn click_button(
 
 #[allow(clippy::too_many_arguments)]
 fn menu_input(
+    mut ai: ResMut<super::ai::Editor>,
+    session: Option<Res<crate::playtest::Session>>,
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     hovered: Query<(&Hovered, &MenuChoice), Changed<Hovered>>,
     mut selection: ResMut<MenuSelection>,
     mut level: ResMut<ChosenLevel>,
+    mut difficulty: ResMut<Difficulty>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut sound: MessageWriter<SoundCue>,
 ) {
+    if ai.open {
+        selection.clicked = None;
+        return;
+    }
     for (hover, choice) in &hovered {
         if hover.get() {
             selection.active = *choice;
@@ -290,15 +331,15 @@ fn menu_input(
     if pressed(&[KeyCode::ArrowDown, KeyCode::KeyS, KeyCode::Tab], &[GamepadButton::DPadDown]) {
         selection.active = selection.active.moved(1);
     }
-    let mut step = 0;
-    if selection.active == MenuChoice::Level {
-        if pressed(&[KeyCode::ArrowLeft, KeyCode::KeyA], &[GamepadButton::DPadLeft]) {
-            step -= 1;
-        }
-        if pressed(&[KeyCode::ArrowRight, KeyCode::KeyD], &[GamepadButton::DPadRight]) {
-            step += 1;
-        }
+    let mut horizontal = 0;
+    if pressed(&[KeyCode::ArrowLeft, KeyCode::KeyA], &[GamepadButton::DPadLeft]) {
+        horizontal -= 1;
     }
+    if pressed(&[KeyCode::ArrowRight, KeyCode::KeyD], &[GamepadButton::DPadRight]) {
+        horizontal += 1;
+    }
+    let mut step = if selection.active == MenuChoice::Level { horizontal } else { 0 };
+    let mut harder = if selection.active == MenuChoice::Difficulty { horizontal } else { 0 };
 
     let mut selected = false;
     let select = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
@@ -315,18 +356,40 @@ fn menu_input(
         match choice {
             MenuChoice::Start => next.set(AppState::Playing),
             MenuChoice::Level => step += 1,
+            MenuChoice::Difficulty => harder += 1,
+            MenuChoice::Ai => ai.show(session.is_some()),
             MenuChoice::Quit => {
                 exit.write(AppExit::Success);
             }
         }
     }
 
+    if harder != 0 {
+        if !selected {
+            sound.write(SoundCue::Menu);
+        }
+        *difficulty = difficulty.moved(harder);
+        commands.queue(crate::mechanics::difficulty::apply_to_run);
+    }
     if step != 0 {
         if !selected {
             sound.write(SoundCue::Menu);
         }
         *level = level.moved(step);
         commands.queue(apply_chosen_level);
+    }
+}
+
+/// Keeps the difficulty texts in step with the chosen difficulty.
+fn show_difficulty(difficulty: Res<Difficulty>, mut texts: Query<(&DifficultyName, &mut Text)>) {
+    if !difficulty.is_changed() {
+        return;
+    }
+    for (name, mut text) in &mut texts {
+        let wanted = difficulty_text(*difficulty, name.button);
+        if text.0 != wanted {
+            text.0 = wanted;
+        }
     }
 }
 
@@ -378,6 +441,7 @@ pub(super) struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
+        super::ai::register(app, menu_input);
         app.init_resource::<MenuSelection>()
             .init_resource::<ChosenLevel>()
             .add_systems(
@@ -387,7 +451,7 @@ impl Plugin for MenuPlugin {
             .add_systems(OnExit(AppState::Menu), despawn_menu)
             .add_systems(
                 Update,
-                (position_menu_ship, (menu_input, style_buttons, show_chosen_level).chain())
+                (position_menu_ship, (menu_input, style_buttons, show_chosen_level, show_difficulty).chain())
                     .run_if(in_state(AppState::Menu)),
             );
     }
@@ -420,9 +484,50 @@ mod tests {
     }
 
     #[test]
-    fn the_level_button_picks_the_level_the_run_starts_in() {
+    fn the_difficulty_button_sets_lives_and_score_for_the_run() {
+        use crate::mechanics::{lives::Lives, score::Score};
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.update();
+        let press = |app: &mut App| {
+            let world = app.world_mut();
+            let (button, _) = world
+                .query::<(Entity, &MenuChoice)>()
+                .iter(world)
+                .find(|(_, choice)| **choice == MenuChoice::Difficulty)
+                .unwrap();
+            world.trigger(Activate { entity: button });
+            app.update();
+            app.update();
+        };
+        assert_eq!(*app.world().resource::<Difficulty>(), Difficulty::Normal);
+        press(&mut app);
+        press(&mut app);
+        assert_eq!(*app.world().resource::<Difficulty>(), Difficulty::Insane);
+        assert_eq!(app.world().resource::<Lives>().0, 1);
+        assert_eq!(app.world().resource::<Score>().scale, 2.5);
+        let world = app.world_mut();
+        let texts: Vec<String> = world
+            .query_filtered::<&Text, With<DifficultyName>>()
+            .iter(world)
+            .map(|t| t.0.clone())
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("INSANE")), "{texts:?}");
+        press(&mut app);
+        assert_eq!(*app.world().resource::<Difficulty>(), Difficulty::Coward);
+        assert_eq!(app.world().resource::<Lives>().0, 5);
+    }
+
+    #[test]
+    fn the_level_button_picks_the_level_the_run_starts_in() {
+        let mut app = App::new();
+        // Fixed 50 ms frames run the fixed systems every update, independent of machine
+        // load, so a level picked without LevelPlugin's clock is always exercised.
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(50),
+            ));
         app.update();
         app.update();
         let press = |app: &mut App, wanted: MenuChoice| {

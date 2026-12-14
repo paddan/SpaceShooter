@@ -1,3 +1,6 @@
+// No console window behind the game in Windows release builds.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, VideoModeSelection, WindowMode, WindowResolution};
 
@@ -5,6 +8,7 @@ use space_shooter::GamePlugin;
 use space_shooter::level::LevelPlugin;
 
 fn main() {
+    space_shooter::mechanics::score::migrate_legacy_data();
     let mut app = App::new();
     app
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -17,8 +21,14 @@ fn main() {
                 ..default()
             }),
             ..default()
+        }).set(AssetPlugin {
+            // The same root the level files come from, so an app bundle
+            // (assets in Contents/Resources) or a loose build both work.
+            file_path: space_shooter::level::asset_base_dir().join("assets").to_string_lossy().into_owned(),
+            ..default()
         }))
         .add_plugins(GamePlugin)
+        .add_plugins(space_shooter::window_icon::WindowIconPlugin)
         // Read the mouse buttons from the hardware state: Bevy's event path
         // delivers quick clicks late on macOS.
         .insert_resource(space_shooter::input::PollMouseHardware)

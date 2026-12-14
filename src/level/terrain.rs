@@ -254,7 +254,9 @@ impl Plugin for TerrainPlugin {
             FixedUpdate,
             terrain_crash
                 .in_set(GameSet::Collision)
-                .run_if(resource_exists::<TerrainProfile>),
+                // A level picked in the menu builds the profile before LevelPlugin's clock exists.
+                .run_if(resource_exists::<TerrainProfile>)
+                .run_if(resource_exists::<LevelClock>),
         );
     }
 }

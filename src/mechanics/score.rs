@@ -17,6 +17,8 @@ use crate::state::AppState;
 pub struct Score {
     pub points: u64,
     pub multiplier: f32,
+    /// Fixed for the run by the difficulty; never reset by hits.
+    pub scale: f32,
 }
 
 impl Default for Score {
@@ -24,14 +26,15 @@ impl Default for Score {
         Self {
             points: 0,
             multiplier: 1.0,
+            scale: 1.0,
         }
     }
 }
 
-/// Adds an award scaled by the current multiplier, rounded to the nearest
-/// whole point.
+/// Adds an award scaled by the current multiplier and the difficulty, rounded
+/// to the nearest whole point.
 pub fn add_score(score: &mut Score, base: u32) {
-    score.points += (base as f32 * score.multiplier).round() as u64;
+    score.points += (base as f32 * score.multiplier * score.scale).round() as u64;
 }
 
 /// The best score ever recorded.
@@ -60,15 +63,45 @@ impl Default for HighScorePath {
     }
 }
 
-/// Path of the high score file: `~/Library/Application Support/SpaceShooter/highscore.ron`.
-pub fn high_score_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Library")
-        .join("Application Support")
-        .join("SpaceShooter")
-        .join("highscore.ron")
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The player's saved data: high score, leaderboard and AI profiles.
+pub fn data_dir() -> PathBuf {
+    home().join(".space_shooter")
+}
+
+/// Path of the high score file: `~/.space_shooter/highscore.ron`.
+pub fn high_score_path() -> PathBuf {
+    data_dir().join("highscore.ron")
+}
+
+/// Moves saved data from the old `~/Library/Application Support/SpaceShooter`
+/// folder into [`data_dir`]. A file that already exists in the new place wins.
+pub fn migrate_legacy_data() {
+    migrate_files(
+        &home().join("Library/Application Support/SpaceShooter"),
+        &data_dir(),
+    );
+}
+
+fn migrate_files(old: &Path, new: &Path) {
+    for name in ["highscore.ron", "leaderboard.ron", "ai-profiles.json"] {
+        let (from, to) = (old.join(name), new.join(name));
+        if !from.is_file() || to.exists() {
+            continue;
+        }
+        let moved = std::fs::create_dir_all(new)
+            .and_then(|_| std::fs::rename(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(|_| ())));
+        match moved {
+            // Runs before Bevy's logger starts.
+            Ok(()) => eprintln!("Moved {} to {}", from.display(), to.display()),
+            Err(error) => eprintln!("Could not move {}: {error}", from.display()),
+        }
+    }
 }
 
 /// Reads the high score, returning zero when the file is missing or corrupt.
@@ -109,13 +142,14 @@ pub struct NewHighScore(pub bool);
 
 /// Saves the run's score when it beats the record. Runs as a run ends, before
 /// a continue resets the score, so game overs count as well as victories.
-pub fn record_high_score(
+pub(crate) fn record_high_score(
+    ai: Option<Res<crate::ui::ai::Flight>>,
     score: Res<Score>,
     path: Res<HighScorePath>,
     mut high: ResMut<HighScore>,
     mut new_record: ResMut<NewHighScore>,
 ) {
-    new_record.0 = score.points > high.0;
+    new_record.0 = ai.is_none() && score.points > high.0;
     if new_record.0 {
         high.0 = score.points;
         if let Err(error) = save_high_score(&path.0, high.0) {
@@ -148,10 +182,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_files_move_once_without_overwriting() {
+        let root = std::env::temp_dir().join(format!("ss-migrate-{}", std::process::id()));
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("highscore.ron"), "7").unwrap();
+        std::fs::write(old.join("ai-profiles.json"), "old").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("ai-profiles.json"), "new").unwrap();
+        migrate_files(&old, &new);
+        assert_eq!(std::fs::read_to_string(new.join("highscore.ron")).unwrap(), "7");
+        assert!(!old.join("highscore.ron").exists());
+        assert_eq!(std::fs::read_to_string(new.join("ai-profiles.json")).unwrap(), "new");
+        assert!(!new.join("leaderboard.ron").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn score_uses_multiplier() {
         let mut score = Score {
             points: 0,
             multiplier: 2.5,
+            ..default()
         };
         add_score(&mut score, 100);
         assert_eq!(score.points, 250);

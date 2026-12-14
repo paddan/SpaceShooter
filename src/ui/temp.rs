@@ -19,6 +19,7 @@ use crate::core::PlanePos;
 use crate::mechanics::parry::{PARRY_COST, ParryFired, ParryState};
 use crate::mechanics::perks::{Perk, PerkChosen, PerkPickup, Perks, ShieldBroken};
 use crate::mechanics::powerups::{GRAZE_POWERUP_GAIN, PowerupCollected, PowerupKind};
+use crate::mechanics::leaderboard::{LastPlacement, Leaderboard, record_run};
 use crate::mechanics::score::{NewHighScore, Score, record_high_score};
 use crate::mechanics::wingmen::{WingmanLost, WingmanRescued};
 use crate::state::AppState;
@@ -545,6 +546,8 @@ fn spawn_game_over_overlay(
     mut commands: Commands,
     score: Res<Score>,
     record: Res<NewHighScore>,
+    board: Res<Leaderboard>,
+    placement: Res<LastPlacement>,
     mut age: ResMut<EndScreenAge>,
 ) {
     info!("Game over — final score {}", score.points);
@@ -555,6 +558,8 @@ fn spawn_game_over_overlay(
         "GAME OVER",
         score.points,
         record.0,
+        &board,
+        placement.0,
         "Enter / A  continue from this section\nEsc / B  title screen",
     );
 }
@@ -563,6 +568,8 @@ fn spawn_victory_overlay(
     mut commands: Commands,
     score: Res<Score>,
     record: Res<NewHighScore>,
+    board: Res<Leaderboard>,
+    placement: Res<LastPlacement>,
     mut age: ResMut<EndScreenAge>,
 ) {
     info!("Victory — final score {}", score.points);
@@ -573,6 +580,8 @@ fn spawn_victory_overlay(
         "VICTORY",
         score.points,
         record.0,
+        &board,
+        placement.0,
         "Enter / A  title screen",
     );
 }
@@ -583,6 +592,8 @@ fn spawn_end_overlay(
     title: &str,
     score: u64,
     new_record: bool,
+    board: &Leaderboard,
+    placement: Option<usize>,
     prompt: &str,
 ) {
     commands
@@ -612,6 +623,14 @@ fn spawn_end_overlay(
             if new_record {
                 overlay.spawn((Text::new("NEW HIGH SCORE"), text_font(24.0), TextColor(SAND)));
             }
+            if let Some(rank) = placement {
+                overlay.spawn((
+                    Text::new(format!("RANK {} OF {}", rank + 1, board.entries.len())),
+                    text_font(22.0),
+                    TextColor(SAND),
+                ));
+            }
+            super::leaderboard::spawn_table(overlay, board, 5, placement, 18.0);
             overlay.spawn((
                 Text::new(prompt),
                 text_font(22.0),
@@ -637,7 +656,6 @@ enum EndChoice {
     Back,
 }
 
-#[cfg(all(unix, feature = "mcp"))]
 pub(crate) fn end_screen_ready(world: &World) -> bool {
     world.get_resource::<EndScreenAge>().is_some_and(|age| age.0 >= END_SCREEN_INPUT_DELAY)
 }
@@ -721,11 +739,11 @@ impl Plugin for TempUiPlugin {
             .add_systems(OnExit(AppState::Paused), despawn_pause_overlay)
             .add_systems(
                 OnEnter(AppState::GameOver),
-                spawn_game_over_overlay.after(record_high_score),
+                spawn_game_over_overlay.after(record_high_score).after(record_run),
             )
             .add_systems(
                 OnEnter(AppState::Victory),
-                spawn_victory_overlay.after(record_high_score),
+                spawn_victory_overlay.after(record_high_score).after(record_run),
             )
             .add_systems(OnExit(AppState::GameOver), despawn_end_overlays)
             .add_systems(OnExit(AppState::Victory), despawn_end_overlays)
@@ -803,6 +821,38 @@ mod tests {
     fn press_after_delay(app: &mut App, code: KeyCode) {
         app.world_mut().resource_mut::<EndScreenAge>().0 = END_SCREEN_INPUT_DELAY;
         tap(app, code);
+    }
+
+    #[test]
+    fn ended_runs_join_the_leaderboard_and_show_their_rank() {
+        use crate::mechanics::leaderboard::{leaderboard_path, load};
+        let (mut app, path) = app_with_score_file("leaderboard");
+        let board_path = leaderboard_path(&path);
+        enter(&mut app, AppState::Playing);
+        app.world_mut().resource_mut::<Score>().points = 300;
+        enter(&mut app, AppState::GameOver);
+        app.update();
+        enter(&mut app, AppState::Menu);
+        enter(&mut app, AppState::Playing);
+        app.world_mut().resource_mut::<Score>().points = 900;
+        enter(&mut app, AppState::Victory);
+        app.update();
+        assert_eq!(app.world().resource::<LastPlacement>().0, Some(0));
+        let saved = load(&board_path);
+        let scores: Vec<u64> = saved.entries.iter().map(|e| e.score).collect();
+        assert_eq!(scores, [900, 300]);
+        assert!(saved.entries.iter().all(|e| e.pilot == "Player" && !e.ai));
+        assert!(saved.entries[0].victory && !saved.entries[1].victory);
+        let world = app.world_mut();
+        let texts: Vec<String> = world
+            .query::<&Text>()
+            .iter(world)
+            .map(|t| t.0.clone())
+            .collect();
+        assert!(texts.iter().any(|t| t == "RANK 1 OF 2"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "LEADERBOARD"));
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(board_path).ok();
     }
 
     #[test]

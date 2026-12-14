@@ -481,6 +481,15 @@ impl Poacher {
         }
     }
 
+    /// Seconds until the beam burns: zero while firing, `None` when not aiming.
+    pub fn fires_in(&self) -> Option<f32> {
+        match self.state {
+            SnipeState::Aiming { since, .. } => Some((self.def.aim - since).max(0.0)),
+            SnipeState::Firing { .. } => Some(0.0),
+            _ => None,
+        }
+    }
+
     /// Steps the cycle by `dt`.
     pub fn step(&mut self, dt: f32, ship: Option<Vec2>, muzzle: Vec2) {
         let def = self.def;

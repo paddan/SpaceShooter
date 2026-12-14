@@ -4,6 +4,7 @@
 // argument lists and nested query types are the norm, not a smell.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+mod ai;
 mod audio;
 pub mod boss;
 pub mod combat;
@@ -14,7 +15,6 @@ pub mod hunters;
 pub mod input;
 pub mod level;
 pub mod mechanics;
-#[cfg(all(unix, feature = "mcp"))]
 pub mod playtest;
 pub mod player;
 pub mod render;
@@ -22,6 +22,7 @@ pub mod state;
 pub mod tactics;
 pub mod ui;
 mod veyra;
+pub mod window_icon;
 
 use std::time::Duration;
 
@@ -74,6 +75,7 @@ impl Plugin for GamePlugin {
             ui::TempUiPlugin,
         ));
 
+        playtest::register(app);
         app.init_state::<AppState>()
             .configure_sets(
                 FixedUpdate,

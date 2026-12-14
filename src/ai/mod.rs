@@ -1,0 +1,652 @@
+//! Model profiles and one tactical intent per inference. A local pilot flies in between.
+mod memory;
+pub(crate) mod pilot;
+mod rules;
+pub(crate) use memory::Memory;
+pub(crate) use pilot::Intent;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Provider {
+    Ollama,
+    Omlx,
+    LmStudio,
+    OpenAi,
+    Compatible,
+    Anthropic,
+}
+
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::Omlx => "oMLX",
+            Self::LmStudio => "LM Studio",
+            Self::OpenAi => "OpenAI",
+            Self::Compatible => "Custom / OpenAI compatible",
+            Self::Anthropic => "Anthropic",
+        }
+    }
+    /// Short lowercase prefix used in automatic profile names.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::Omlx => "omlx",
+            Self::LmStudio => "lmstudio",
+            Self::OpenAi => "openai",
+            Self::Compatible => "custom",
+            Self::Anthropic => "anthropic",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Ollama => Self::Omlx,
+            Self::Omlx => Self::LmStudio,
+            Self::LmStudio => Self::OpenAi,
+            Self::OpenAi => Self::Compatible,
+            Self::Compatible => Self::Anthropic,
+            Self::Anthropic => Self::Ollama,
+        }
+    }
+    pub fn preset(self) -> Profile {
+        let (endpoint, key_env, model) = match self {
+            Self::Ollama => ("http://localhost:11434/v1", "", ""),
+            Self::Omlx => ("http://127.0.0.1:8000/v1", "", ""),
+            Self::LmStudio => ("http://localhost:1234/v1", "", ""),
+            Self::OpenAi => (
+                "https://api.openai.com/v1",
+                "OPENAI_API_KEY",
+                "gpt-4.1-mini",
+            ),
+            Self::Compatible => ("", "", ""),
+            Self::Anthropic => (
+                "https://api.anthropic.com",
+                "ANTHROPIC_API_KEY",
+                "claude-sonnet-4-6",
+            ),
+        };
+        Profile {
+            name: String::new(),
+            provider: self,
+            endpoint: endpoint.into(),
+            key_env: key_env.into(),
+            model: model.into(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Profile {
+    pub name: String,
+    pub provider: Provider,
+    pub model: String,
+    pub endpoint: String,
+    pub key_env: String,
+}
+
+fn secret_or_control(s: &str) -> bool {
+    s.chars().any(char::is_control) || s.starts_with("sk-") || s.contains("/sk-")
+}
+
+impl Profile {
+    /// `provider/model`, cut to the 64-byte name limit. Empty while no model is set.
+    pub fn auto_name(&self) -> String {
+        if self.model.is_empty() {
+            return String::new();
+        }
+        let mut name = format!("{}/{}", self.provider.slug(), self.model);
+        let mut end = name.len().min(64);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        name
+    }
+
+    /// True while the name is blank or still the automatic one, so it may follow the model.
+    pub fn has_auto_name(&self) -> bool {
+        self.name.is_empty() || self.name == self.auto_name()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty()
+            || self.name.len() > 64
+            || self.model.is_empty()
+            || self.model.len() > 160
+        {
+            return Err("Enter a profile name (1-64 bytes) and model ID (1-160 bytes).".into());
+        }
+        if [&self.name, &self.model]
+            .into_iter()
+            .any(|s| secret_or_control(s))
+        {
+            return Err("Remove control characters or API keys from the profile.".into());
+        }
+        self.validate_server()
+    }
+
+    /// Checks only what is needed to contact the server: base URL and key variable.
+    pub fn validate_server(&self) -> Result<(), String> {
+        if [&self.endpoint, &self.key_env]
+            .into_iter()
+            .any(|s| secret_or_control(s))
+        {
+            return Err("Remove control characters or API keys from the profile.".into());
+        }
+        let env = &self.key_env;
+        if !env.is_empty()
+            && (env.len() > 96
+                || env.starts_with(|c: char| c.is_ascii_digit())
+                || !env.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return Err("Enter an environment variable name only. Never paste a key.".into());
+        }
+        let url = url::Url::parse(&self.endpoint)
+            .map_err(|_| "Enter the server base URL including http:// or https://.")?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if self.endpoint.len() > 512
+            || self.endpoint.contains(['@', '\\'])
+            || self.endpoint.chars().any(char::is_whitespace)
+            || url.host().is_none()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !(url.scheme() == "https" || (local && url.scheme() == "http"))
+        {
+            return Err("Use HTTPS or local HTTP. Remove credentials, query and fragment.".into());
+        }
+        Ok(())
+    }
+
+    /// API root that routes such as `/models` are appended to.
+    fn api_root(&self) -> String {
+        let base = self.endpoint.trim_end_matches('/');
+        if self.provider == Provider::Anthropic && !base.ends_with("/v1") {
+            format!("{base}/v1")
+        } else {
+            base.into()
+        }
+    }
+
+    /// Version and credential headers. The key is read from the environment at call time.
+    fn headers(&self) -> Result<Vec<(&'static str, ureq::http::HeaderValue)>, String> {
+        let anthropic = self.provider == Provider::Anthropic;
+        let mut headers = Vec::new();
+        if anthropic {
+            headers.push((
+                "anthropic-version",
+                ureq::http::HeaderValue::from_static("2023-06-01"),
+            ));
+        }
+        if !self.key_env.is_empty() {
+            let key = std::env::var(&self.key_env)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or("Key variable missing. Set it before launching the game.")?;
+            let (header, value) = if anthropic {
+                ("x-api-key", key)
+            } else {
+                ("Authorization", format!("Bearer {key}"))
+            };
+            let mut secret =
+                ureq::http::HeaderValue::from_str(&value).map_err(|_| "Invalid API key format.")?;
+            secret.set_sensitive(true);
+            headers.push((header, secret));
+        }
+        Ok(headers)
+    }
+}
+
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Profiles {
+    pub entries: Vec<Profile>,
+    pub selected: usize,
+}
+
+impl Profiles {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let error = "Cannot read profiles. Check ai-profiles.json before saving.";
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err(error.into()),
+        };
+        let profiles: Self = serde_json::from_slice(&data).map_err(|_| error)?;
+        if profiles.selected >= profiles.entries.len()
+            || profiles.entries.iter().any(|p| p.validate().is_err())
+        {
+            return Err(error.into());
+        }
+        Ok(profiles)
+    }
+
+    pub fn save(&mut self, path: &Path, index: usize, profile: Profile) -> Result<(), String> {
+        profile.validate()?;
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(i, p)| i != index && p.name == profile.name)
+        {
+            return Err("Choose a unique profile name.".into());
+        }
+        let mut next = self.clone();
+        if index == next.entries.len() {
+            next.entries.push(profile)
+        } else {
+            next.entries[index] = profile
+        }
+        next.selected = index;
+        let error = "Cannot save profiles in ~/.space_shooter.";
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::create_dir_all(path.parent().ok_or(error)?).map_err(|_| error)?;
+        std::fs::write(&temp, serde_json::to_vec_pretty(&next).map_err(|_| error)?)
+            .map_err(|_| error)?;
+        std::fs::rename(temp, path).map_err(|_| error)?;
+        *self = next;
+        Ok(())
+    }
+}
+
+const PROMPT: &str = r#"You are the tactician for a side-scrolling arcade shooter. A local autopilot flies the ship in real time: it dodges bullets, enemies and terrain, aims, fires and collects pickups. It follows your intent until your next answer, about once a second. Return only one JSON object like {"x":0,"y":0,"hunt":0.8,"pickups":true,"fire":true,"parry":true,"loadout":null,"perk":null,"gate":null}. Omitted fields keep their defaults. x -1..1 is the preferred horizontal line: -1 far back (safest, most time to react), 1 forward (kills faster, riskier). y -1..1 is the altitude to hold when not hunting, down to up. hunt 0..1 is how strongly to line up with the nearest enemy instead of holding y. pickups: detour for safe pickups. fire false lets weapon heat cool. parry allows a parry when a bullet is about to hit and the meter allows it. loadout: exact name from loadouts to equip, null keeps the current one. perk: exact name from perks_owned to equip, null keeps it. gate: perk name to take from the badges in pickups; the pilot steers into it and around the other two, null takes whatever is safe. The field is +/-16 by +/-9, enemies come from the right, terrain rows are [x,ground,ceiling] and intent is your current plan. history lists your recent plans, oldest first, with how long each ran and how score, lives, weapon level, graze meter, multiplier and perks changed meanwhile; learn from it and change what is not working. Hold back and lower hunt when bullets are dense or lives are low; push forward and hunt when the screen is quiet or a boss is weak; pick loadouts that suit the enemy formation."#;
+
+fn system_prompt() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| format!("{PROMPT}\n\n{}", rules::rules()))
+}
+
+fn parse_intent(text: &str) -> Result<Intent, String> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(text);
+    let intent: Intent =
+        serde_json::from_str(text).map_err(|_| "Model did not return a valid JSON plan.")?;
+    if !intent.is_valid() {
+        return Err("Plan outside limits. Use x and y -1 to 1 and hunt 0 to 1.".into());
+    }
+    Ok(intent)
+}
+
+fn http_error(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(507) => {
+            "Server out of capacity. Check model memory requirements.".into()
+        }
+        ureq::Error::StatusCode(code) => {
+            format!("Server returned HTTP {code}. Check URL, key and model.")
+        }
+        ureq::Error::Timeout(_) => {
+            "Model timed out. Check the server or try a faster model.".into()
+        }
+        _ => "Could not reach model or read response. Check URL and server.".into(),
+    }
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .proxy(None)
+        .timeout_global(Some(timeout))
+        .timeout_connect(Some(timeout.min(Duration::from_secs(5))))
+        .build()
+        .into()
+}
+
+fn read_json(mut res: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Value, String> {
+    if !res.status().is_success() {
+        return Err("Use a direct API endpoint. Redirects are disabled.".into());
+    }
+    let bytes = res
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(http_error)?;
+    serde_json::from_slice(&bytes).map_err(|_| "Expected a JSON response from the server.".into())
+}
+
+/// Model IDs the server offers, sorted. Only IDs that could be saved in a profile are kept.
+pub(crate) fn list_models(p: &Profile, timeout: Duration) -> Result<Vec<String>, String> {
+    p.validate_server()?;
+    let query = if p.provider == Provider::Anthropic {
+        "?limit=1000"
+    } else {
+        ""
+    };
+    let mut req = agent(timeout).get(format!("{}/models{query}", p.api_root()));
+    for (name, value) in p.headers()? {
+        req = req.header(name, value);
+    }
+    let result = read_json(req.call().map_err(http_error)?, 1024 * 1024)?;
+    let list = result["data"]
+        .as_array()
+        .or_else(|| result["models"].as_array())
+        .ok_or("Server did not return a model list.")?;
+    let mut ids: Vec<String> = list
+        .iter()
+        .filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
+        .filter(|id| !id.is_empty() && id.len() <= 160 && !secret_or_control(id))
+        .map(str::to_owned)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.truncate(500);
+    if ids.is_empty() {
+        return Err("Server returned no models.".into());
+    }
+    Ok(ids)
+}
+
+// Never interpolate credentials, raw responses or transport errors into UI/logs.
+pub(crate) fn decide(
+    p: &Profile,
+    mut snapshot: Value,
+    timeout: Duration,
+) -> Result<Intent, String> {
+    p.validate()?;
+    for (field, limit) in [("enemies", 8), ("bullets", 12), ("pickups", 6), ("lasers", 4)] {
+        if let Some(list) = snapshot[field].as_array_mut() {
+            list.truncate(limit)
+        }
+    }
+    // The pilot needs fine terrain; the tactician only needs its shape.
+    if let Some(rows) = snapshot["terrain"].as_array_mut() {
+        let mut i = 0;
+        rows.retain(|_| {
+            i += 1;
+            i % 4 == 1
+        });
+    }
+    let anthropic = p.provider == Provider::Anthropic;
+    let route = if anthropic {
+        "/messages"
+    } else {
+        "/chat/completions"
+    };
+    let message = json!({"role":"user","content":snapshot.to_string()});
+    let mut body = if anthropic {
+        // Mark the fixed system prompt cacheable. Anthropic ignores this below its minimum size.
+        let system =
+            json!([{"type":"text","text":system_prompt(),"cache_control":{"type":"ephemeral"}}]);
+        json!({"model":p.model,"system":system,"max_tokens":256,"messages":[message]})
+    } else {
+        json!({"model":p.model,"messages":[{"role":"system","content":system_prompt()},message],"stream":false})
+    };
+    if p.provider == Provider::Omlx {
+        body["max_tokens"] = json!(192);
+        body["chat_template_kwargs"] = json!({"enable_thinking":false});
+        body["temperature"] = json!(0.1);
+    }
+    let mut req = agent(timeout)
+        .post(format!("{}{route}", p.api_root()))
+        .header("Content-Type", "application/json");
+    for (name, value) in p.headers()? {
+        req = req.header(name, value);
+    }
+    let result = read_json(req.send(body.to_string()).map_err(http_error)?, 256 * 1024)?;
+    let text = if anthropic {
+        result["content"]
+            .as_array()
+            .and_then(|blocks| blocks.iter().find_map(|b| b["text"].as_str()))
+    } else {
+        result["choices"][0]["message"]["content"].as_str()
+    };
+    parse_intent(text.ok_or("No text returned. Check model and provider.")?)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn fixture(provider: Provider) -> Profile {
+        let mut p = provider.preset();
+        p.name = "Test".into();
+        p.model = "test-model".into();
+        p.key_env.clear();
+        p
+    }
+
+    #[test]
+    fn profiles_round_trip_without_credentials() {
+        let path =
+            std::env::temp_dir().join(format!("ss-profiles-test-{}.json", std::process::id()));
+        let mut profiles = Profiles::default();
+        let mut p = fixture(Provider::OpenAi);
+        p.key_env = "EXAMPLE_AI_KEY".into();
+        profiles.save(&path, 0, p.clone()).unwrap();
+        assert!(profiles.save(&path, 1, p.clone()).is_err());
+        let mut other = fixture(Provider::Omlx);
+        other.name = "Local".into();
+        profiles.save(&path, 1, other.clone()).unwrap();
+        let loaded = Profiles::load(&path).unwrap();
+        assert_eq!(loaded.selected, 1);
+        assert!(loaded.entries == [p.clone(), other]);
+        for bad in [
+            "https://user:key@example.test",
+            "https://example.test?token=x",
+            "file:///tmp",
+            "http://example.test",
+            "https://example.test#key",
+        ] {
+            p.endpoint = bad.into();
+            assert!(profiles.save(&path, 0, p.clone()).is_err());
+        }
+        p.endpoint = "https://example.test".into();
+        p.key_env = "sk-an-example-key".into();
+        assert!(profiles.save(&path, 0, p).is_err());
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("sk-an-example-key")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn automatic_names_follow_provider_and_model() {
+        let mut p = Provider::OpenAi.preset();
+        assert_eq!(p.auto_name(), "openai/gpt-4.1-mini");
+        assert!(p.has_auto_name());
+        p.name = p.auto_name();
+        assert!(p.has_auto_name());
+        p.name = "Mine".into();
+        assert!(!p.has_auto_name());
+        p.model = "å".repeat(40);
+        let name = p.auto_name();
+        assert!(name.len() <= 64 && name.starts_with("openai/å"));
+        p.model.clear();
+        assert_eq!(p.auto_name(), "");
+    }
+
+    #[test]
+    fn reject_invalid_commands_and_never_echo_content() {
+        for text in [
+            r#"{"x":0,"y":0,"hunt":1.5}"#,
+            r#"{"x":-2,"y":0}"#,
+            r#"{"x":0,"y":0,"fire":true,"op":"start"}"#,
+            "secret-response",
+        ] {
+            assert!(!parse_intent(text).unwrap_err().contains(text));
+        }
+        let partial = parse_intent("```json\n{\"x\":-0.5,\"fire\":false}\n```").unwrap();
+        assert_eq!((partial.x, partial.fire, partial.hunt), (-0.5, false, 0.8));
+    }
+
+    pub(crate) fn server(
+        reply: Value,
+        delay: Duration,
+    ) -> (String, thread::JoinHandle<(String, Value)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            let len = headers
+                .to_lowercase()
+                .lines()
+                .find_map(|s| {
+                    s.strip_prefix("content-length: ")
+                        .map(|n| n.parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data).unwrap();
+            thread::sleep(delay);
+            let body = reply.to_string();
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            (
+                headers.to_lowercase(),
+                serde_json::from_slice(&data).unwrap_or(Value::Null),
+            )
+        });
+        (base, task)
+    }
+
+    #[test]
+    fn model_protocols_on_loopback() {
+        for provider in [
+            Provider::OpenAi,
+            Provider::Ollama,
+            Provider::LmStudio,
+            Provider::Omlx,
+            Provider::Compatible,
+            Provider::Anthropic,
+        ] {
+            let text = r#"{"x":0.5,"y":-1,"hunt":0.3,"fire":true}"#;
+            let anthropic = provider == Provider::Anthropic;
+            let response = if anthropic {
+                json!({"content":[{"type":"text","text":text}]})
+            } else {
+                json!({"choices":[{"message":{"content":text}}]})
+            };
+            let (base, task) = server(response, Duration::ZERO);
+            let mut p = fixture(provider);
+            p.endpoint = if anthropic {
+                base
+            } else {
+                format!("{base}/v1/")
+            };
+            // Cargo sets this public constant. No user credentials are consulted.
+            if anthropic || provider == Provider::OpenAi {
+                p.key_env = "CARGO_PKG_NAME".into();
+            }
+            let d = decide(&p, json!({"score":42}), Duration::from_secs(3)).unwrap();
+            assert_eq!((d.x, d.y, d.hunt, d.fire), (0.5, -1., 0.3, true));
+            let (headers, body) = task.join().unwrap();
+            assert_eq!(body["model"], "test-model");
+            assert!(body.to_string().contains("42"));
+            if anthropic {
+                assert!(headers.starts_with("post /v1/messages "));
+                assert!(headers.contains("anthropic-version: 2023-06-01"));
+                assert!(headers.contains("x-api-key: space_shooter"));
+                assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+                assert!(
+                    body["system"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("RULES.")
+                );
+            } else {
+                assert!(headers.starts_with("post /v1/chat/completions "));
+                assert!(
+                    body["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("RULES.")
+                );
+                assert_eq!(
+                    headers.contains("authorization: bearer space_shooter"),
+                    provider == Provider::OpenAi
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn model_lists_on_loopback() {
+        for provider in [Provider::Ollama, Provider::OpenAi, Provider::Anthropic] {
+            let anthropic = provider == Provider::Anthropic;
+            let reply = json!({"data":[
+                {"id":"zeta"},{"id":"alpha"},{"id":"alpha"},{"id":"bad\nid"},{"id":""},{"object":"x"}
+            ]});
+            let (base, task) = server(reply, Duration::ZERO);
+            let mut p = fixture(provider);
+            p.name.clear();
+            p.model.clear();
+            p.endpoint = if anthropic {
+                base
+            } else {
+                format!("{base}/v1/")
+            };
+            if provider != Provider::Ollama {
+                p.key_env = "CARGO_PKG_NAME".into();
+            }
+            let ids = list_models(&p, Duration::from_secs(3)).unwrap();
+            assert_eq!(ids, ["alpha", "zeta"]);
+            let (headers, _) = task.join().unwrap();
+            if anthropic {
+                assert!(headers.starts_with("get /v1/models?limit=1000 "));
+                assert!(headers.contains("x-api-key: space_shooter"));
+            } else {
+                assert!(headers.starts_with("get /v1/models "));
+                assert_eq!(
+                    headers.contains("authorization: bearer space_shooter"),
+                    provider == Provider::OpenAi
+                );
+            }
+        }
+        // Ollama's native shape lists names instead of ids.
+        let (base, task) = server(json!({"models":[{"name":"llama3:8b"}]}), Duration::ZERO);
+        let mut p = fixture(Provider::Ollama);
+        p.endpoint = base;
+        assert_eq!(
+            list_models(&p, Duration::from_secs(3)).unwrap(),
+            ["llama3:8b"]
+        );
+        task.join().unwrap();
+        let (base, task) = server(json!({"data":[]}), Duration::ZERO);
+        p.endpoint = base;
+        assert!(list_models(&p, Duration::from_secs(3)).is_err());
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn timeout_and_invalid_envelope_are_recoverable() {
+        for delay in [Duration::ZERO, Duration::from_millis(300)] {
+            let (base, task) = server(json!({"error":"private text"}), delay);
+            let mut p = fixture(Provider::Compatible);
+            p.endpoint = base;
+            let err = decide(&p, json!({}), Duration::from_millis(100)).unwrap_err();
+            assert!(!err.contains("private text"));
+            if !delay.is_zero() {
+                assert!(err.contains("timed out"), "{err}");
+            }
+            task.join().unwrap();
+        }
+    }
+}

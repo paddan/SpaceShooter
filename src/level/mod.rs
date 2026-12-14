@@ -115,7 +115,9 @@ pub(crate) fn enqueue_level_events(
     mut perks: Option<ResMut<crate::mechanics::perks::Perks>>,
     perk_assets: Option<Res<crate::mechanics::perks::PerkAssets>>,
     mut framing: Option<ResMut<crate::render::scene::CameraFraming>>,
+    difficulty: Option<Res<crate::mechanics::difficulty::Difficulty>>,
 ) {
+    let difficulty = difficulty.map_or_else(Default::default, |d| *d);
     // Replay the opening warning or boss exactly once after a checkpoint jump.
     let checkpoint_events = level.events.iter().filter(|event| {
         clock.t != 0.0
@@ -136,8 +138,9 @@ pub(crate) fn enqueue_level_events(
                 // One event is one swarm: all members share an id, and the
                 // wave's reward is the enemy definition's drop.
                 let reward = level.enemies.get(enemy).and_then(|def| def.drop);
-                let swarm = (*count > 0).then(|| swarms.register(*count, reward));
-                for i in 0..*count {
+                let count = difficulty.enemy_count(*count);
+                let swarm = (count > 0).then(|| swarms.register(count, reward));
+                for i in 0..count {
                     pending.0.push(PlannedSpawn {
                         t: clock.t + i as f32 * *interval,
                         enemy: enemy.clone(),
@@ -163,6 +166,7 @@ pub(crate) fn enqueue_level_events(
                     None => level.enemies.get(member).and_then(|def| def.drop),
                 };
                 let led = u32::from(leader.is_some());
+                let count = difficulty.enemy_count(*count);
                 let total = count + led;
                 let swarm = (total > 0).then(|| swarms.register(total, reward));
                 let flock = flocks.allocate();
@@ -175,7 +179,7 @@ pub(crate) fn enqueue_level_events(
                         flock: Some(FlockSlot { flock, leader: true, seed: 0.0 }),
                     });
                 }
-                for i in 0..*count {
+                for i in 0..count {
                     let slot = i + led;
                     pending.0.push(PlannedSpawn {
                         t: clock.t + slot as f32 * *interval,

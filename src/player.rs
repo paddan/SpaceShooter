@@ -176,7 +176,7 @@ fn cursor_to_playfield(camera: &Camera, transform: &GlobalTransform, cursor: Vec
 /// Steers towards a virtual pointer driven by relative motion while locked.
 /// The target stays on the playfield so motion past the edge is discarded.
 fn mouse_controls_player(
-    #[cfg(all(unix, feature = "mcp"))] session: Option<Res<crate::playtest::Session>>,
+    session: Option<Res<crate::playtest::Session>>,
     time: Res<Time<Fixed>>,
     mut state: ResMut<MouseControl>,
     windows: Query<(&Window, &CursorOptions), With<PrimaryWindow>>,
@@ -184,7 +184,6 @@ fn mouse_controls_player(
     cfg: Res<PlayerConfig>,
     mut players: Query<(&ActionState<Action>, &mut PlanePos), With<Player>>,
 ) {
-    #[cfg(all(unix, feature = "mcp"))]
     if session.is_some() {
         return;
     }

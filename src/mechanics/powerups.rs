@@ -463,6 +463,7 @@ mod tests {
         let mut score = Score {
             points: 0,
             multiplier: 2.0,
+            ..default()
         };
 
         apply_powerup(

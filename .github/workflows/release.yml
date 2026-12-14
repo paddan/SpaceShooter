@@ -1,0 +1,84 @@
+# Builds SpaceShooter for macOS, Windows and Linux and publishes a GitHub
+# release when a version tag (v1.2.3) is pushed. Run it by hand to build the
+# packages without a release; they are kept as workflow artifacts.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-14
+          - platform: windows
+            os: windows-latest
+          - platform: linux
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # Only the game's assets: the Blender sources under art/ are not needed.
+      - name: Fetch assets from LFS
+        run: git lfs pull --include="assets/**,packaging/**"
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-dev.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Linux libraries
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: packaging/package.sh ${{ matrix.platform }} "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpaceShooter-${{ matrix.platform }}
+          path: dist/SpaceShooter-*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "SpaceShooter ${GITHUB_REF_NAME#v}" \
+            --generate-notes

@@ -3,7 +3,9 @@
 //! Task 4 defines the data types; lives, score and the graze meter arrive in
 //! Task 7.
 
+pub mod difficulty;
 pub mod graze;
+pub mod leaderboard;
 pub mod lives;
 pub mod parry;
 pub mod perks;
@@ -22,6 +24,8 @@ impl Plugin for MechanicsPlugin {
         app.add_plugins((
             lives::LivesPlugin,
             score::ScorePlugin,
+            difficulty::DifficultyPlugin,
+            leaderboard::LeaderboardPlugin,
             graze::GrazePlugin,
             parry::ParryPlugin,
             perks::PerkPlugin,

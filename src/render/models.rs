@@ -144,9 +144,10 @@ pub fn model_path(name: &str) -> String {
     format!("{MODEL_DIR}/{name}.glb")
 }
 
-/// Filesystem path used to check whether a model file exists.
-pub fn model_file_path(name: &str) -> String {
-    format!("{MODEL_ROOT}/{name}.glb")
+/// Filesystem path used to check whether a model file exists, under the same
+/// root the asset server reads from.
+pub fn model_file_path(name: &str) -> std::path::PathBuf {
+    crate::level::asset_base_dir().join(format!("{MODEL_ROOT}/{name}.glb"))
 }
 
 /// Recolours a glb scene: every material's base colour is multiplied by

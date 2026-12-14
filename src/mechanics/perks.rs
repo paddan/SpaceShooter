@@ -203,6 +203,15 @@ impl Default for Perks {
 }
 
 impl Perks {
+    /// Equips the owned perk at `index`. False if out of range.
+    pub fn select(&mut self, index: usize) -> bool {
+        let ok = index < self.owned.len();
+        if ok {
+            self.selected = index;
+        }
+        ok
+    }
+
     pub fn active(&self) -> Option<Perk> {
         self.owned.get(self.selected).copied()
     }

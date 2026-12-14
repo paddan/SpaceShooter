@@ -681,22 +681,24 @@ fn enemy_fire(
     mut commands: Commands,
     mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos), With<InPlane>>,
     players: Query<&PlanePos, With<Player>>,
+    difficulty: Option<Res<crate::mechanics::difficulty::Difficulty>>,
 ) {
     let player = players.iter().next().map(|pos| pos.curr);
+    let pace = difficulty.map_or(1.0, |d| d.fire_interval());
 
     for (mut enemy, behaviour, pos) in &mut enemies {
         let Some(fire) = &behaviour.fire else {
             continue;
         };
 
-        let due = enemy.next_fire.unwrap_or(fire.start_delay);
+        let due = enemy.next_fire.unwrap_or(fire.start_delay * pace);
         if enemy.age + 1e-4 < due {
             continue;
         }
         // On time the cadence is kept exactly; a late shot (e.g. an enemy
         // arriving from depth after its start delay) restarts the interval
         // from now instead of firing the missed shots back to back.
-        enemy.next_fire = Some(due.max(enemy.age) + fire.interval);
+        enemy.next_fire = Some(due.max(enemy.age) + fire.interval * pace);
 
         // Aim at the player; without one, fire straight ahead.
         let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);

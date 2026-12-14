@@ -246,6 +246,7 @@ fn reset_run_resources(world: &mut World) {
     }
     world.insert_resource(RespawnState::default());
     world.insert_resource(WeaponHeat::default());
+    crate::mechanics::difficulty::apply_to_run(world);
 }
 
 /// Wires up lives, hit resolution and respawning.
@@ -476,6 +477,7 @@ mod tests {
         app.insert_resource(Score {
             points: 999,
             multiplier: 4.0,
+            ..default()
         });
 
         continue_game(app.world_mut());

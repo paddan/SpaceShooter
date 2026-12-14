@@ -1,5 +1,4 @@
-//! Optional private link to the stdio MCP server. Only this process's parent
-//! knows the per-session socket path. No network listener or OS input events.
+//! Shared step controller for in-game AI and the optional MCP connection.
 use crate::{
     boss::{Boss, BossHealth, sandworm::BossPart},
     combat::{
@@ -18,7 +17,7 @@ use crate::{
         lives::{Lives, RespawnState, continue_game},
         perks::{PERK_DRIFT_FACTOR, PERK_PICKUP_RADIUS, PerkChosen, PerkPickup, Perks},
         powerups::{Powerup, PowerupCollected},
-        score::{HighScorePath, Score},
+        score::Score,
     },
     player::Player,
     state::AppState,
@@ -27,15 +26,11 @@ use bevy::prelude::*;
 use leafwing_input_manager::prelude::ActionState;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-    sync::{Mutex, mpsc},
-};
+use std::sync::{Mutex, mpsc};
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
     Status,
     Start,
     Continue,
@@ -60,7 +55,13 @@ pub struct Session {
     collected: Vec<String>,
 }
 
+#[cfg(all(unix, feature = "mcp"))]
 pub fn connect(app: &mut App) {
+    use crate::mechanics::score::HighScorePath;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixStream,
+    };
     let Some(path) = std::env::var_os("SPACESHOOTER_MCP_SOCKET") else {
         return;
     };
@@ -87,21 +88,37 @@ pub fn connect(app: &mut App) {
     app.world_mut()
         .remove_resource::<crate::input::PollMouseHardware>();
     app.insert_resource(HighScorePath(path.with_file_name("score.ron")));
-    install(app, incoming, outgoing);
+    app.insert_resource(Session::new(incoming, outgoing));
 }
 
-fn install(app: &mut App, incoming: mpsc::Receiver<Request>, outgoing: mpsc::Sender<Value>) {
-    app.insert_resource(Session {
-        incoming: Mutex::new(incoming),
-        outgoing,
-        active: None,
-        ticks: 0,
-        collected: Vec::new(),
-    })
-    .add_systems(PreUpdate, receive.after(crate::state::update_pause))
-    .add_systems(FixedPreUpdate, drive.run_if(in_state(AppState::Playing)))
-    .add_systems(FixedLast, record_pickups)
-    .add_systems(Last, finish);
+impl Session {
+    #[cfg_attr(not(any(test, all(unix, feature = "mcp"))), allow(dead_code))]
+    pub(crate) fn new(incoming: mpsc::Receiver<Request>, outgoing: mpsc::Sender<Value>) -> Self {
+        Self {
+            incoming: Mutex::new(incoming),
+            outgoing,
+            active: None,
+            ticks: 0,
+            collected: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn register(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        receive
+            .after(crate::state::update_pause)
+            .run_if(resource_exists::<Session>),
+    )
+    .add_systems(
+        FixedPreUpdate,
+        drive
+            .run_if(resource_exists::<Session>)
+            .run_if(in_state(AppState::Playing)),
+    )
+    .add_systems(FixedLast, record_pickups.run_if(resource_exists::<Session>))
+    .add_systems(Last, finish.run_if(resource_exists::<Session>));
 }
 
 // Record actual collections, including multiple fixed ticks per request.
@@ -206,7 +223,7 @@ fn ticks_for(ms: u32) -> u32 {
     (ms * FIXED_HZ as u32).div_ceil(1000)
 }
 
-fn finish(world: &mut World) {
+pub(crate) fn finish(world: &mut World) {
     let state = *world.resource::<State<AppState>>().get();
     let session = world.resource::<Session>();
     if state == AppState::Playing {
@@ -233,7 +250,7 @@ fn finish(world: &mut World) {
     let _ = session.outgoing.send(reply);
 }
 
-fn snapshot(world: &mut World) -> Value {
+pub(crate) fn snapshot(world: &mut World) -> Value {
     let mut ship = None;
     let mut enemies = vec![];
     let mut bullets = vec![];
@@ -280,6 +297,7 @@ fn snapshot(world: &mut World) -> Value {
             ));
         }
     }
+    let lasers = lasers(world);
     let nearest = |mut items: Vec<(Vec2, Value)>| {
         items.sort_by(|a, b| {
             a.0.distance_squared(origin)
@@ -324,8 +342,10 @@ fn snapshot(world: &mut World) -> Value {
     let heat = world.resource::<WeaponHeat>();
     let score = world.resource::<Score>();
     json!({
-        "pickups":pickups, "collected":world.resource::<Session>().collected,
+        "pickups":pickups, "collected":world.get_resource::<Session>().map_or(&[][..], |s| &s.collected),
+        "difficulty":world.get_resource::<crate::mechanics::difficulty::Difficulty>().copied().unwrap_or_default().name(),
         "weapon_level":weapon.clamped_level(), "loadout":weapon.loadout_name(),
+        "loadouts":weapon.loadouts(), "perks_owned":perks.owned.iter().map(|p|p.name()).collect::<Vec<_>>(),
         "surplus":surplus.stacks, "overdrive_s":surplus.overdrive,
         "perk":perks.active().map(|p|p.name()),"shield":perks.shield_up,
         "state":format!("{:?}",world.resource::<State<AppState>>().get()),
@@ -335,15 +355,76 @@ fn snapshot(world: &mut World) -> Value {
         "lives":world.resource::<Lives>().0,"respawn_s":world.resource::<RespawnState>().remaining,
         "ship":ship,"heat":heat.value,"overheated":heat.overheated,"graze":world.resource::<GrazeMeter>().value,
         "player_shots":shots,"enemy_count":enemies.len(),"bullet_count":bullets.len(),
-        "enemies":nearest(enemies),"bullets":nearest(bullets),"terrain":bounds,
+        "enemies":nearest(enemies),"bullets":nearest(bullets),"lasers":lasers,"terrain":bounds,
         "boss_hp_fraction":world.get_resource::<BossHealth>().map(|h|h.frac)
     })
+}
+
+/// Sight lines and beams: where they start, where they point, how wide they
+/// burn and, for poachers, how long until they fire.
+fn lasers(world: &mut World) -> Vec<Value> {
+    use crate::hunters::{BEAM_HALF_WIDTH, Poacher, PoacherLaser, SIGHT_LENGTH, muzzle};
+    use crate::render::laser::{Laser, LaserAim};
+    let entry = |aim: &LaserAim, origin: Vec2, fires_in: Option<f32>| {
+        let from = origin + aim.from;
+        json!({"from":from.to_array(),"to":(from + aim.dir * aim.length).to_array(),
+            "phase":format!("{:?}", aim.phase),"half_width":aim.half_width,"fires_in_s":fires_in})
+    };
+    let mut out = vec![];
+    for (laser, parent) in world.query::<(&Laser, &ChildOf)>().iter(world) {
+        let (Some(aim), Some(pos)) = (laser.aim, world.get::<PlanePos>(parent.parent())) else {
+            continue;
+        };
+        let fires_in = world.get::<Poacher>(parent.parent()).and_then(Poacher::fires_in);
+        out.push(entry(&aim, pos.curr, fires_in));
+    }
+    // Poachers drawn without a laser (no render assets) still aim.
+    for (poacher, pos, collider) in world
+        .query_filtered::<(&Poacher, &PlanePos, &Collider), Without<PoacherLaser>>()
+        .iter(world)
+    {
+        if let Some((target, phase)) = poacher.sight() {
+            let from = muzzle(pos.curr, collider);
+            let aim = LaserAim {
+                from: from - pos.curr,
+                dir: (target - from).normalize_or(Vec2::NEG_X),
+                phase,
+                half_width: BEAM_HALF_WIDTH,
+                length: SIGHT_LENGTH,
+            };
+            out.push(entry(&aim, pos.curr, poacher.fires_in()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
+
+    #[test]
+    fn a_poacher_sight_shows_up_with_its_phase_and_timing() {
+        use crate::hunters::{Poacher, SnipeDef, SnipeState};
+        let mut world = World::new();
+        let def = SnipeDef { hide: 2., aim: 1., beam: 0.45, sink: 1.4 };
+        world.spawn((
+            Poacher { def, state: SnipeState::Aiming { since: 0.8, target: Vec2::new(-10., 2.) } },
+            PlanePos::new(Vec2::new(8., -6.)),
+            Collider { radius: 0.5 },
+        ));
+        world.spawn((
+            Poacher { def, state: SnipeState::Hidden { left: 1. } },
+            PlanePos::new(Vec2::new(4., -6.)),
+            Collider { radius: 0.5 },
+        ));
+        let lasers = lasers(&mut world);
+        assert_eq!(lasers.len(), 1, "a hidden poacher has no sight");
+        assert_eq!(lasers[0]["phase"], "Locked");
+        assert!((lasers[0]["fires_in_s"].as_f64().unwrap() - 0.2).abs() < 1e-4);
+        let to = &lasers[0]["to"];
+        assert!(to[0].as_f64().unwrap() < -10., "the line reaches past the target: {to}");
+    }
     use std::time::Duration;
 
     #[test]
@@ -359,7 +440,7 @@ mod tests {
             .init_resource::<CurrentLevel>()
             .init_resource::<CurrentSection>()
             .init_resource::<LevelClock>();
-        install(&mut app, incoming, outgoing);
+        app.insert_resource(Session::new(incoming, outgoing));
         app.add_systems(OnEnter(AppState::Playing), |mut commands: Commands| {
             commands.spawn((
                 Powerup(crate::mechanics::powerups::PowerupKind::Weapon),

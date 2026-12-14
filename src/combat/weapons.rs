@@ -70,6 +70,22 @@ impl WeaponLevel {
         self.pair = (self.pair as i32 + step).rem_euclid(self.pair_count() as i32) as usize;
     }
 
+    /// Names of the loadouts the current level allows, in cycling order.
+    pub fn loadouts(&self) -> Vec<String> {
+        (0..self.pair_count())
+            .map(|pair| Self { pair, ..*self }.loadout_name())
+            .collect()
+    }
+
+    /// Equips the loadout at `index` in [`Self::loadouts`]. False if out of range.
+    pub fn select(&mut self, index: usize) -> bool {
+        let ok = index < self.pair_count();
+        if ok {
+            self.pair = index;
+        }
+        ok
+    }
+
     pub fn downgrade(&mut self) {
         self.unlocked = self.unlocked.saturating_sub(1).max(1);
         self.pair = self.pair.min(self.pair_count() - 1);
@@ -99,6 +115,23 @@ impl WeaponLevel {
         // Heavy modules trade fire rate for damage.
         FIRE_INTERVAL + 0.016 * self.modules().iter().filter(|&&m| m >= 4).count() as f32
     }
+}
+
+/// One line per weapon module, for players and AI tacticians.
+pub fn module_notes() -> String {
+    // Keep in step with the shot table in `player_volley`.
+    [
+        (1, "always fires straight ahead"),
+        (2, "narrow pair at +/-5 degrees"),
+        (3, "wide pair at +/-12 degrees"),
+        (4, "heavy parallel pair"),
+        (5, "heavy pair from the wings angled inwards"),
+        (6, "heavy very wide pair at +/-21 degrees"),
+    ]
+    .iter()
+    .map(|(id, note)| format!("{} {note}", module_name(*id)))
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 fn module_name(id: u8) -> &'static str {

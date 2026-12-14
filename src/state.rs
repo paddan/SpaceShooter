@@ -28,12 +28,13 @@ pub fn loading_to_menu(mut next: ResMut<NextState<AppState>>) {
 }
 
 /// Locks the native cursor inside the focused game window.
-pub fn capture_cursor(
+pub(crate) fn capture_cursor(
     mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
-    #[cfg(all(unix, feature = "mcp"))] session: Option<Res<crate::playtest::Session>>,
+    session: Option<Res<crate::playtest::Session>>,
+    flight: Option<Res<crate::ui::ai::Flight>>,
 ) {
-    #[cfg(all(unix, feature = "mcp"))]
-    if session.is_some() {
+    // Keep the pointer free while a session or the AI pilot flies.
+    if session.is_some() || flight.is_some() {
         return;
     }
     for (mut window, mut cursor) in &mut windows {
@@ -61,13 +62,14 @@ pub fn release_cursor(mut windows: Query<&mut CursorOptions, With<PrimaryWindow>
 }
 
 /// Resolves pause input and automatic pauses before the fixed simulation.
-pub fn update_pause(
+pub(crate) fn update_pause(
     keyboard: Res<ButtonInput<KeyCode>>,
     players: Query<&ActionState<Action>, With<Player>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut focused: MessageReader<WindowFocused>,
     mut connections: MessageReader<GamepadConnectionEvent>,
-    #[cfg(all(unix, feature = "mcp"))] session: Option<Res<crate::playtest::Session>>,
+    session: Option<Res<crate::playtest::Session>>,
+    flight: Option<Res<crate::ui::ai::Flight>>,
     mut was_pressed: Local<bool>,
     state: Res<State<AppState>>,
     mut next: ResMut<NextState<AppState>>,
@@ -86,8 +88,8 @@ pub fn update_pause(
 
     let can_play = crate::render::capture::enabled()
         || (!lost_focus && windows.iter().all(|window| window.focused));
-    #[cfg(all(unix, feature = "mcp"))]
-    let can_play = can_play || session.is_some();
+    // External pilots keep flying while the window is in the background.
+    let can_play = can_play || session.is_some() || flight.is_some();
     if matches!(
         *next,
         NextState::Pending(AppState::Playing) | NextState::PendingIfDifferent(AppState::Playing)
