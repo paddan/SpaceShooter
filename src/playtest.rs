@@ -336,11 +336,21 @@ pub(crate) fn snapshot(world: &mut World) -> Value {
         .map(|dx| {
             let x = origin.x + dx as f32 * 0.5;
             let level_x = clock.distance + x;
-            json!([x, terrain.ground_y(level_x), terrain.ceiling_y(level_x)])
+            // The band collision uses, so the maze tunnel and its islands show.
+            match terrain.band(level_x) {
+                (floor, roof, Some((bottom, top))) => json!([x, floor, roof, bottom, top]),
+                (floor, roof, None) => json!([x, floor, roof]),
+            }
         })
         .collect();
     let heat = world.resource::<WeaponHeat>();
     let score = world.resource::<Score>();
+    // Where the run stands on the leaderboard: the score to beat and the rank
+    // the current score would take.
+    let board = world.get_resource::<crate::mechanics::leaderboard::Leaderboard>().map(|board| {
+        let rank = board.entries.partition_point(|e| e.score >= score.points) + 1;
+        json!({"best":board.entries.first().map(|e| e.score),"rank_now":rank,"runs":board.entries.len()})
+    });
     json!({
         "pickups":pickups, "collected":world.get_resource::<Session>().map_or(&[][..], |s| &s.collected),
         "difficulty":world.get_resource::<crate::mechanics::difficulty::Difficulty>().copied().unwrap_or_default().name(),
@@ -356,7 +366,8 @@ pub(crate) fn snapshot(world: &mut World) -> Value {
         "ship":ship,"heat":heat.value,"overheated":heat.overheated,"graze":world.resource::<GrazeMeter>().value,
         "player_shots":shots,"enemy_count":enemies.len(),"bullet_count":bullets.len(),
         "enemies":nearest(enemies),"bullets":nearest(bullets),"lasers":lasers,"terrain":bounds,
-        "boss_hp_fraction":world.get_resource::<BossHealth>().map(|h|h.frac)
+        "boss_hp_fraction":world.get_resource::<BossHealth>().map(|h|h.frac),
+        "leaderboard":board
     })
 }
 

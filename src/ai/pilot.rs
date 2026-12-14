@@ -3,7 +3,7 @@
 //! Port of `tools/pilot.py`. It reads the same snapshot the playtest socket sends,
 //! so the model and the pilot see one shared view of the game.
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::HashMap, f32::consts::PI};
 
 /// Tactics chosen by the model. The pilot keeps flying with the last valid intent.
@@ -25,6 +25,18 @@ pub(crate) struct Intent {
     pub perk: Option<String>,
     /// Perk badge to take at the next gate; the others in that gate are avoided.
     pub gate: Option<String>,
+    /// Enemy to hunt, by id or kind from the snapshot; others are hunted when it is gone.
+    pub target: Option<String>,
+    /// 0 keeps a wide berth from bullets and enemies, 1 flies close (more graze).
+    pub risk: f32,
+    /// A field position [x, y] to fly to; replaces the x line and y altitude.
+    pub waypoint: Option<[f32; 2]>,
+    /// Weapon heat at which firing pauses to cool, 0.2 to 1.
+    pub heat_limit: f32,
+    /// Pickup kinds worth a detour; none means all.
+    pub pickup_kinds: Option<Vec<String>>,
+    /// Conditional overrides the pilot checks every tick, in order.
+    pub rules: Vec<super::conditions::Rule>,
 }
 
 impl Default for Intent {
@@ -39,6 +51,12 @@ impl Default for Intent {
             loadout: None,
             perk: None,
             gate: None,
+            target: None,
+            risk: 0.5,
+            waypoint: None,
+            heat_limit: 0.82,
+            pickup_kinds: None,
+            rules: Vec::new(),
         }
     }
 }
@@ -51,16 +69,85 @@ impl Intent {
             && self.x.abs() <= 1.
             && self.y.abs() <= 1.
             && (0. ..=1.).contains(&self.hunt)
-            && [&self.loadout, &self.perk, &self.gate]
+            && (0. ..=1.).contains(&self.risk)
+            && (0.2..=1.).contains(&self.heat_limit)
+            && self.waypoint.is_none_or(|[x, y]| x.abs() <= 16. && y.abs() <= 9.)
+            && self.rules.len() <= super::conditions::MAX_RULES
+            && self.pickup_kinds.as_ref().is_none_or(|k| k.len() <= 12)
+            && [&self.loadout, &self.perk, &self.gate, &self.target]
                 .into_iter()
                 .flatten()
+                .chain(self.pickup_kinds.iter().flatten())
                 .all(|n| !n.is_empty() && n.len() <= 40 && !n.chars().any(char::is_control))
     }
+
+    /// Builds a plan from the known fields of one JSON object, forgiving what
+    /// small models get wrong: numbers and booleans written as strings,
+    /// "null" names, key case and values just outside their range (clamped).
+    /// Rules that cannot be read are dropped, not the plan. `None` if the
+    /// object has no known field or one cannot be read.
+    pub fn from_fields(fields: serde_json::Map<String, Value>) -> Option<Intent> {
+        Self::default().patched(fields, true)
+    }
+
+    /// This plan with `fields` laid over it. Rules are only read when `rules`.
+    pub fn patched(&self, fields: serde_json::Map<String, Value>, rules: bool) -> Option<Intent> {
+        const NUMBERS: [&str; 5] = ["x", "y", "hunt", "risk", "heat_limit"];
+        const FLAGS: [&str; 3] = ["pickups", "fire", "parry"];
+        const NAMES: [&str; 4] = ["loadout", "perk", "gate", "target"];
+        let mut merged = serde_json::to_value(self).ok()?;
+        let base = merged.as_object_mut()?;
+        let mut known = 0;
+        for (key, value) in fields {
+            let key = key.trim().to_ascii_lowercase();
+            let k = key.as_str();
+            let value = match value {
+                Value::String(text) if NUMBERS.contains(&k) => serde_json::from_str(text.trim()).ok()?,
+                Value::String(text) if FLAGS.contains(&k) => Value::Bool(text.trim().eq_ignore_ascii_case("true")),
+                Value::String(text)
+                    if (NAMES.contains(&k) || k == "waypoint")
+                        && matches!(text.trim().to_ascii_lowercase().as_str(), "" | "null" | "none") =>
+                {
+                    Value::Null
+                }
+                Value::String(text) if k == "pickup_kinds" => json!([text]),
+                Value::Array(items) if k == "rules" && rules => {
+                    Value::Array(items.into_iter().filter(|rule| super::conditions::Rule::check(rule, self)).collect())
+                }
+                _ if k == "rules" => continue,
+                value if NUMBERS.contains(&k) || FLAGS.contains(&k) || NAMES.contains(&k) => value,
+                value if matches!(k, "waypoint" | "pickup_kinds") => value,
+                _ => continue,
+            };
+            known += 1;
+            base.insert(key, value);
+        }
+        if known == 0 {
+            return None;
+        }
+        let mut intent: Intent = serde_json::from_value(merged).ok()?;
+        intent.x = intent.x.clamp(-1., 1.);
+        intent.y = intent.y.clamp(-1., 1.);
+        intent.hunt = intent.hunt.clamp(0., 1.);
+        intent.risk = intent.risk.clamp(0., 1.);
+        intent.heat_limit = intent.heat_limit.clamp(0.2, 1.);
+        intent.waypoint = intent.waypoint.map(|[x, y]| [x.clamp(-16., 16.), y.clamp(-9., 9.)]);
+        intent.rules.truncate(super::conditions::MAX_RULES);
+        intent.is_valid().then_some(intent)
+    }
     fn home_x(&self) -> f32 {
-        -10. + 5. * self.x
+        self.waypoint.map_or(-10. + 5. * self.x, |[x, _]| x.clamp(-15., 15.))
     }
     fn altitude(&self) -> f32 {
-        7. * self.y
+        self.waypoint.map_or(7. * self.y, |[_, y]| y)
+    }
+    /// Closest distance kept from bullets and beams.
+    fn shot_margin(&self) -> f32 {
+        0.9 - 0.6 * self.risk
+    }
+    /// Closest distance kept from enemies.
+    fn enemy_margin(&self) -> f32 {
+        0.75 - 0.5 * self.risk
     }
 }
 
@@ -77,6 +164,30 @@ const SPEED: f32 = 11.;
 const HORIZON: f32 = 0.6;
 /// Seconds before a tracking sight locks when the pilot starts to dodge it.
 const LOCK_WARNING: f32 = crate::hunters::SNIPE_LOCK + 0.15;
+
+/// A terrain row: x, floor, roof and an island (bottom, top) in a tunnel.
+type Band = (f32, f32, Option<f32>, Option<(f32, f32)>);
+
+/// `altitude` moved into the free band, or into the nearer lane around an island.
+fn lane((_, floor, roof, island): Band, altitude: f32) -> f32 {
+    let margin = 1.;
+    let roof = roof.unwrap_or(9.);
+    let lanes = match island {
+        Some((bottom, top)) => vec![(floor, bottom), (top, roof)],
+        None => vec![(floor, roof)],
+    };
+    lanes
+        .into_iter()
+        .map(|(lo, hi)| {
+            if hi - lo < 2. * margin {
+                (lo + hi) * 0.5
+            } else {
+                altitude.clamp(lo + margin, hi - margin)
+            }
+        })
+        .min_by(|a, b| (a - altitude).abs().total_cmp(&(b - altitude).abs()))
+        .unwrap_or(altitude)
+}
 
 /// Distance from point (px, py) to the segment from (ax, ay) to (bx, by).
 fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -118,8 +229,9 @@ fn reward_target(
     x: f32,
     y: f32,
     step: f32,
-    gate: Option<&str>,
+    intent: &Intent,
 ) -> Option<(f32, f32, f32, f32)> {
+    let gate = intent.gate.as_deref();
     let (lives, graze) = (num(&s["lives"]), num(&s["graze"]));
     let chosen = chosen_gates(s, gate);
     s["pickups"]
@@ -129,6 +241,14 @@ fn reward_target(
             let kind = item["kind"].as_str().unwrap_or("");
             let wanted = chosen.contains(&&item["gate"]);
             if wanted && Some(kind) != gate {
+                return None;
+            }
+            if !wanted
+                && intent
+                    .pickup_kinds
+                    .as_ref()
+                    .is_some_and(|kinds| !kinds.iter().any(|k| k.eq_ignore_ascii_case(kind)))
+            {
                 return None;
             }
             if matches!(kind, "ExtraLife" | "REPAIR") && lives >= 5.
@@ -196,9 +316,20 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
         .unwrap_or_default();
     let dt = previous.map_or(1., |p| (num(&s["time_s"]) - num(&p["time_s"])).max(0.01));
     let list = |key: &str| s[key].as_array().map(Vec::as_slice).unwrap_or_default();
+    let in_plane = |e: &&Value| e["in_plane"].as_bool().unwrap_or(false);
+    // Enemies the model picked to hunt, by id or kind.
+    let marked: Vec<bool> = list("enemies")
+        .iter()
+        .filter(in_plane)
+        .map(|e| {
+            intent.target.as_deref().is_some_and(|t| {
+                e["id"].as_str() == Some(t) || e["kind"].as_str().is_some_and(|k| k.eq_ignore_ascii_case(t))
+            })
+        })
+        .collect();
     let enemies: Vec<[f32; 5]> = list("enemies")
         .iter()
-        .filter(|e| e["in_plane"].as_bool().unwrap_or(false))
+        .filter(in_plane)
         .map(|e| {
             let (a, b) = pair(&e["xy"]);
             let id = e["id"].as_str().unwrap_or("");
@@ -268,17 +399,33 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
         .fold(99., f32::min)
         .min(beam_gap(0., 0., HORIZON));
     let close = enemies.iter().any(|&[a, b, ..]| a.hypot(b) < 4.);
-    let step = if stay < 1.4 || close { 0.15 } else { 0.275 };
-    let terrain: Vec<(f32, f32, Option<f32>)> = list("terrain")
+    let step = if stay < intent.shot_margin() + 0.8 || close { 0.15 } else { 0.275 };
+    let terrain: Vec<Band> = list("terrain")
         .iter()
-        .map(|t| (num(&t[0]), num(&t[1]), t[2].as_f64().map(|v| v as f32)))
+        .map(|t| {
+            let at = |i: usize| t[i].as_f64().map(|v| v as f32);
+            (num(&t[0]), num(&t[1]), at(2), at(3).zip(at(4)))
+        })
         .collect();
+    let band_at = |level_x: f32| {
+        terrain.first().map(|first| {
+            let index = ((level_x - first.0) * 2.).round();
+            terrain[(index.max(0.) as usize).min(terrain.len() - 1)]
+        })
+    };
+    let ahead_marked = enemies.iter().zip(&marked).any(|(e, m)| *m && e[0] > 0.);
     let targets: Vec<(f32, f32)> = enemies
         .iter()
-        .filter(|e| e[0] > 0.)
-        .map(|&[a, b, u, v, _]| (a, b + v * 0.7f32.min(a / (40. - u).max(15.))))
+        .zip(&marked)
+        .filter(|(e, m)| e[0] > 0. && (!ahead_marked || **m))
+        .map(|(&[a, b, u, v, _], _)| (a, b + v * 0.7f32.min(a / (40. - u).max(15.))))
         .collect();
-    let hold = intent.altitude() - y;
+    let (shot_margin, enemy_margin) = (intent.shot_margin(), intent.enemy_margin());
+    // Keep the wanted altitude inside the free band just ahead: in the maze
+    // the tunnel bends and splits around islands.
+    let scroll = num(&s["scroll_speed"]);
+    let wanted = band_at(x + scroll * 0.5).map_or(intent.altitude(), |band| lane(band, intent.altitude()));
+    let hold = wanted - y;
     let aim = match targets
         .iter()
         .min_by(|p, q| (p.0 + p.1.abs() * 1.5).total_cmp(&(q.0 + q.1.abs() * 1.5)))
@@ -288,9 +435,8 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
     };
     let reward = intent
         .pickups
-        .then(|| reward_target(s, x, y, step, intent.gate.as_deref()))
+        .then(|| reward_target(s, x, y, step, intent))
         .flatten();
-    let scroll = num(&s["scroll_speed"]);
     let home = intent.home_x();
 
     let evaluate = |vx: f32, vy: f32| {
@@ -313,31 +459,37 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
             let t = i as f32 * HORIZON / 12.;
             let (dx, dy) = (vx * step.min(t), vy * step.min(t));
             beam = beam.min(beam_gap(dx, dy, t));
-            let (floor, roof) = terrain.first().map_or((-99., None), |first| {
-                let index = ((x + dx + scroll * t - first.0) * 2.).round();
-                let sample = terrain[(index.max(0.) as usize).min(terrain.len() - 1)];
-                (sample.1, sample.2)
-            });
+            let (_, floor, roof, island) = band_at(x + dx + scroll * t).unwrap_or((0., -99., None, None));
             let altitude = y + dy;
+            let island_gap = island.map_or(99., |(bottom, top)| {
+                if altitude < bottom {
+                    bottom - altitude
+                } else if altitude > top {
+                    altitude - top
+                } else {
+                    -(altitude - bottom).min(top - altitude)
+                }
+            });
             hull = hull
                 .min(altitude - floor - 0.5)
                 .min(roof.unwrap_or(9.) - altitude - 0.5)
+                .min(island_gap - 0.5)
                 .min(15.5 - (x + dx).abs())
                 .min(8.5 - altitude.abs());
         }
         // Safety dominates aim. Prefer room to turn and the chosen line.
         let shot = shot.min(beam);
-        let risk = 1000. * (0.6 - shot).max(0.).powi(2)
+        let risk = 1000. * (shot_margin - shot).max(0.).powi(2)
             + 500. * (0.85 - hull).max(0.).powi(2)
-            + 100. * (0.5 - enemy).max(0.).powi(2)
-            + 5. * (1.25 - shot).max(0.).powi(2)
+            + 100. * (enemy_margin - enemy).max(0.).powi(2)
+            + 5. * (shot_margin + 0.65 - shot).max(0.).powi(2)
             + 100. * (0.3 - badge).max(0.).powi(2);
         let mut cost = risk
             + (aim - vy * step).abs()
             + 0.6 * (x + vx * step - home).abs()
             + 0.04 * vx.hypot(vy);
         if let Some((_, rx, ry, reach)) = reward
-            && (shot - 0.6).min(hull - 0.85).min(enemy - 0.5) >= 0.
+            && (shot - shot_margin).min(hull - 0.85).min(enemy - enemy_margin) >= 0.
         {
             let distance = (rx - vx * step).hypot(ry - vy * step);
             cost -= 3. * (rx.hypot(ry) + 3.5 - (distance - 0.25 * reach).max(0.)).max(0.);
@@ -368,7 +520,7 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
     let fire = intent.fire
         && !targets.is_empty()
         && !s["overheated"].as_bool().unwrap_or(false)
-        && num(&s["heat"]) < 0.82
+        && num(&s["heat"]) < intent.heat_limit
         && shot.min(hull).min(enemy) > 0.;
     Command {
         x: vx / SPEED,
@@ -381,7 +533,64 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::math::Vec2;
     use serde_json::json;
+
+    /// The pilot alone flies the whole maze at scroll speed without touching
+    /// a wall, whatever altitude the model asks for.
+    #[test]
+    fn flies_the_maze_tunnel_without_crashing() {
+        use crate::level::{data::parse_level, terrain::{TERRAIN_CRASH_RADIUS, TerrainProfile}};
+        use crate::player::{PlayerConfig, step_player};
+        let level = parse_level(include_str!("../../assets/levels/maze.ron")).unwrap();
+        let terrain = TerrainProfile::from_level(&level);
+        let (cfg, speed, dt) = (PlayerConfig::default(), level.scroll_speed, 1. / 120.);
+        for wanted in [-1., 0., 1.] {
+            let intent = Intent { y: wanted, hunt: 0., pickups: false, ..Intent::default() };
+            let (mut ship, mut command) = (Vec2::new(-10., 0.), Command::default());
+            let mut crashes = vec![];
+            for tick in 0..(250 * 120) {
+                let distance = tick as f32 * dt * speed;
+                if tick % 3 == 0 {
+                    let rows: Vec<Value> = (-8..=20)
+                        .map(|dx| {
+                            let x = ship.x + dx as f32 * 0.5;
+                            match terrain.band(distance + x) {
+                                (f, r, Some((b, t))) => json!([x, f, r, b, t]),
+                                (f, r, None) => json!([x, f, r]),
+                            }
+                        })
+                        .collect();
+                    let s = json!({"ship":{"xy":[ship.x, ship.y],"radius":0.15,"immune_s":0},
+                        "enemies":[],"bullets":[],"pickups":[],"terrain":rows,
+                        "scroll_speed":speed,"time_s":tick as f32 * dt,"heat":0,"graze":0});
+                    command = choose(&s, None, &intent);
+                }
+                ship = step_player(ship, Vec2::new(command.x, command.y), false, dt, &cfg);
+                if terrain.collides(distance + ship.x, ship.y, TERRAIN_CRASH_RADIUS)
+                    && crashes.last().is_none_or(|last: &f32| distance - last > 2.)
+                {
+                    crashes.push(distance);
+                }
+            }
+            assert!(crashes.is_empty(), "altitude {wanted}: crashed at {crashes:?}");
+        }
+    }
+
+    #[test]
+    fn hunts_the_chosen_target_and_respects_the_heat_limit() {
+        let s = json!({"ship":{"xy":[-10,0],"radius":0.15,"immune_s":0},"bullets":[],"pickups":[],
+            "terrain":[],"scroll_speed":4,"time_s":1,"heat":0.5,"graze":0,
+            "enemies":[{"id":"1","kind":"skitterer","xy":[-2,4],"in_plane":true,"radius":0.5},
+                       {"id":"2","kind":"boss","xy":[8,-4],"in_plane":true,"radius":1}]});
+        let hunt = Intent { hunt: 1., ..Intent::default() };
+        assert!(choose(&s, Some(&s), &hunt).y > 0.3, "the nearest enemy is above");
+        let boss = Intent { target: Some("BOSS".into()), ..hunt.clone() };
+        let command = choose(&s, Some(&s), &boss);
+        assert!(command.y < -0.3 && command.fire, "{command:?}");
+        let cool = Intent { heat_limit: 0.4, ..boss };
+        assert!(!choose(&s, Some(&s), &cool).fire);
+    }
 
     #[test]
     fn dodges_a_locked_sight_but_not_one_still_tracking_far_from_lock() {

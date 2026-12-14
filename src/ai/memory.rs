@@ -43,6 +43,11 @@ impl Memory {
         let mut plan = serde_json::to_value(intent).unwrap_or_default();
         if let Some(fields) = plan.as_object_mut() {
             fields.retain(|_, v| !v.is_null());
+            // The current rules are in the request already; count them here.
+            let rules = fields.remove("rules").and_then(|r| r.as_array().map(Vec::len)).unwrap_or(0);
+            if rules > 0 {
+                fields.insert("rules".into(), json!(rules));
+            }
         }
         self.turns.push_back((plan, summary(now)));
         while self.turns.len() > KEEP {

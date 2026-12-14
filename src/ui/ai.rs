@@ -502,6 +502,9 @@ const PILOT_TICKS: u32 = 3;
 pub(crate) struct Flight {
     profile: Profile,
     intent: Intent,
+    /// The plan with the rules that hold right now applied, and which fired.
+    active: Intent,
+    fired: Vec<usize>,
     command: Command,
     latest: Option<Value>,
     ticks: u32,
@@ -522,6 +525,8 @@ impl Flight {
         commands.insert_resource(Self {
             profile,
             intent: Intent::default(),
+            active: Intent::default(),
+            fired: Vec::new(),
             command: Command::default(),
             latest: None,
             ticks: 0,
@@ -559,8 +564,9 @@ fn pilot(world: &mut World) {
         let snapshot = crate::playtest::snapshot(world);
         let mut f = world.resource_mut::<Flight>();
         let f = &mut *f;
-        f.command = choose(&snapshot, f.latest.as_ref(), &f.intent);
-        let (loadout, perk) = (f.intent.loadout.clone(), f.intent.perk.clone());
+        (f.active, f.fired) = f.intent.resolve(&snapshot);
+        f.command = choose(&snapshot, f.latest.as_ref(), &f.active);
+        let (loadout, perk) = (f.active.loadout.clone(), f.active.perk.clone());
         if let Some(name) = loadout
             && snapshot["loadout"].as_str() != Some(&name)
         {
@@ -670,22 +676,37 @@ fn fly(
     {
         let mut snapshot = snapshot.clone();
         snapshot["intent"] = json!(f.intent);
+        snapshot["rules_firing"] = json!(f.fired);
         snapshot["history"] = f.memory.history(&snapshot);
         f.job = Some(Job::start(f.profile.clone(), snapshot));
         f.asked = Some(Instant::now());
     }
-    let i = &f.intent;
+    let i = &f.active;
     let status = if let Some(error) = &f.failure {
         format!("{error}   R retry")
     } else {
+        let place = match i.waypoint {
+            Some([x, y]) => format!("to {x:+.0},{y:+.0}"),
+            None => format!("line {:+.1}  alt {:+.1}", i.x, i.y),
+        };
         format!(
-            "line {:+.1}  alt {:+.1}  hunt {:.1}{}{}{}{}",
-            i.x,
-            i.y,
+            "{place}  hunt {:.1}  risk {:.1}{}{}{}{}{}{}",
             i.hunt,
+            i.risk,
+            i.target
+                .as_ref()
+                .map_or(String::new(), |t| format!("  target {t}")),
             i.gate
                 .as_ref()
                 .map_or(String::new(), |g| format!("  gate {g}")),
+            match (f.intent.rules.len(), f.fired.as_slice()) {
+                (0, _) => String::new(),
+                (n, []) => format!("  {n} rules"),
+                (n, fired) => format!(
+                    "  {n} rules, firing {}",
+                    fired.iter().map(|r| (r + 1).to_string()).collect::<Vec<_>>().join(",")
+                ),
+            },
             if i.fire { "" } else { "  hold fire" },
             if i.pickups { "" } else { "  no pickups" },
             if f.job.is_some() { "  ..." } else { "" },
@@ -919,11 +940,18 @@ mod tests {
         profile.name = "Fixture".into();
         world.insert_resource(Flight {
             profile,
+            // The loadout comes from a rule, as a model would switch it the
+            // moment the situation calls for it.
             intent: Intent {
-                loadout: Some(wanted.clone()),
                 perk: Some("COOLANT".into()),
+                rules: vec![crate::ai::conditions::Rule {
+                    when: "lives >= 1".into(),
+                    then: json!({"loadout": wanted}).as_object().unwrap().clone(),
+                }],
                 ..default()
             },
+            active: Intent::default(),
+            fired: Vec::new(),
             command: Command::default(),
             latest: None,
             ticks: 0,

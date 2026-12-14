@@ -1,4 +1,5 @@
 //! Model profiles and one tactical intent per inference. A local pilot flies in between.
+pub(crate) mod conditions;
 mod memory;
 pub(crate) mod pilot;
 mod rules;
@@ -254,11 +255,15 @@ impl Profiles {
     }
 }
 
-const PROMPT: &str = r#"You are the tactician for a side-scrolling arcade shooter. A local autopilot flies the ship in real time: it dodges bullets, enemies and terrain, aims, fires and collects pickups. It follows your intent until your next answer, about once a second. Return only one JSON object like {"x":0,"y":0,"hunt":0.8,"pickups":true,"fire":true,"parry":true,"loadout":null,"perk":null,"gate":null}. Omitted fields keep their defaults. x -1..1 is the preferred horizontal line: -1 far back (safest, most time to react), 1 forward (kills faster, riskier). y -1..1 is the altitude to hold when not hunting, down to up. hunt 0..1 is how strongly to line up with the nearest enemy instead of holding y. pickups: detour for safe pickups. fire false lets weapon heat cool. parry allows a parry when a bullet is about to hit and the meter allows it. loadout: exact name from loadouts to equip, null keeps the current one. perk: exact name from perks_owned to equip, null keeps it. gate: perk name to take from the badges in pickups; the pilot steers into it and around the other two, null takes whatever is safe. The field is +/-16 by +/-9, enemies come from the right, terrain rows are [x,ground,ceiling] and intent is your current plan. history lists your recent plans, oldest first, with how long each ran and how score, lives, weapon level, graze meter, multiplier and perks changed meanwhile; learn from it and change what is not working. Hold back and lower hunt when bullets are dense or lives are low; push forward and hunt when the screen is quiet or a boss is weak; pick loadouts that suit the enemy formation."#;
+const PROMPT: &str = r#"Your goal is to finish this run at the top of the leaderboard: the highest final score wins. leaderboard shows best (the score to beat), rank_now (where your current score would place) and runs. Score comes from kills times the multiplier and the difficulty's score factor; grazing raises the multiplier and a hit resets it. The run ends when the last life is lost, so lives are only worth keeping because they let you keep scoring; take risks when the payoff is worth it.
+You are the tactician for a side-scrolling arcade shooter. A local autopilot flies the ship in real time: it dodges bullets, beams, enemies and terrain, aims, fires and collects pickups. It follows your plan until your next answer, about once a second, so put anything that must react faster into rules. Return only one JSON object, no other text, like {"x":0,"y":0,"hunt":0.8,"risk":0.5,"fire":true,"rules":[{"if":"lives <= 1","then":{"x":-1,"risk":0.2}}]}. Omitted fields keep their defaults.
+Fields: x -1..1 is the preferred horizontal line: -1 far back (safest, most time to react), 1 forward (kills faster, riskier). y -1..1 is the altitude to hold when not hunting, down to up. waypoint [x,y] flies to that field position instead of x and y; null drops it. hunt 0..1 is how strongly to line up with an enemy instead of holding the altitude. target is an enemy id or kind from enemies to hunt first (e.g. "boss"); null hunts the nearest. risk 0..1 is how close the pilot may pass bullets and enemies: low is safe, high grazes for meter and multiplier but gets hit more (default 0.5). fire false lets weapon heat cool; heat_limit 0.2..1 is the heat at which the pilot pauses firing (default 0.82). pickups: detour for safe pickups; pickup_kinds limits detours to those kinds, null takes all. parry allows a parry when a bullet is about to hit and the meter allows it. loadout: exact name from loadouts to equip. perk: exact name from perks_owned to equip. gate: perk name to take from the badges in pickups; the pilot steers into it and around the other two. null keeps the current loadout, perk or gate choice.
+rules: up to 8 {"if": condition, "then": {fields}} checked every tick in order; while a condition holds its fields override the plan and later rules win. A condition is clauses joined by and/or; a clause is fact op value with op < <= > >= == !=, or a bare fact (true when not 0) or not fact. Use rules to dodge, retreat, switch loadout or perk, or go all in the moment the situation changes. rules_firing lists the rules that hold now.
+The field is +/-16 by +/-9, enemies come from the right, terrain rows are [x,ground,ceiling] plus [island bottom,island top] where a maze tunnel splits, lasers are sight lines and beams, and intent is your current plan. history lists your recent plans, oldest first, with how long each ran and how score, lives, weapon level, graze meter, multiplier and perks changed meanwhile; learn from it and change what is not working. Hold back and lower hunt when bullets are dense or lives are low; push forward and hunt when the screen is quiet or a boss is weak; pick loadouts that suit the enemy formation."#;
 
 fn system_prompt() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TEXT.get_or_init(|| format!("{PROMPT}\n\n{}", rules::rules()))
+    TEXT.get_or_init(|| format!("{PROMPT}\nFacts: {}.\n\n{}", conditions::fact_list(), rules::rules()))
 }
 
 /// Reads the model's plan, forgiving what small models get wrong: prose or a
@@ -269,7 +274,7 @@ fn system_prompt() -> &'static str {
 fn parse_intent(text: &str) -> Result<Intent, String> {
     json_objects(text)
         .filter_map(|candidate| match serde_json::from_str(candidate) {
-            Ok(Value::Object(fields)) => intent_from(fields),
+            Ok(Value::Object(fields)) => Intent::from_fields(fields),
             _ => None,
         })
         .last()
@@ -308,36 +313,6 @@ fn json_objects(text: &str) -> impl Iterator<Item = &str> {
         }
     }
     objects.into_iter()
-}
-
-/// A plan from the known fields of one JSON object, or `None` if it has none
-/// or a field cannot be read.
-fn intent_from(fields: serde_json::Map<String, Value>) -> Option<Intent> {
-    const NUMBERS: [&str; 3] = ["x", "y", "hunt"];
-    const FLAGS: [&str; 3] = ["pickups", "fire", "parry"];
-    const NAMES: [&str; 3] = ["loadout", "perk", "gate"];
-    let mut known = serde_json::Map::new();
-    for (key, value) in fields {
-        let key = key.trim().to_ascii_lowercase();
-        let value = match (key.as_str(), value) {
-            (k, Value::String(text)) if NUMBERS.contains(&k) => serde_json::from_str(text.trim()).ok()?,
-            (k, Value::String(text)) if FLAGS.contains(&k) => Value::Bool(text.trim().eq_ignore_ascii_case("true")),
-            (k, Value::String(text)) if NAMES.contains(&k) && matches!(text.trim(), "" | "null" | "none") => {
-                Value::Null
-            }
-            (k, value) if NUMBERS.contains(&k) || FLAGS.contains(&k) || NAMES.contains(&k) => value,
-            _ => continue,
-        };
-        known.insert(key, value);
-    }
-    if known.is_empty() {
-        return None;
-    }
-    let mut intent: Intent = serde_json::from_value(Value::Object(known)).ok()?;
-    intent.x = intent.x.clamp(-1., 1.);
-    intent.y = intent.y.clamp(-1., 1.);
-    intent.hunt = intent.hunt.clamp(0., 1.);
-    intent.is_valid().then_some(intent)
 }
 
 fn http_error(e: ureq::Error) -> String {
@@ -441,12 +416,12 @@ pub(crate) fn decide(
         // Mark the fixed system prompt cacheable. Anthropic ignores this below its minimum size.
         let system =
             json!([{"type":"text","text":system_prompt(),"cache_control":{"type":"ephemeral"}}]);
-        json!({"model":p.model,"system":system,"max_tokens":256,"messages":[message]})
+        json!({"model":p.model,"system":system,"max_tokens":600,"messages":[message]})
     } else {
         json!({"model":p.model,"messages":[{"role":"system","content":system_prompt()},message],"stream":false})
     };
     if p.provider == Provider::Omlx {
-        body["max_tokens"] = json!(192);
+        body["max_tokens"] = json!(512);
         body["chat_template_kwargs"] = json!({"enable_thinking":false});
         body["temperature"] = json!(0.1);
     }

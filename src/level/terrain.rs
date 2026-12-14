@@ -151,6 +151,15 @@ impl TerrainProfile {
             .reduce(f32::min)
     }
 
+    /// The free band at level x as collision sees it: floor, roof (if any)
+    /// and an island (bottom, top) in the middle of a maze tunnel.
+    pub fn band(&self, x: f32) -> (f32, Option<f32>, Option<(f32, f32)>) {
+        match self.corridor(x) {
+            Some(path) => (path.floor, Some(path.roof), path.island),
+            None => (self.ground_y(x), self.ceiling_y(x), None),
+        }
+    }
+
     /// Whether a circle at `(x, y)` with radius `r` touches ground or ceiling.
     pub fn collides(&self, x: f32, y: f32, r: f32) -> bool {
         if let Some(path) = self.corridor(x) {

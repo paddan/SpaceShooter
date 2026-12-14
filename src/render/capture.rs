@@ -115,7 +115,41 @@ fn capture_path(index: usize) -> PathBuf {
     std::env::temp_dir().join(format!("spaceshooter_capture_{index}.png"))
 }
 
+/// Seconds on the title screen before `SPACESHOOTER_CAPTURE_MENU` takes its
+/// screenshot; unset starts the game instead.
+fn menu_delay() -> Option<f32> {
+    std::env::var("SPACESHOOTER_CAPTURE_MENU").ok()?.parse().ok()
+}
+
+/// Photographs the title screen once it has settled, then exits.
+fn capture_menu(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut waited: Local<f32>,
+    mut state: ResMut<CaptureState>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(delay) = menu_delay() else {
+        return;
+    };
+    *waited += time.delta_secs();
+    if let Some(remaining) = state.exit_in.as_mut() {
+        *remaining -= time.delta_secs();
+        if *remaining <= 0.0 {
+            exit.write(AppExit::Success);
+        }
+    } else if *waited >= delay {
+        let path = capture_path(0);
+        info!("capturing the title screen to {}", path.display());
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        state.exit_in = Some(EXIT_DELAY);
+    }
+}
+
 fn auto_start(world: &mut World) {
+    if menu_delay().is_some() {
+        return;
+    }
     if let Ok(id) = std::env::var("SPACESHOOTER_CAPTURE_LEVEL") {
         crate::level::campaign::start_level(world, &id);
         world.resource_mut::<CaptureState>().in_next = true;
@@ -281,7 +315,7 @@ impl Plugin for CapturePlugin {
         })
             .add_systems(
                 Update,
-                (auto_start.run_if(in_state(AppState::Menu)), force_playing),
+                (auto_start.run_if(in_state(AppState::Menu)), capture_menu.run_if(in_state(AppState::Menu)), force_playing),
             )
             .add_systems(
                 Update,

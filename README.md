@@ -2,15 +2,27 @@
 
 A horizontally scrolling 2.5D shoot'em'up for macOS, written in Rust with [Bevy](https://bevyengine.org/) 0.20.
 
+![Title screen with the level, difficulty and AI pilot choices and the leaderboard](docs/screenshots/title.jpg)
+
 **Desert** opens under a ringed planet. Suspended mineral wheels turn above violet dunes and glowing crystal seams. Sun motes weave between the outcrops, shard nests release their young and glass barges carry captive wingmen. Break the armour of the Sun Eater as it tunnels through the dunes.
+
+![Desert: the ship fires past crystal pyramids while a perk gate drifts in](docs/screenshots/desert.jpg)
 
 **Savanna** begins under an eclipse. Floating lantern colonies breathe above fields of blue buds. Watch for quill swarms rising from the undergrowth and the red sight of a hidden thorn oracle. Break the flying formations by taking out the choir mothers. At night the Chorus calls the herds, sweeps a beam from its luminous tendril and dives towards the marked ground. Your weapon returns to Pulse at each level boundary.
 
+![Savanna: lantern colonies float above fields of blue buds](docs/screenshots/savanna.jpg)
+
 Defeating the Chorus takes you directly into **Nightfall**, the suburbs of Veyra. Fly through four minutes of evacuating gardens, shield formations and diving patrols before confronting the Watcher. Rising roots mark an incoming swarm. Fly between the crescent signals or take out the formation leader. The near gardens open red, spinning hearts as they lift off. Destroy a heart to silence its volleys. The largest garden carries three independent hearts. When the train sounds its third note, leave the marked altitude and watch the two trailing needles split to either side. Hit the Watcher while its eye is open to break through the city gate.
+
+![Nightfall: flying gardens with red hearts over the Veyra suburbs](docs/screenshots/nightfall.jpg)
 
 **Veyra**, the fourth level, takes you inside the rings. Fly from the lantern quays past inverted towers and the orbital train to the atrium. Two turquoise bars mark the opening in an approaching wall of golden drones. Slip through the gap or shoot your own path. Blue chevrons cross in pairs. Red rails come in two beats, with slower shots filling the gaps. Violet comets drift apart for half a second before accelerating along a fixed bearing. Shoot them down or dodge after they turn. The Pulse opens its blades just after each wall launches. Fire at its glowing heart, watch for diving reinforcements and keep clear of its final forward rush to break out of Veyra.
 
+![Veyra: inverted towers and orbital rings inside the city](docs/screenshots/veyra.jpg)
+
 **Labyrinth** leads from the last city towers into a four-minute maze. Stay between the green rails and choose a side before each amber divider. Both routes rejoin, but their rewards and defenders differ. Pink crosses bounce off the outer rails. Dividers stop shots from either side. Shoot down the orange drills before they turn towards you. In the final chamber, follow the gap in the Cartographer’s volleys and fire into the pink core while the jaws are apart.
+
+![Labyrinth: the maze tunnel with a perk gate and amber dividers](docs/screenshots/labyrinth.jpg)
 
 The main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
 
@@ -85,9 +97,15 @@ pilot (a Rust port of `tools/pilot.py`) flies the ship 40 times a second: it
 dodges bullets, enemies and terrain, aims, fires and collects pickups. The
 model acts as tactician. About once a second, when no request is pending, it
 receives a fresh snapshot (ship, coarse terrain, enemies, bullets, pickups,
-score and its current plan) and returns an intent: the horizontal line to
-hold, a preferred altitude, how hard to hunt enemies, and whether to fire,
-parry or detour for pickups. A slow model only updates tactics less often.
+lasers, score, its rank on the leaderboard and its current plan) and returns
+an intent: the horizontal line or a waypoint, a preferred altitude, how hard
+to hunt and which enemy, how much risk to take near bullets, the heat limit,
+which pickups to detour for, whether to fire or parry, and which loadout, perk
+and gate badge to take. Its goal is the top of the leaderboard. The plan can
+carry up to eight rules such as
+`{"if":"lives <= 1 and bullets_near > 3","then":{"x":-1,"risk":0.1}}`, which
+the pilot checks every tick, so the ship reacts at once while the model is
+still thinking. A slow model only updates tactics less often.
 Remote providers may charge for each request. After an invalid reply or a
 30-second timeout the pilot keeps flying on the last plan and retries after
 five seconds; press **R** to retry sooner or **Esc** to stop and return to
@@ -271,7 +289,7 @@ cargo clippy --all-targets
 ```
 
 - **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`, `suburbs.ron`, `city.ron`, `maze.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. A `Flock` event spawns an optional leader and its members in a `Line`, `Vee` or `Cluster` formation; ground enemies can carry a `leap`. Enemy paths are `Straight`, `Sine`, `Weave`, `FromDepth`, `Ground`, `Hold`, `Loop`, `Zigzag` and `Arc`; an enemy can also `dash`, `split` into another enemy, fire mines with a `fuse`, fly as a `locust` in its spawn wave's swarm (`cloud` sets how spread out it arrives, `lurk` hides the swarm in the grass until the ship is that close), `stoop` like a vulture, `snipe` from the grass with a laser like a poacher (`aim`, `beam`), and set its model `scale` and `tint`. A `PerkGate` event opens an upgrade gate, each section can set a `camera` framing (`pitch_deg`, `yaw_deg`, `zoom`), and a `Camera` event reframes it in between. The Sun Eater uses `boss`. The Chorus uses `herd_leader` with `name` for the health bar and a per-phase `trunk_laser` for the tendril beam. In Nightfall each `Defence` event schedules a warning and its attack together. The `Suburbs` biome uses the Watcher for its `Boss` event and `City` uses the Pulse. In `Maze`, the Cartographer guards the exit. The tunnel profile in `src/veyra/maze.rs` controls collision, enemy paths and the moving ribs drawn by `src/veyra/forms/labyrinth.rs`. In a `Portcullis` wave, `height` marks the centre of the gap. The next level is then handed over mid-flight: its clock starts at 0, its ground and `biome` are spliced in on the first terrain chunk boundary at least 96 units ahead, just out of sight. Checkpoints and Continue stay in the current level; the title screen starts a run in the level picked there (the desert by default). **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** or **N** (debug builds only) ends the current level at once, to try the handoff; on a Mac keyboard the F-keys need **fn** held.
-- **Automated screenshots** (debug builds or `--release --features capture`): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times. `SPACESHOOTER_CAPTURE_LEVEL=suburbs` starts directly in Nightfall. Use `SPACESHOOTER_CAPTURE_LEVEL=city` for Veyra or `SPACESHOOTER_CAPTURE_LEVEL=maze` for Labyrinth. Alternatively, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, `SPACESHOOTER_CAPTURE_SECTION=4` then jumps to that section of the next level, `SPACESHOOTER_CAPTURE_BOSS_HP=0.3` sets the boss to that share of its health to show later phases, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate.
+- **Automated screenshots** (debug builds or `--release --features capture`): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times. `SPACESHOOTER_CAPTURE_LEVEL=suburbs` starts directly in Nightfall. Use `SPACESHOOTER_CAPTURE_LEVEL=city` for Veyra or `SPACESHOOTER_CAPTURE_LEVEL=maze` for Labyrinth. Alternatively, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, `SPACESHOOTER_CAPTURE_SECTION=4` then jumps to that section of the next level, `SPACESHOOTER_CAPTURE_BOSS_HP=0.3` sets the boss to that share of its health to show later phases, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate. `SPACESHOOTER_CAPTURE_MENU=4` photographs the title screen after four seconds instead of starting a level.
 - **Graphics:** the outer rings use procedural models in `src/veyra/forms/frontier.rs`. Nightfall and Veyra use `src/veyra/forms.rs`. For imported models the source files are in `art/blender/` and the exported GLB models in `assets/models/`. A model is replaced by exporting a new `assets/models/<name>.glb`, with no code changes needed. Third-party assets are credited in [assets/CREDITS.md](assets/CREDITS.md).
 
 ## Releases
