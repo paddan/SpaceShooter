@@ -748,7 +748,7 @@ pub(crate) fn fire_pattern(
         let entity = spawn_bullet(commands, &shot, assets);
         use crate::combat::trajectories::Motion;
         let motion = match fire.pattern {
-            Pattern::Sickle { .. } => Some(Motion::Return),
+            Pattern::Sickle { .. } => Some(Motion::sickle(origin, target, shot.vel)),
             Pattern::SeedRain { .. } => Some(Motion::Seed),
             _ => None,
         };

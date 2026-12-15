@@ -1,6 +1,7 @@
 (
     name: "The Undertow",
     biome: Abyss,
+    next: Some("caldera"),
     scroll_speed: 6.6,
     speed_ramp: Some((from: 5.2, secs: 9.0)),
     sections: [

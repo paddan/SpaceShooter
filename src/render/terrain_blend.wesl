@@ -75,6 +75,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         out.color = vec4<f32>(mix(out.color.rgb,(water*vec3<f32>(0.38,0.54,0.69)+foam)*sea.z,sea.x),1.0);
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    if sea.w < -0.5 {
+        let p = in.uv*vec2<f32>(3.,5.) + vec2<f32>(sea.y*0.23,0.);
+        let bend = vec2<f32>(sin(p.y*0.7+sin(p.x)),sin(p.x*0.94+sea.y*0.3));
+        let flow = p + bend*0.43 + 0.12*detail.rg;
+        var first = 8.;
+        var second = 8.;
+        // The narrow gaps between drifting plates expose the molten lake.
+        for (var k = 0; k < 9; k++) {
+            let cell = vec2<f32>(f32(k%3)-1.,f32(k/3)-1.);
+            let id = floor(flow)+cell;
+            let seed = fract(sin(vec2<f32>(dot(id,vec2<f32>(23.7,85.1)),dot(id,vec2<f32>(73.2,15.3))))*4558.);
+            let d = length(cell+0.08+0.84*seed-fract(flow));
+            second = min(second,max(first,d));
+            first = min(first,d);
+        }
+        let rim = second-first;
+        let crust = smoothstep(0.012,0.19,rim+0.055*sin(p.x*3.+sea.y)+detail.r*0.048);
+        let lava = mix(vec3<f32>(2.8,0.4,0.012),vec3<f32>(0.75,0.025,0.005),smoothstep(0.,0.12,rim));
+        let basalt = vec3<f32>(0.017,0.004,0.024)+vec3<f32>(0.24,0.011,0.008)*patches.r;
+        let hot = mix(lava,basalt,crust);
+        let haze = smoothstep(6.,72.,-in.world_position.z);
+        out.color = vec4<f32>(mix(hot,vec3<f32>(0.31,0.028,0.019),haze),1.);
+    }
     if sea.w > 0.5 {
         // Fade into the water column without picking up the desert sun fog.
         let grain = fract(52.982 * fract(dot(in.position.xy, vec2<f32>(0.06711,0.005837))));

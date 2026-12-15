@@ -105,7 +105,7 @@ fn update_sky(
     let distance = render_distance(clock.as_deref(), &fixed);
     let mut palette = sky_palette(sky_savanna(biome.as_deref().unwrap_or(BiomeMap::empty()), distance));
     palette.y = level.as_ref().is_some_and(|level| level.biome == crate::level::biome::Biome::Ocean) as u8 as f32;
-    palette.z = if level.is_some_and(|l| l.biome == crate::level::biome::Biome::Abyss) {
+    palette.z = if level.as_ref().is_some_and(|l| l.biome == crate::level::biome::Biome::Abyss) {
         1.
     } else {
         terrain.map_or(0., |profile| profile.dive)
@@ -114,7 +114,13 @@ fn update_sky(
     let state = lighting.current();
     drift.0 += cloud_drift_step(storm.wind, time.delta_secs());
     let weather = sky_weather(state.sun_elevation_deg, &storm, drift.0);
-    let clock = Vec4::new(storm.clock, 0.0, 0.0, 0.0);
+    let caldera = level.as_ref().is_some_and(|l| l.biome == crate::level::biome::Biome::Caldera);
+    let age = clock.as_ref().map_or(0., |c| c.t);
+    if caldera && age < 3. {
+        palette.z = 1.;
+        palette.w = 1.;
+    }
+    let clock = Vec4::new(storm.clock, caldera as u8 as f32, age, 0.0);
     let sun_color = state.sun_color.to_linear();
     if materials
         .get(&sky.0)

@@ -334,7 +334,9 @@ fn animate(
     };
     let t = clock.t;
     let surface = -5.5;
-    let sea = if level.biome == Biome::Abyss {
+    let sea = if level.biome == Biome::Caldera {
+        Vec4::new(0., t, 0., -1.)
+    } else if level.biome == Biome::Abyss {
         Vec4::new(0., t, 0., 1.)
     } else if blend > 0. {
         Vec4::new(

@@ -59,6 +59,66 @@ fn gas_giant(background: vec3<f32>, p: vec2<f32>, t: f32, day: f32) -> vec3<f32>
     return mix(mix(background, globe, disk * 0.83) + rim, sky_light, visible * ice);
 }
 
+// The moon gradually covers the ember sun. Ash and lava have independent
+// drift so the eruption stays rooted in the caldera while the plume rises.
+fn caldera_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
+    let v = view_bindings::view.viewport;
+    let q = (pos-v.xy-v.zw*0.5)/v.w * vec2<f32>(1.,-1.);
+    let night = smoothstep(90.,192.,age);
+    let ash = clouds(q*vec2<f32>(4.,8.) + vec2<f32>(t*0.09,-t*0.03));
+    let horizon = exp(-abs(q.y+0.12)*3.9);
+    var skycol = mix(vec3<f32>(0.052,0.008,0.106),vec3<f32>(0.012,0.004,0.046),night)
+        + vec3<f32>(1.,0.109,0.038)*horizon*(1.12-night*0.8)*(0.47+ash);
+    let sun = q-vec2<f32>(-0.28,0.237);
+    let r = length(sun);
+    let moon = length(sun-vec2<f32>(0.108*(1.-night),0.008));
+    let mantle = vec3<f32>(1.,0.41,0.05);
+    skycol += mantle*(exp(-r*7.)*1.6+exp(-abs(r-0.145)*65.)*(1.+ash*2.)+2.3*(1.-smoothstep(0.142,0.145,r)));
+    skycol = mix(skycol,vec3<f32>(0.024,0.004,0.041),1.-smoothstep(0.125,0.128,moon));
+    skycol = mix(skycol,vec3<f32>(0.104,0.018,0.062),smoothstep(0.46,0.77,ash)*0.82);
+    let ridge = clouds(vec2<f32>(q.x*6.+t*0.047,5.));
+    skycol = mix(skycol,vec3<f32>(0.19,0.022,0.053),1.-smoothstep(-0.002,0.002,q.y+0.37-ridge*0.53));
+    let x = q.x-0.41+0.075*sin(age*0.045);
+    let peak = 0.146;
+    let slope = max(0.,abs(x)-0.055);
+    let shape = peak-0.91*slope+0.048*(noise(vec2<f32>(x*33.,4.))-0.52);
+    let surge = pow(max(0.,cos(age*0.67)),8.);
+    let plume = clouds(vec2<f32>(x*9.,q.y*5.-t*0.59));
+    let smoke = exp(-abs(x+0.26*(q.y-peak)+0.085*(plume-0.5))/(0.054+0.46*max(q.y-peak,0.)));
+    skycol = mix(skycol,vec3<f32>(0.051,0.008,0.048),smoothstep(0.1,0.6,smoke*plume));
+    let fire = vec3<f32>(1.,0.123,0.008);
+    let vent = length(vec2<f32>(x, q.y-peak));
+    skycol += fire*exp(-vent*12.)*(2.+surge);
+    let flame = max(q.y-peak,0.)/(0.12+surge*0.22);
+    skycol += mantle*max(0.,1.4-flame)*smoothstep(0.12,0.48,smoke*plume)*2.;
+    // Runnels widen towards the lake and brighten in travelling pulses.
+    let drop = max(peak-q.y,0.);
+    let ray = x/(drop+0.081)+0.069*sin(drop*62.+x*37.);
+    let rock = clouds(vec2<f32>(ray*14.,drop*7.));
+    let streak = abs(sin(10.*ray+rock*2.4));
+    let molten = (1.-smoothstep(0.01,0.14,streak))*smoothstep(0.3,0.57,rock);
+    let cone = vec3<f32>(0.019,0.003,0.027)+vec3<f32>(0.105,0.008,0.022)*rock
+        + fire*(molten*(0.66+0.4*sin(t*3.-drop*28.))+exp(-vent*12.)*1.3);
+    skycol = mix(skycol,cone,1.-smoothstep(-0.002,0.002,q.y-shape));
+    skycol += mantle*exp(-abs(q.y-shape)*240.)*exp(-abs(x)*16.)*3.;
+    for(var i=0;i<14;i++){
+        let seed = hash(vec2<f32>(f32(i),2.));
+        let a = fract(t*0.52 + seed*6.);
+        let bomb = vec2<f32>(x, q.y-peak)-vec2<f32>((seed-0.5)*a*0.81,a*(1.-a)*(0.56+seed*0.78+0.44*surge));
+        skycol += mantle*exp(-length(bomb*vec2<f32>(1.,0.58))*380.)*2.;
+    }
+    // Glass Rain: thin, wind-driven trails behind the playable plane.
+    let rain = smoothstep(56.,66.,age)*(1.-smoothstep(113.,124.,age));
+    if rain > 0. {
+        let field = vec2<f32>((q.x-q.y*0.41)*65.,q.y*2.7+t*1.6);
+        let seed = hash(vec2<f32>(floor(field.x),7.));
+        let trail = fract(field.y+seed*9.);
+        let glint = exp(-abs(fract(field.x)-0.5)*12.) * exp(-trail*17.);
+        skycol += rain * vec3<f32>(0.38,0.6,0.98)*glint*step(0.52,seed);
+    }
+    return skycol + fire*0.36*exp(-abs(q.y+0.24)*12.);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy / 470.0;
@@ -176,6 +236,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let reflection = vec3<f32>(0.018,0.48,0.59)*(wave+0.38*shafts)
             + vec3<f32>(0.43,0.96,1.0)*(lace*0.57+sparkle*2.7);
         color = mix(color,sea+reflection*sheen,smoothstep(-0.012,0.008,depth));
+    }
+    if sky.clock.y > 0.5 {
+        let v = view_bindings::view.viewport;
+        let h = (in.position.y-v.y)/v.w;
+        let steam = sky.clock.z*0.51-h+detail*0.13-0.23;
+        color = mix(color,caldera_sky(in.position.xy,t,sky.clock.z),smoothstep(-0.14,0.14,steam));
+        color += vec3<f32>(0.82,0.48,0.25)*exp(-abs(steam)*13.);
     }
     return vec4<f32>(color, 1.0);
 }

@@ -639,6 +639,7 @@ pub(super) fn build(app: &mut App) {
     super::frontier::build(app);
     forms::ocean::build(app);
     forms::abyss::build(app);
+    forms::caldera::build(app);
     app.add_systems(Startup, setup).add_systems(
         Update,
         (mount, animate, forms::animate_fins)

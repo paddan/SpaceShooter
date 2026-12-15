@@ -3,6 +3,7 @@
 mod bastion;
 pub(crate) mod ocean;
 mod abyss;
+mod caldera;
 pub(crate) mod maze;
 mod forms;
 pub(crate) use forms::{DefenderModels, frontier};
@@ -235,7 +236,7 @@ fn contact(
     player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss) {
+    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera) {
         return;
     }
     let Ok((p, r)) = player.single() else { return };
@@ -269,7 +270,9 @@ struct Guardian {
     memory: abyss::Memory,
 }
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
-    let (name, hp) = if biome == Biome::Abyss {
+    let (name, hp) = if biome == Biome::Caldera {
+        ("THE WORLDSMITH", 1260)
+    } else if biome == Biome::Abyss {
         ("THE ARCHIVIST", 1030)
     } else if biome == Biome::Ocean {
         ("THE LEVIATHAN", 1450)
@@ -358,6 +361,19 @@ fn guard(
         eye.bonus = false;
         eye.leader = None;
         sound.write(SoundCue::BossPhase);
+    }
+    if level.biome == Biome::Caldera {
+        caldera::forge(&mut c, root, &mut eye, &mut pos, dt, &mut sound);
+        if let Some(hud) = hud.as_mut() {
+            hud.name = if eye.open {
+                "WORLDSMITH / FIRE"
+            } else if eye.cycle > 0.25 {
+                "WORLDSMITH / FIND THE GAP"
+            } else {
+                "THE WORLDSMITH"
+            }.into();
+        }
+        return;
     }
     if level.biome == Biome::Abyss {
         let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
@@ -492,6 +508,7 @@ pub(crate) fn build(app: &mut App) {
     );
     app.add_systems(FixedUpdate, ocean::coil.in_set(GameSet::Movement).after(crate::enemies::advance_enemies));
     abyss::build(app);
+    caldera::build(app);
     maze::build(app);
     scenery::build(app);
 }

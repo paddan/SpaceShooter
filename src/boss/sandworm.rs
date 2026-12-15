@@ -678,6 +678,22 @@ mod tests {
     }
 
     #[test]
+    fn opening_sickles_hit_a_stationary_pilot_across_the_arena() {
+        let (mut app, head) = encounter();
+        let player = app.world_mut().query_filtered::<Entity, With<Player>>()
+            .single(app.world()).unwrap();
+        app.world_mut().get_mut::<PlanePos>(player).unwrap().set(Vec2::new(-14., 1.));
+        for _ in 0..540 {
+            tick(&mut app, 1);
+            if !app.world().resource::<Messages<PlayerHit>>().is_empty() {
+                assert_eq!(app.world().get::<Sandworm>(head).unwrap().phase, 0);
+                return;
+            }
+        }
+        panic!("the opening salvo never reached the pilot");
+    }
+
+    #[test]
     fn phase_two_wall_can_be_reflected_with_parry() {
         for parry in [false, true] {
             let (mut app, head) = encounter();

@@ -563,6 +563,8 @@ mod tests {
         assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(6));
         assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "The Undertow");
         press(&mut app, MenuChoice::Level);
+        assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Crown of Ash");
+        press(&mut app, MenuChoice::Level);
         assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(0));
         assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Desert");
     }

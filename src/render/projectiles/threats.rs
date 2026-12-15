@@ -10,6 +10,7 @@ fn palette(biome: Biome, kind: BulletKind) -> LinearRgba {
         Biome::Suburbs => [0.075, 0.48, 0.91, 0.73],
         Biome::City => [0.59, 0.99, 0.77, 0.44],
         Biome::Maze => [0.92, 0.34, 0.055, 0.65],
+        Biome::Caldera => [0.48, 0.72, 0.56, 0.34],
         Biome::Abyss => [0.09, 0.96, 0.32, 0.81],
         Biome::Ocean => [0.015, 0.27, 0.85, 0.13],
     };
@@ -58,6 +59,10 @@ fn glyph(biome: Biome) -> Mesh {
             line(0.87, -0.69, 0.87, 0.69),
         ]),
         Biome::Maze => merged([-1., 1.].map(|s| line(-1.36, -s * 0.8, 1.36, s * 0.8))),
+        Biome::Caldera => merged([
+            line(-1.9, 0.82, 1.6, 0.), line(-1.9, -0.82, 1.6, 0.),
+            line(-0.74, 0.55, -0.74, -0.55), line(-2.2, 0., -1.35, 0.),
+        ]),
         Biome::Abyss => merged([
             line(-1.6, 0., 1.28, 0.),
             line(-0.74, 0., 0.38, 0.84),
@@ -164,6 +169,7 @@ mod tests {
             Biome::Maze,
             Biome::Ocean,
             Biome::Abyss,
+            Biome::Caldera,
         ];
         for kind in ALL_KINDS.into_iter().skip(1) {
             for (i, &world) in worlds.iter().enumerate() {

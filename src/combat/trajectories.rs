@@ -10,7 +10,7 @@ pub(crate) struct Flight {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Motion {
-    Return,
+    Return { range: f32 },
     Seed,
     Ambush,
     Weave(f32),
@@ -18,6 +18,24 @@ pub(crate) enum Motion {
     Spout,
     Whirlpool(f32),
 }
+impl Motion {
+    pub(crate) fn sickle(origin: Vec2, target: Vec2, velocity: Vec2) -> Self {
+        // Aim the whole fan past the pilot. Leave room for the curve inside
+        // the two-unit cleanup margin, even when the pilot hugs the edge.
+        let axis = velocity.normalize_or(Vec2::NEG_X);
+        let edge = Vec2::new(crate::core::PLAY_HALF_W, crate::core::PLAY_HALF_H) + 0.6;
+        let to_edge =
+            ((edge - origin * axis.signum()) / axis.abs().max(Vec2::splat(0.001))).min_element();
+        let through = (target - origin).dot(axis);
+        let behind = ((target.x - origin.x).abs() + 3.8) / axis.x.abs().max(0.001);
+        Self::Return {
+            range: behind
+                .clamp(through + 3.8, through + 7.)
+                .min(to_edge.max(0.)),
+        }
+    }
+}
+
 impl Flight {
     pub(crate) fn new(motion: Motion, launch: Vec2) -> Self {
         Self {
@@ -30,8 +48,23 @@ impl Flight {
         let t = self.age;
         let v = self.launch;
         match self.motion {
-            // The sickle returns on an offset track, not through its own wake.
-            Motion::Return => v * (1. - t * 0.91) + v.perp() * 0.32 * (t * 2.7).sin(),
+            // Slow into a visible hook behind the pilot. Take one new
+            // bearing on exit, leaving the pilot free to dodge the return.
+            Motion::Return { range } => {
+                let turn = t - range / v.length().max(0.001);
+                let duration = 0.32;
+                if turn < 0. {
+                    v
+                } else if turn < duration {
+                    let rate = std::f32::consts::PI / duration;
+                    Vec2::from_angle(rate * turn).rotate(v.normalize_or(Vec2::NEG_X))
+                        * (0.65 * rate)
+                } else if turn - dt < duration {
+                    (target - position).normalize_or(Vec2::X) * (v.length() * 0.62)
+                } else {
+                    current
+                }
+            }
             Motion::Seed => Vec2::new(v.x * (1. - 0.68 * (t / 1.1).min(1.)), v.y - 10. * t),
             // Stop, take one bearing, then commit. Never track after release.
             Motion::Ambush if t < 0.7 => v * (1. - t / 0.7),
@@ -97,6 +130,51 @@ pub(super) fn fly(
 mod tests {
     use super::*;
     #[test]
+    fn sickles_hook_behind_the_pilot_then_commit_to_the_new_position() {
+        let dt = 1. / 120.;
+        let origin = Vec2::new(14., 3.);
+        for speed in [12.5, 14., 15.] {
+            for target in [
+                Vec2::new(-15., -4.),
+                Vec2::new(-10., -8.5),
+                Vec2::new(-10., 3.),
+                Vec2::new(11., 2.),
+            ] {
+                let launch =
+                    (target - origin).normalize() * speed * BulletKind::Orb.speed_multiplier();
+                let mut flight = Flight::new(Motion::sickle(origin, target, launch), launch);
+                let mut pos = origin;
+                let mut velocity = launch;
+                let mut closest = origin.distance(target);
+                let mut rear_x = origin.x;
+                let moved = target + Vec2::Y * 1.6;
+                let mut returning = false;
+                let mut hit = false;
+                for _ in 0..360 {
+                    flight.age += dt;
+                    let pilot = if returning { Vec2::Y * 7. } else { moved };
+                    velocity = flight.velocity(pos, pilot, velocity, dt);
+                    returning |= velocity.x > 0. && velocity.length() > 8.;
+                    pos += velocity * dt;
+                    rear_x = rear_x.min(pos.x);
+                    assert!(crate::core::geom::in_playfield(pos, 2.));
+                    if returning && pos.distance(moved) < 0.1 {
+                        hit = true;
+                        break;
+                    }
+                    closest = closest.min(pos.distance(target));
+                }
+                assert!(closest < 0.1 && hit);
+                if target.y > -8. {
+                    assert!(rear_x < (target.x - 3.5).max(-crate::core::PLAY_HALF_W - 0.6));
+                } else {
+                    assert!(rear_x < target.x - 1.);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn boss_shots_change_direction_and_commit() {
         let at = |motion, age| {
             Flight {
@@ -106,7 +184,6 @@ mod tests {
             }
             .velocity(Vec2::ZERO, Vec2::Y, Vec2::X, 0.01)
         };
-        assert!(at(Motion::Return, 1.5).x > 0.);
         assert!(at(Motion::Seed, 1.).y < 0.);
         assert_eq!(at(Motion::Ambush, 1.), Vec2::ZERO);
         assert_eq!(at(Motion::Ambush, 1.225), Vec2::Y * 11.5);
