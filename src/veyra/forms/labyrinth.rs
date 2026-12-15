@@ -279,13 +279,15 @@ fn animate(
     mut parts: Query<(&Part, &mut Transform, &mut Visibility)>,
 ) {
     let distance = render_distance(Some(&clock), &fixed);
+    // The last ribs and the rear wall slide past as the exit opens.
+    let exit = terrain.maze_exit.unwrap_or(f32::INFINITY) - distance;
     for (part, mut tr, mut vis) in &mut parts {
         let pose = terrain.maze_origin.and_then(|origin| {
             let d = distance - origin;
             match *part {
                 Part::Rail(i, up) | Part::Divider(i, up) => {
                     let x = d.floor() + i as f32 + 0.5;
-                    if x < maze::ENTRANCE {
+                    if x < maze::ENTRANCE || x - d > exit {
                         return None;
                     }
                     let path = maze::passage(x);
@@ -303,7 +305,7 @@ fn animate(
                 }
                 Part::Vault(i) | Part::Dial(i) => {
                     let x = ((d * 0.7 / 12.).floor() + i as f32) * 12.;
-                    if x < 36. {
+                    if x < 36. || x - d * 0.7 > exit {
                         return None;
                     }
                     if matches!(part, Part::Vault(_)) {

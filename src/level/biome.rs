@@ -20,6 +20,7 @@ pub enum Biome {
     Suburbs,
     City,
     Maze,
+    Ocean,
 }
 
 impl Biome {

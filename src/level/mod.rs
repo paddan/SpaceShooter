@@ -40,7 +40,7 @@ pub const FIRST_LEVEL: &str = "desert";
 
 /// The levels a run can start in from the title screen, as (id, name), in
 /// campaign order.
-pub const LEVELS: [(&str, &str); 5] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall"), ("city", "Veyra"), ("maze", "Labyrinth")];
+pub const LEVELS: [(&str, &str); 6] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall"), ("city", "Veyra"), ("maze", "Labyrinth"), ("ocean", "Open Sea")];
 
 /// Directory that relative asset paths are resolved against.
 ///
@@ -201,7 +201,7 @@ pub(crate) fn enqueue_level_events(
                 crate::veyra::warn_wave(&mut commands, *attack, *count, *height, clock.t);
             }
             EventKind::Boss if !boss_spawned => {
-                if level.biome.is_veyra() {
+                if level.biome.is_veyra() || level.biome == biome::Biome::Ocean {
                     crate::veyra::spawn_guardian(&mut commands, level.biome);
                     boss_spawned = true;
                     continue;

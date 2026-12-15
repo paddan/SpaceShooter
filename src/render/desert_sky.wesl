@@ -139,5 +139,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let glow = vec3<f32>(0.01,0.084,0.11) * aurora + vec3<f32>(0.038,0.025,0.069) * low * low_band;
         color = mix(color, dusk + glow + vec3<f32>(0.36,0.46,0.62) * stars * (1.0 - cloud), night);
     }
+    if sky.palette.y > 0.5 {
+        let front = clouds(p*vec2<f32>(6.0,12.0)+vec2<f32>(t*0.31,1.1));
+        let dark = smoothstep(0.25,0.78,front*0.64+detail*0.36+height*0.15);
+        let anvil = mix(vec3<f32>(0.18,0.36,0.46),vec3<f32>(0.009,0.013,0.055),dark);
+        let flash = pow(max(0.0,cos(t*0.83)),150.0);
+        let fork_x = 0.28*sin(floor(t*0.1321+0.5)*7.3) + 0.14*p.y + 0.05*noise(p*84.0);
+        let strike = exp(-abs(p.x-fork_x)*630.0);
+        color = mix(color,anvil,0.92) + vec3<f32>(0.51,0.72,1.0)*flash*(0.17*front+strike*3.0);
+    }
     return vec4<f32>(color, 1.0);
 }

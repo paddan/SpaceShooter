@@ -1,6 +1,7 @@
 //! The city communicates each attack before releasing its defenders.
 //! Warnings and combat share the fixed level clock, including on continue.
 mod bastion;
+pub(crate) mod ocean;
 pub(crate) mod maze;
 mod forms;
 pub(crate) use forms::{DefenderModels, frontier};
@@ -233,7 +234,7 @@ fn contact(
     player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    if !level.biome.is_veyra() {
+    if !level.biome.is_veyra() && level.biome != Biome::Ocean {
         return;
     }
     let Ok((p, r)) = player.single() else { return };
@@ -266,7 +267,9 @@ struct Guardian {
     ram_hit: bool,
 }
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
-    let (name, hp) = if biome == Biome::Maze {
+    let (name, hp) = if biome == Biome::Ocean {
+        ("THE LEVIATHAN", 1450)
+    } else if biome == Biome::Maze {
         ("THE CARTOGRAPHER", 1320)
     } else if biome == Biome::City {
         ("THE PULSE", 1150)
@@ -352,6 +355,10 @@ fn guard(
         eye.leader = None;
         sound.write(SoundCue::BossPhase);
     }
+    if level.biome == Biome::Ocean {
+        ocean::leviathan(&mut c, root, &mut eye, &mut pos, &level, &ammo, dt);
+        return;
+    }
     if level.biome == Biome::Maze {
         maze::cartographer(&mut c, root, &mut eye, &mut pos, &level, &ammo, dt);
         return;
@@ -387,36 +394,24 @@ fn guard(
     } else if !pulse && phase == 2 && t < 2. && t + dt >= 2. {
         warn_wave(&mut c, Attack::Roots, 10, 0., clock.t);
     }
-    // The Pulse echoes the lantern volleys. The Watcher rotates a curtain.
+    use crate::combat::{BulletKind, trajectories::{Motion, launch}};
     for burst in 0..=phase {
         let when = 0.76 + burst as f32 * 1.52;
         if t < when && t + dt >= when {
             if pulse {
-                if let (Ok(pilot), Some(fire)) = (
-                    player.single(),
-                    level.enemies.get("captor").and_then(|d| d.fire.as_ref()),
-                ) {
-                    crate::enemies::fire_pattern(
-                        &mut c,
-                        &ammo,
-                        fire,
-                        p,
-                        pilot.curr,
-                        eye.turns + burst as u32,
-                    );
+                // Pairs of intertwined rails exchange lanes every half-period.
+                for side in [-1., 1.] {
+                    for i in 0..4 {
+                        launch(&mut c, &ammo, p + Vec2::new(i as f32 * 0.88, side * 0.46),
+                            Vec2::NEG_X * (8.2 + phase as f32), BulletKind::Fork, Motion::Weave(side));
+                    }
                 }
-                continue;
-            }
-            let spiral = crate::combat::patterns::Pattern::Spiral {
-                arms: 16,
-                step_deg: 11.25,
-                speed: 7.4 + phase as f32 * 0.8,
-            };
-            for mut shot in
-                crate::combat::patterns::emit(&spiral, p, Vec2::ZERO, eye.turns + burst as u32)
-            {
-                shot.radius = shot.kind.radius();
-                crate::combat::spawn_bullet(&mut c, &shot, &ammo);
+            } else {
+                // Satellites pause around the iris before taking one bearing.
+                for i in 0..7 {
+                    let dir = Vec2::from_angle((i as f32 - 3.) * 0.46);
+                    launch(&mut c, &ammo, p, -dir * 13., BulletKind::Orb, Motion::Ambush);
+                }
             }
         }
     }
@@ -483,6 +478,7 @@ pub(crate) fn build(app: &mut App) {
         )
             .run_if(resource_exists::<LevelData>),
     );
+    app.add_systems(FixedUpdate, ocean::coil.in_set(GameSet::Movement).after(crate::enemies::advance_enemies));
     maze::build(app);
     scenery::build(app);
 }
@@ -632,6 +628,58 @@ mod tests {
             assert!(w.get::<InPlane>(id).is_some());
             assert!(w.query::<&Enemy>().iter(w).any(|e| e.def_id == "driller"));
         }
+    }
+
+    #[test]
+    fn submarine_surfaces_fires_a_mixed_pair_and_dives() {
+        use crate::combat::{BulletKind, BulletVisual, Homing};
+        let mut app = app_at(0);
+        let w = app.world_mut();
+        start_level(w, "ocean");
+        let def = w.resource::<LevelData>().enemies["submarine"].clone();
+        let sub = spawn_enemy(&mut w.commands(), "submarine", &def, Vec2::new(17., -4.5));
+        w.flush();
+        ticks(w, 45);
+        assert!(w.get::<InPlane>(sub).is_none());
+        ticks(w, 120);
+        assert!(w.get::<InPlane>(sub).is_some());
+        let mut shots = w.query::<(Entity, &BulletVisual, &Bullet, &PlanePos, Has<Homing>)>();
+        let pair: Vec<_> = shots.iter(w).filter(|(_, _, b, _, _)| b.faction == crate::combat::Faction::Enemy).collect();
+        assert_eq!(pair.len(), 2);
+        let seeker = pair.iter().find(|(_, v, _, _, h)| v.0 == BulletKind::Missile && *h).unwrap();
+        let &(rocket, _, bullet, pos, _) = pair.iter().find(|(_, v, _, _, h)| v.0 == BulletKind::Shell && !*h).unwrap();
+        assert_eq!(bullet.vel.x, 0.);
+        assert!(bullet.vel.y > 2. * seeker.2.vel.length());
+        let start = pos.curr;
+        w.query_filtered::<&mut PlanePos, With<Player>>()
+            .single_mut(w).unwrap().set(Vec2::new(-8., 4.));
+        ticks(w, 24);
+        let after = w.get::<PlanePos>(rocket).unwrap().curr;
+        assert_eq!(after.x, start.x);
+        assert!(after.y > start.y + 3.);
+        ticks(w, 221);
+        assert!(w.get::<InPlane>(sub).is_none());
+        assert!(w.get::<Enemy>(sub).is_some());
+    }
+
+    #[test]
+    fn leviathan_dives_between_breaches_and_calls_escorts() {
+        let mut app = app_at(0);
+        let w = app.world_mut();
+        start_level(w, "ocean");
+        restart_from_section(w, 4);
+        ticks(w, 10);
+        let (id, g) = w.query::<(Entity, &Guardian)>().single(w).unwrap();
+        assert!(!g.open && w.get::<InPlane>(id).is_none());
+        w.get_mut::<Health>(id).unwrap().hp = 300;
+        ticks(w, 170);
+        assert!(w.get::<InPlane>(id).is_some());
+        assert!(w.query::<&Enemy>().iter(w).any(|e| e.def_id == "cutter"));
+        assert!(w.query::<&Bullet>().iter(w).count() >= 7);
+        ticks(w, 445);
+        assert!(w.get::<InPlane>(id).is_none());
+        ticks(w, 110);
+        assert!(w.query::<&Enemy>().iter(w).any(|e| e.def_id == "tern"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 pub mod collision;
 pub mod patterns;
+pub(crate) mod trajectories;
 pub mod weapons;
 
 use std::f32::consts::{PI, TAU};
@@ -17,6 +18,7 @@ use crate::mechanics::parry::nearest_hostile;
 use crate::mechanics::powerups::PowerupKind;
 use crate::mechanics::wingmen::WingmanKind;
 use crate::player::Player;
+use crate::level::biome::Biome;
 
 /// Which side a bullet or combatant belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +192,8 @@ pub struct ProjectileHandles {
 /// real handles once `Assets<Mesh>` and `Assets<StandardMaterial>` exist.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct BulletAssets {
+    biome: Biome,
+    threats: Vec<(Biome, BulletKind, ProjectileHandles)>,
     pub player: ProjectileHandles,
     pub orb: ProjectileHandles,
     pub dart: ProjectileHandles,
@@ -209,6 +213,10 @@ pub struct BulletAssets {
 }
 
 impl BulletAssets {
+    pub(crate) fn flight(&self, motion: trajectories::Motion, shot: &BulletSpawn) -> trajectories::Flight {
+        trajectories::Flight::new(motion, shot.vel * threat_speed(self.biome, shot.kind))
+    }
+
     fn handles(&self, kind: BulletKind) -> &ProjectileHandles {
         match kind {
             BulletKind::Player => &self.player,
@@ -329,7 +337,17 @@ pub struct Damaged {
 /// Every projectile is elongated, so it starts pointing along its velocity and
 /// looks right even before [`orient_shots`] first runs.
 pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &BulletAssets) -> Entity {
-    spawn_bullet_with(commands, spawn, assets.handles(spawn.kind), &assets.glow_mesh)
+    let mut shot = *spawn;
+    let mut handles = assets.handles(shot.kind);
+    if shot.faction == Faction::Enemy && shot.kind != BulletKind::Player {
+        shot.vel *= threat_speed(assets.biome, shot.kind);
+        if let Some((_, _, themed)) = assets.threats.iter()
+            .find(|(world, kind, _)| *world == assets.biome && *kind == shot.kind)
+        {
+            handles = themed;
+        }
+    }
+    spawn_bullet_with(commands, &shot, handles, &assets.glow_mesh)
 }
 
 /// Spawns a player shot drawn in `style`.
@@ -469,6 +487,14 @@ fn setup_bullet_assets(
             glow_material: materials.add(glow_material(kind, glow_sprite.clone())),
             glow_transform: glow_transform(kind),
         };
+    }
+    for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean] {
+        for kind in ALL_KINDS.into_iter().skip(1) {
+            let handles = crate::render::projectiles::threats::bake(
+                biome, kind, assets.handles(kind), meshes, materials, glow_sprite.clone(),
+            );
+            assets.threats.push((biome, kind, handles));
+        }
     }
     commands.insert_resource(assets);
 }
@@ -627,6 +653,31 @@ fn tick_invulnerable(
     }
 }
 
+// Only newly fired enemy rounds take on the level's speed and appearance.
+fn select_threats(level: Option<Res<crate::level::data::LevelData>>, mut assets: ResMut<BulletAssets>) {
+    if let Some(level) = level && assets.biome != level.biome {
+        assets.biome = level.biome;
+    }
+}
+
+fn threat_speed(biome: Biome, kind: BulletKind) -> f32 {
+    let (shot, dart, rocket, missile) = match biome {
+        Biome::Desert => (1., 1., 1., 1.),
+        Biome::Savanna => (0.87, 1.14, 1.19, 0.94),
+        Biome::Suburbs => (1.12, 0.91, 1.05, 1.13),
+        Biome::City => (1.05, 1.09, 1.12, 1.08),
+        Biome::Maze => (1.09, 1.04, 1.17, 1.19),
+        Biome::Ocean => (1.24, 1.18, 1.31, 1.37),
+    };
+    match kind {
+        BulletKind::Player => 1.,
+        BulletKind::Dart | BulletKind::Echo => dart,
+        BulletKind::Missile => missile,
+        k if k.is_rocket() => rocket,
+        _ => shot,
+    }
+}
+
 /// Wires up bullets, the player's weapon and hit detection.
 pub struct CombatPlugin;
 
@@ -645,8 +696,9 @@ impl Plugin for CombatPlugin {
             .add_systems(
                 FixedUpdate,
                 (
+                    select_threats.before(GameSet::Input),
                     // Before bullet movement, so a homing shot turns then moves.
-                    (steer_homing, lock_comets).in_set(GameSet::Input),
+                    (steer_homing, lock_comets, trajectories::fly).in_set(GameSet::Input),
                     (move_bullets, orient_shots.after(move_bullets)).in_set(GameSet::Movement),
                     player_fire.in_set(GameSet::Spawn),
                     (
@@ -734,6 +786,19 @@ mod tests {
         }
         let heat = *app.world().resource::<weapons::WeaponHeat>();
         assert!(!heat.overheated && heat.value < weapons::OVERHEAT_RECOVER);
+    }
+
+    #[test]
+    fn each_world_sets_a_distinct_enemy_speed_without_changing_player_shots() {
+        let worlds = [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean];
+        for (i, &world) in worlds.iter().enumerate() {
+            assert_eq!(threat_speed(world, BulletKind::Player), 1.);
+            for kind in crate::render::projectiles::ALL_KINDS.into_iter().skip(1) {
+                for &other in &worlds[..i] {
+                    assert_ne!(threat_speed(world, kind), threat_speed(other, kind));
+                }
+            }
+        }
     }
 
     #[test]

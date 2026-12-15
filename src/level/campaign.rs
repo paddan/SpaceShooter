@@ -64,9 +64,15 @@ pub fn hand_over(world: &mut World, id: String, data: LevelData) {
     let splice = handoff_splice_x(origin);
     if let Some(mut terrain) = world.get_resource_mut::<TerrainProfile>() {
         terrain.append(&data.terrain, splice);
+        terrain.ocean_origin = (data.biome == Biome::Ocean).then_some(origin);
         terrain.maze_origin = (data.biome == Biome::Maze).then_some(origin);
     }
-    world.write_message(TerrainRebuild { from_x: splice });
+    // The sea is flat across the exit. Breakers start just beyond the right edge.
+    world.write_message(if data.biome == Biome::Ocean {
+        TerrainRebuild::ALL
+    } else {
+        TerrainRebuild { from_x: splice }
+    });
     if data.biome != previous_biome {
         world
             .get_resource_or_insert_with(BiomeMap::default)
@@ -606,6 +612,18 @@ mod tests {
         let world = app.world_mut();
         let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
         assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE CARTOGRAPHER");
+        world.get_mut::<Health>(core).unwrap().hp = 0;
+        tick(&mut app, 720);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(app.world().resource::<CurrentLevel>().id, "ocean");
+        assert!(app.world().resource::<TerrainProfile>().maze_origin.is_none());
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Playing);
+        crate::level::timeline::restart_from_section(app.world_mut(), 4);
+        tick(&mut app, 120);
+        let world = app.world_mut();
+        let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
+        assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE LEVIATHAN");
         world.get_mut::<Health>(core).unwrap().hp = 0;
         tick(&mut app, 720);
         app.update();

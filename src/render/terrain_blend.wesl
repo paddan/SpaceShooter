@@ -17,6 +17,8 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var grass_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var grass_sampler: sampler;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> sea: vec4<f32>;
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -55,6 +57,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(!PREPASS_PIPELINE) {
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+    if sea.x > 0.0 {
+        // Long swells carry short cross-waves. The reflection narrows at the horizon.
+        let p = in.uv * 8.0;
+        let drift = sin(1.7*p.x + 0.71*p.y + sea.y) + 0.55*sin(p.x*3.1 - p.y*2.0);
+        let swell = sin(p.x*0.93 + p.y*2.7 + sea.y*1.6 + drift);
+        let chop = sin(p.y*9.7 - sea.y*2.8 + swell*1.9 + sin(p.x*2.4));
+        let noise = detail.g * 0.7 + patches.r * 0.3;
+        let crest = smoothstep(0.82,1.18,0.42*swell + 0.53*chop + noise*0.42);
+        let far_mix = smoothstep(3.0,76.0,p.y);
+        let blue = mix(vec3<f32>(0.005,0.074,0.19),vec3<f32>(0.018,0.44,0.52),0.5+0.22*swell+0.13*chop);
+        let water = mix(blue,vec3<f32>(0.21,0.48,0.64),far_mix);
+        let dx = in.world_position.x - 6.0 + chop*2.6 + swell*1.7;
+        let glitter = exp(-dx*dx*0.056) * smoothstep(0.62,1.15,chop+noise*0.35 - abs(drift)*0.32);
+        let breaker = smoothstep(-4.9,-2.35,in.world_position.y + 0.41*chop + noise*0.58);
+        let foam = (crest + breaker*(0.52+0.48*swell))*vec3<f32>(0.52,0.88,0.98) + glitter*vec3<f32>(0.47,0.64,0.82);
+        out.color = vec4<f32>(mix(out.color.rgb,(water*vec3<f32>(0.38,0.54,0.69)+foam)*sea.z,sea.x),1.0);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

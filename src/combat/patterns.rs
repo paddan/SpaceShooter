@@ -19,6 +19,10 @@ pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 /// A data-driven enemy bullet pattern.
 #[derive(Deserialize, Clone, Debug)]
 pub enum Pattern {
+    Sickle { speed: f32 },
+    SeedRain { speed: f32 },
+    /// One seeker and one fast vertical rocket. Swap tubes on each salvo.
+    BreachPair { speed: f32, vertical_speed: f32 },
     /// Pairs launched from opposite sides, crossing on the aim line.
     Scissors { pairs: u32, speed: f32, span: f32 },
     /// Two interleaved fans. The second arrives after the first has passed.
@@ -72,6 +76,26 @@ fn shot(pos: Vec2, vel: Vec2) -> BulletSpawn {
 /// [`ENEMY_BULLET_DAMAGE`] and [`Faction::Enemy`].
 pub fn emit(p: &Pattern, origin: Vec2, target: Vec2, shot_index: u32) -> Vec<BulletSpawn> {
     match p {
+        Pattern::Sickle { speed } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            (-2..=2).map(|i| shot(origin, Vec2::from_angle(i as f32 * 0.23).rotate(axis) * *speed)).collect()
+        }
+        Pattern::SeedRain { speed } => {
+            let sign = if target.x < origin.x { -1. } else { 1. };
+            (0..6).map(|i| {
+                let k = i as f32;
+                shot(origin, Vec2::new(sign * (*speed + k * 1.75), 8.6 + (k * 1.6).sin()))
+            }).collect()
+        }
+        Pattern::BreachPair { speed, vertical_speed } => {
+            let side = if shot_index.is_multiple_of(2) { -1. } else { 1. };
+            let deck = origin + Vec2::Y * 0.42;
+            let offset = Vec2::X * (side * 0.72);
+            let seeker = shot(deck + offset, Vec2::new(side * 0.32, 0.95) * *speed);
+            let mut vertical = shot(deck - offset, Vec2::Y * *vertical_speed);
+            vertical.kind = BulletKind::Shell;
+            vec![seeker, vertical]
+        }
         Pattern::Scissors { pairs, speed, span } => {
             let axis = (target - origin).normalize_or(Vec2::NEG_X);
             let mut shots = Vec::new();

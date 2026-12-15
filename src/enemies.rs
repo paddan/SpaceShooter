@@ -49,6 +49,8 @@ pub enum PathDef {
     },
     /// Follows the terrain, moving left at `speed`.
     Ground { speed: f32 },
+    /// Dive between missile salvos. Only surfaced boats enter the play plane.
+    Submerge { speed: f32 },
     /// Flies in at `vel` until it reaches screen x `stop_x`, hovers there
     /// for `hold` seconds with a gentle bob, then leaves at `leave`.
     Hold {
@@ -128,6 +130,11 @@ pub fn path_pos(path: &PathDef, spawn: Vec2, t: f32) -> (Vec2, f32) {
                 let ease = 1.0 - (1.0 - p).powi(3);
                 (spawn, *start_z * (1.0 - ease))
             }
+        }
+        PathDef::Submerge { speed } => {
+            let cycle = t.rem_euclid(3.9);
+            let dive = ((cycle - 2.).abs() - 1.06).clamp(0., 0.82) / 0.82;
+            (spawn - Vec2::X * (*speed * t), -2. * dive)
         }
         PathDef::Ground { speed } => (spawn + Vec2::new(-*speed, 0.0) * t, 0.0),
         PathDef::Loop { vel, radius, period } => {
@@ -483,6 +490,9 @@ pub fn spawn_enemy(commands: &mut Commands, id: &str, def: &EnemyDef, at: Vec2) 
     if z.abs() < IN_PLANE_DEPTH {
         entity.insert(InPlane);
     }
+    if def.model == "serpent" {
+        entity.insert(crate::veyra::ocean::Spine([at; 13]));
+    }
     let dust = if matches!(def.path, PathDef::Ground { .. }) {
         DustMode::Trail
     } else {
@@ -632,12 +642,20 @@ pub(crate) fn advance_enemies(
         // Ground enemies ride the terrain height (level x is
         // `distance + screen_x`). Without a level clock and profile, e.g. in
         // gameplay unit tests, they keep the raw path position.
-        let grounded = matches!(behaviour.path, PathDef::Ground { .. });
+        let grounded = matches!(behaviour.path, PathDef::Ground { .. } | PathDef::Submerge { .. });
         if let (Some(terrain), Some(clock)) = (&terrain, &clock) {
             if let Some(path) = terrain.corridor(clock.distance + next.x) {
                 next.y = path.lane(next.y, enemy.spawn.y, collider.radius);
             } else if grounded {
-                next.y = terrain.ground_y(clock.distance + next.x) + collider.radius;
+                let x = clock.distance + next.x;
+                next.y = terrain.ground_y(x) + collider.radius;
+                if matches!(behaviour.path, PathDef::Submerge { .. }) {
+                    next.y += z - 0.52;
+                }
+                if terrain.ocean_origin.is_some() {
+                    let slope = terrain.ground_y(x + 0.5) - terrain.ground_y(x - 0.5);
+                    transform.rotation = Quat::from_rotation_z(slope.atan() * 0.62);
+                }
             } else if z.abs() < IN_PLANE_DEPTH {
                 let x = clock.distance + next.x;
                 let floor = terrain.ground_y(x).max(-PLAY_HALF_H) + collider.radius;
@@ -715,14 +733,26 @@ pub(crate) fn fire_pattern(
     target: Vec2,
     shot_index: u32,
 ) {
-    let kind = fire.bullet;
     for mut shot in patterns::emit(&fire.pattern, origin, target, shot_index) {
-        shot.kind = kind;
+        // Mixed salvos can override the default projectile for individual shots.
+        if shot.kind == BulletKind::Orb {
+            shot.kind = fire.bullet;
+        }
+        let kind = shot.kind;
         shot.radius = kind.radius();
         shot.damage = kind.damage();
         shot.vel *= kind.speed_multiplier();
 
         let entity = spawn_bullet(commands, &shot, assets);
+        use crate::combat::trajectories::Motion;
+        let motion = match fire.pattern {
+            Pattern::Sickle { .. } => Some(Motion::Return),
+            Pattern::SeedRain { .. } => Some(Motion::Seed),
+            _ => None,
+        };
+        if let Some(motion) = motion {
+            commands.entity(entity).insert(assets.flight(motion, &shot));
+        }
         if let Some(turn_rate) = kind.homing_turn_rate() {
             commands.entity(entity).insert(Homing { turn_rate });
         }

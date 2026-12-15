@@ -1,6 +1,7 @@
 (
     name: "Labyrinth",
     biome: Maze,
+    next: Some("ocean"),
     scroll_speed: 5.0,
     sections: [
         (name: "Last Light of Veyra", start: 0.0, sun_elevation_deg: -16.0, sun_color: (0.50, 0.66, 1.0),

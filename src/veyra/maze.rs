@@ -160,15 +160,11 @@ pub(super) fn cartographer(
                     continue;
                 }
                 let p = Vec2::new(pos.curr.x, y);
-                let shot = crate::combat::BulletSpawn {
-                    pos: p,
-                    vel: Vec2::NEG_X * (8. + phase as f32),
-                    radius: BulletKind::Prism.radius(),
-                    damage: 1,
-                    faction: crate::combat::Faction::Enemy,
-                    kind: BulletKind::Prism,
-                };
-                crate::combat::spawn_bullet(c, &shot, ammo);
+                use crate::combat::trajectories::{Motion, launch};
+                // Turn away from the safe lane, then fold back onto a horizontal rail.
+                let sign = (y - lane).signum();
+                launch(c, ammo, p, Vec2::NEG_X * (8. + phase as f32),
+                    BulletKind::Prism, Motion::Corner(sign));
             }
             let escort = if phase == 2 && i == 0 {
                 "driller"
@@ -199,7 +195,28 @@ pub(super) fn cartographer(
     }
 }
 
+// Retract collision and visible rails together, including after a checkpoint restart.
+fn open_exit(
+    mut terrain: ResMut<TerrainProfile>,
+    clock: Res<LevelClock>,
+    eyes: Query<&Guardian>,
+) {
+    let exit = terrain.maze_origin.and_then(|_| {
+        eyes.iter().next().filter(|g| g.dying > 0.)
+            .map(|g| clock.distance + 26. - 12. * g.dying)
+    });
+    if terrain.maze_exit != exit {
+        terrain.maze_exit = exit;
+    }
+}
+
 pub(super) fn build(app: &mut App) {
+    app.add_systems(
+        FixedUpdate,
+        open_exit.in_set(GameSet::Movement).after(super::guard)
+            .run_if(resource_exists::<TerrainProfile>)
+            .run_if(resource_exists::<LevelClock>),
+    );
     app.add_systems(
         FixedUpdate,
         intercept

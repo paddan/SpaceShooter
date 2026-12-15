@@ -50,6 +50,8 @@ impl TerrainRebuild {
 #[derive(Resource, Clone, Debug, Default)]
 pub struct TerrainProfile {
     pub(crate) maze_origin: Option<f32>,
+    pub(crate) maze_exit: Option<f32>,
+    pub(crate) ocean_origin: Option<f32>,
     /// Ground samples `(x, y)`, ordered by x. May be empty.
     ground: Vec<(f32, f32)>,
     /// Ground of following levels, each a spline that takes over from its
@@ -97,12 +99,16 @@ impl TerrainProfile {
 
     pub(crate) fn from_level(data: &super::data::LevelData) -> Self {
         let mut profile = Self::from_def(&data.terrain);
+        profile.ocean_origin = (data.biome == super::biome::Biome::Ocean).then_some(0.);
         profile.maze_origin = (data.biome == super::biome::Biome::Maze).then_some(0.);
         profile
     }
 
     pub(crate) fn corridor(&self, x: f32) -> Option<crate::veyra::maze::Passage> {
         let local = x - self.maze_origin?;
+        if self.maze_exit.is_some_and(|end| x > end) {
+            return None;
+        }
         (local >= crate::veyra::maze::ENTRANCE).then(|| crate::veyra::maze::passage(local))
     }
 
@@ -110,6 +116,8 @@ impl TerrainProfile {
     pub fn from_def(def: &TerrainDef) -> Self {
         Self {
             maze_origin: None,
+            maze_exit: None,
+            ocean_origin: None,
             ground: def.ground.clone(),
             later_ground: Vec::new(),
             ceilings: def
@@ -125,6 +133,18 @@ impl TerrainProfile {
     /// Outside the sampled range the nearest end sample is used. A profile
     /// without ground reports the bottom of the playfield, i.e. no ground.
     pub fn ground_y(&self, x: f32) -> f32 {
+        if let Some(origin) = self.ocean_origin {
+            // Fixed wave fronts scroll through the play plane. Linear interpolation
+            // between mesh columns keeps the exact same crest under the collider.
+            let height = |world: f32| {
+                let d = world - origin;
+                let swell = (d * 0.43).sin() + 0.46 * (d * 0.93).sin();
+                let breaker = (d * 0.166).cos().max(0.).powi(8);
+                -5.5 + ((d - 16.) / 14.).clamp(0., 1.) * (0.44 + 0.85 * swell + 2.35 * breaker)
+            };
+            let lo = x.floor();
+            return height(lo).lerp(height(lo + 1.), x - lo);
+        }
         let piece = self
             .later_ground
             .iter()

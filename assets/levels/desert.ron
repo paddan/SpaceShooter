@@ -173,7 +173,7 @@
                 hp_below: 1.0,
                 speed: 1.0,
                 patterns: [
-                    (pattern: Aimed(count: 5, spread_deg: 30.0, speed: 9.0), interval: 1.2, start_delay: 0.65),
+                    (pattern: Sickle(speed: 12.5), interval: 1.8, start_delay: 0.65),
                 ],
             ),
             (
@@ -181,7 +181,7 @@
                 speed: 1.25,
                 patterns: [
                     (pattern: Wall(rows: 12, gap: 1.4, speed: 4.5, hole_at: None), interval: 2.5, start_delay: 0.4),
-                    (pattern: Ring(count: 16, speed: 5.0, rotation_deg: 11.25), interval: 2.5, start_delay: 1.65),
+                    (pattern: Sickle(speed: 14.0), interval: 2.5, start_delay: 1.65),
                 ],
             ),
             (
@@ -189,7 +189,7 @@
                 speed: 1.5,
                 patterns: [
                     (pattern: Spiral(arms: 3, step_deg: 12.0, speed: 7.0), interval: 0.15, start_delay: 0.25),
-                    (pattern: Aimed(count: 3, spread_deg: 15.0, speed: 11.0), interval: 1.5, start_delay: 0.8),
+                    (pattern: Sickle(speed: 15.0), interval: 1.5, start_delay: 0.8),
                 ],
             ),
         ],

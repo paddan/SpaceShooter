@@ -92,6 +92,7 @@ fn spawn_sky(
 fn update_sky(
     time: Res<Time>,
     lighting: Res<SceneLighting>,
+    level: Option<Res<crate::level::data::LevelData>>,
     storm: Res<Storm>,
     mut drift: ResMut<CloudDrift>,
     sky: Res<SkyHandle>,
@@ -101,7 +102,8 @@ fn update_sky(
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let distance = render_distance(clock.as_deref(), &fixed);
-    let palette = sky_palette(sky_savanna(biome.as_deref().unwrap_or(BiomeMap::empty()), distance));
+    let mut palette = sky_palette(sky_savanna(biome.as_deref().unwrap_or(BiomeMap::empty()), distance));
+    palette.y = level.is_some_and(|level| level.biome == crate::level::biome::Biome::Ocean) as u8 as f32;
     let state = lighting.current();
     drift.0 += cloud_drift_step(storm.wind, time.delta_secs());
     let weather = sky_weather(state.sun_elevation_deg, &storm, drift.0);

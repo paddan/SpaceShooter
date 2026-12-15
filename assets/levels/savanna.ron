@@ -244,7 +244,7 @@
                 herd: Some((enemy: "herd_runner", interval: 0.9)),
                 trunk_laser: Some((interval: 4.5, aim: 1.2, beam: 0.7)),
                 patterns: [
-                    (pattern: Aimed(count: 5, spread_deg: 40.0, speed: 7.5), interval: 1.6, start_delay: 1.5),
+                    (pattern: SeedRain(speed: 6.5), interval: 2.2, start_delay: 1.5),
                     (pattern: Aimed(count: 2, spread_deg: 8.0, speed: 9.0), interval: 0.9, start_delay: 2.0, bullet: Dart),
                 ],
             ),
@@ -254,7 +254,7 @@
                 flock: Some((member: "flock_flyer", count: 6, formation: Vee, spacing: (1.1, 0.75), interval: 6.0)),
                 trunk_laser: Some((interval: 3.6, aim: 1.0, beam: 0.9, sweep_deg: 25.0)),
                 patterns: [
-                    (pattern: Ring(count: 14, speed: 5.0, rotation_deg: 0.0), interval: 2.4, start_delay: 0.6),
+                    (pattern: SeedRain(speed: 7.5), interval: 2.4, start_delay: 0.6),
                     (pattern: Aimed(count: 3, spread_deg: 20.0, speed: 8.0), interval: 1.4, start_delay: 1.2),
                 ],
             ),
@@ -265,7 +265,7 @@
                 flock: Some((member: "flock_flyer", count: 5, formation: Vee, spacing: (1.1, 0.75), interval: 7.0)),
                 trunk_laser: Some((interval: 2.8, aim: 0.9, beam: 1.0, sweep_deg: 40.0)),
                 patterns: [
-                    (pattern: Aimed(count: 5, spread_deg: 35.0, speed: 8.5), interval: 1.3, start_delay: 0.8),
+                    (pattern: SeedRain(speed: 8.5), interval: 1.7, start_delay: 0.8),
                 ],
             ),
         ],

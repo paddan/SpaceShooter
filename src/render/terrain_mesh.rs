@@ -22,7 +22,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
 
-use crate::level::biome::BiomeMap;
+use crate::level::biome::{Biome, BiomeMap};
 use super::terrain_blend::{TerrainBlend, TerrainMaterial};
 use crate::level::terrain::{TerrainProfile, TerrainRebuild};
 use bevy::time::Fixed;
@@ -112,7 +112,7 @@ const SAVANNA_DUNE_SCALE: f32 = 0.3;
 /// Dune height factor at level x: full in the desert, low on the savanna.
 fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
     1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
-        - 0.94 * biome.paving_amount(level_x)
+        - 0.94 * biome.paving_amount(level_x) - biome.amount(level_x, Biome::Ocean)
 }
 
 /// Vertex colours of a ground chunk: cave-mouth shading in RGB and the
@@ -144,8 +144,14 @@ pub fn terrain_vertices(profile: &TerrainProfile, biome: &BiomeMap, start_x: f32
         for col in 0..cols {
             let local_x = col as f32 * X_STEP;
             let level_x = start_x + local_x;
-            let y = profile.ground_y(level_x)
-                + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x);
+            let y = if profile.ocean_origin.is_some() {
+                let depth = (z.abs() - 1.).max(0.);
+                // Shear the swell with depth so crests break diagonally.
+                let front = profile.ground_y(level_x + depth * 0.47);
+                -5.5 + (front + 5.5) / (1. + 0.072 * depth)
+            } else {
+                profile.ground_y(level_x) + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x)
+            };
             vertices.push([local_x, y, z]);
         }
     }
@@ -431,6 +437,7 @@ pub fn setup_terrain_materials(
         ),
         extension: TerrainBlend {
             grass_tint: GRASS_TINT.to_linear(),
+            sea: Vec4::ZERO,
             grass: Some(grass),
         },
     });
@@ -642,7 +649,8 @@ pub fn follow_terrain_chunks(
     let distance = render_distance(clock.as_deref(), &fixed);
 
     // Let the last stretch of city paving fall away once both rails fill the screen.
-    let sink = terrain.and_then(|t| t.maze_origin)
+    // Restore the waterline behind the last wall before the exit scrolls into view.
+    let sink = terrain.filter(|t| t.maze_exit.is_none()).and_then(|t| t.maze_origin)
         .map_or(0., |start| ((distance - start - 52.) / 12.).clamp(0., 1.) * 10.);
     for (chunk, mut transform) in &mut chunks {
         if transform.translation.y != -sink {

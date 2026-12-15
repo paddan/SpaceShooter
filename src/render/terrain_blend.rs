@@ -20,6 +20,9 @@ pub struct TerrainBlend {
     #[texture(101)]
     #[sampler(102)]
     pub grass: Option<Handle<Image>>,
+    /// Ocean blend, wave time and daylight.
+    #[uniform(103)]
+    pub sea: Vec4,
 }
 
 impl MaterialExtension for TerrainBlend {

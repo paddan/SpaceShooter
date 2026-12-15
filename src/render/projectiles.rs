@@ -6,8 +6,10 @@
 //! about one radius, and the length gives the sense of speed.
 //!
 //! Each kind has a glowing core mesh and, for the solid kinds (shell and
-//! missile), a lit metal body as a child. Enemy kinds keep the magenta/cyan
-//! palette on their glowing parts so threats still read at a glance.
+//! missile), a lit metal body as a child. The threats module adds the silhouette
+//! and colour of the current level to hostile fire.
+
+pub(crate) mod threats;
 
 use std::f32::consts::FRAC_PI_2;
 
