@@ -2,7 +2,7 @@
 
 A horizontally scrolling 2.5D shoot'em'up for macOS, Windows and Linux, written in Rust with [Bevy](https://bevyengine.org/) 0.20. Ready-made builds are on the [releases page](https://github.com/paddan/SpaceShooter/releases).
 
-![Title screen with the fleet, level, difficulty and AI pilot choices and the leaderboard](docs/screenshots/title.jpg)
+![Title screen with the fleet, level, difficulty and AI pilot choices and the leaderboard](docs/screenshots/v0.1.3/title.jpg)
 
 ## Choose your ship
 
@@ -14,51 +14,51 @@ Click a ship or gameplay image for a closer look. All five weapons are shown at 
 
 | Ship | Weapon in flight | Equipment and upgrades |
 |:---:|:---:|:---|
-| [<img src="assets/fleet/phoenix.png" width="175" alt="Phoenix in ivory with copper-edged mechanical feathers">](assets/fleet/phoenix.png)<br>**Phoenix** | [<img src="docs/screenshots/phoenix.jpg" width="315" alt="Solar Flare in The Undertow. Two golden shots cross in flight.">](docs/screenshots/phoenix.jpg)<br>**Solar Flare** | Two golden shots cross in flight.<br>20% faster cooling<br>**LV 3 / 5** · 10% / 20% less heat per volley |
-| [<img src="assets/fleet/peregrine.png" width="175" alt="Peregrine with white swept wings and twin turquoise engines">](assets/fleet/peregrine.png)<br>**Peregrine** | [<img src="docs/screenshots/peregrine.jpg" width="315" alt="Twin Rails in The Undertow. Turquoise bolts alternate between two barrels.">](docs/screenshots/peregrine.jpg)<br>**Twin Rails** | Turquoise bolts alternate between two barrels.<br>15% faster flight outside Focus<br>**LV 3 / 5** · 20% / 40% faster projectiles |
-| [<img src="assets/fleet/manta.png" width="175" alt="Manta with blue crescent wings and glowing cyan edges">](assets/fleet/manta.png)<br>**Manta** | [<img src="docs/screenshots/manta.jpg" width="315" alt="Tidal Wave in The Undertow. Two pale crescents follow opposite waves.">](docs/screenshots/manta.jpg)<br>**Tidal Wave** | Two pale crescents follow opposite waves.<br>25% more charge from grazing<br>**LV 3 / 5** · 10% / 20% faster fire in Focus |
-| [<img src="assets/fleet/valkyrie.png" width="175" alt="Valkyrie in white and orange armour with two large engines">](assets/fleet/valkyrie.png)<br>**Valkyrie** | [<img src="docs/screenshots/valkyrie.jpg" width="315" alt="Heavy Slug in The Undertow. Slow red rounds deal 2 damage each.">](docs/screenshots/valkyrie.jpg)<br>**Heavy Slug** | Slow red rounds deal 2 damage each.<br>10% slower flight outside Focus<br>**LV 3 / 5** · 3 / 4 base damage per slug |
-| [<img src="assets/fleet/dragonfly.png" width="175" alt="Dragonfly with four transparent green wings and a segmented tail">](assets/fleet/dragonfly.png)<br>**Dragonfly** | [<img src="docs/screenshots/dragonfly.jpg" width="315" alt="Fireflies in The Undertow. Green darts turn towards nearby enemies.">](docs/screenshots/dragonfly.jpg)<br>**Fireflies** | Green darts turn towards nearby enemies.<br>35% wider pickup radius<br>**LV 3 / 5** · 50% / 100% faster steering for darts |
+| [<img src="assets/fleet/phoenix.png" width="175" alt="Phoenix in ivory with copper-edged mechanical feathers">](assets/fleet/phoenix.png)<br>**Phoenix** | [<img src="docs/screenshots/v0.1.3/phoenix.jpg" width="315" alt="Solar Flare in The Undertow. Two golden shots cross in flight.">](docs/screenshots/v0.1.3/phoenix.jpg)<br>**Solar Flare** | Two golden shots cross in flight.<br>20% faster cooling<br>**LV 3 / 5** · 10% / 20% less heat per volley |
+| [<img src="assets/fleet/peregrine.png" width="175" alt="Peregrine with white swept wings and twin turquoise engines">](assets/fleet/peregrine.png)<br>**Peregrine** | [<img src="docs/screenshots/v0.1.3/peregrine.jpg" width="315" alt="Twin Rails in The Undertow. Turquoise bolts alternate between two barrels.">](docs/screenshots/v0.1.3/peregrine.jpg)<br>**Twin Rails** | Turquoise bolts alternate between two barrels.<br>15% faster flight outside Focus<br>**LV 3 / 5** · 20% / 40% faster projectiles |
+| [<img src="assets/fleet/manta.png" width="175" alt="Manta with blue crescent wings and glowing cyan edges">](assets/fleet/manta.png)<br>**Manta** | [<img src="docs/screenshots/v0.1.3/manta.jpg" width="315" alt="Tidal Wave in The Undertow. Two pale crescents follow opposite waves.">](docs/screenshots/v0.1.3/manta.jpg)<br>**Tidal Wave** | Two pale crescents follow opposite waves.<br>25% more charge from grazing<br>**LV 3 / 5** · 10% / 20% faster fire in Focus |
+| [<img src="assets/fleet/valkyrie.png" width="175" alt="Valkyrie in white and orange armour with two large engines">](assets/fleet/valkyrie.png)<br>**Valkyrie** | [<img src="docs/screenshots/v0.1.3/valkyrie.jpg" width="315" alt="Heavy Slug in The Undertow. Slow red rounds deal 2 damage each.">](docs/screenshots/v0.1.3/valkyrie.jpg)<br>**Heavy Slug** | Slow red rounds deal 2 damage each.<br>10% slower flight outside Focus<br>**LV 3 / 5** · 3 / 4 base damage per slug |
+| [<img src="assets/fleet/dragonfly.png" width="175" alt="Dragonfly with four transparent green wings and a segmented tail">](assets/fleet/dragonfly.png)<br>**Dragonfly** | [<img src="docs/screenshots/v0.1.3/dragonfly.jpg" width="315" alt="Fireflies in The Undertow. Green darts turn towards nearby enemies.">](docs/screenshots/v0.1.3/dragonfly.jpg)<br>**Fireflies** | Green darts turn towards nearby enemies.<br>35% wider pickup radius<br>**LV 3 / 5** · 50% / 100% faster steering for darts |
 
 ## Campaign
 
 **Desert** opens under a ringed planet. Suspended mineral wheels turn above violet dunes and glowing crystal seams. Sun motes weave between the outcrops, shard nests release their young and glass barges carry captive wingmen. Break the armour of the Sun Eater as it tunnels through the dunes. Its sickles curl back after the first pass, so watch behind you.
 
-![Phoenix firing across the pyramids beneath a ringed planet in Desert](docs/screenshots/desert.jpg)
+![Phoenix firing across the pyramids beneath a ringed planet in Desert](docs/screenshots/v0.1.3/desert.jpg)
 
 **Savanna** begins under an eclipse. Floating lantern colonies breathe above fields of blue buds. Watch for quill swarms rising from the undergrowth and the red sight of a hidden thorn oracle. Break the flying formations by taking out the choir mothers. At night the Chorus calls the herds, sweeps a beam from its luminous tendril and dives towards the marked ground. Its green seeds slow overhead and rain down across the herd. Each level starts with your ship’s primary weapon.
 
-![Dragonfly approaching a perk gate above the glowing fields of Savanna](docs/screenshots/savanna.jpg)
+![Dragonfly approaching a perk gate above the glowing fields of Savanna](docs/screenshots/v0.1.3/savanna.jpg)
 
 Defeating the Chorus takes you directly into **Nightfall**, the suburbs of Veyra. Fly through four minutes of evacuating gardens, shield formations and diving patrols before confronting the Watcher. Rising roots mark an incoming swarm. Fly between the crescent signals or take out the formation leader. The near gardens open red, spinning hearts as they lift off. Destroy a heart to silence its volleys. The largest garden carries three independent hearts. When the train sounds its third note, leave the marked altitude and watch the two trailing needles split to either side. When the Watcher’s amber rings stop, wait for them to pick a bearing before dodging. Hit the Watcher while its eye is open to break through the city gate.
 
-![Peregrine firing between floating gardens and red hearts in Nightfall](docs/screenshots/nightfall.jpg)
+![Peregrine firing between floating gardens and red hearts in Nightfall](docs/screenshots/v0.1.3/nightfall.jpg)
 
 **Veyra**, the fourth level, takes you inside the rings. Fly from the lantern quays past inverted towers and the orbital train to the atrium. Two turquoise bars mark the opening in an approaching wall of golden drones. Slip through the gap or shoot your own path. Blue chevrons cross in pairs. Red rails come in two beats, with slower shots filling the gaps. Violet comets drift apart for half a second before accelerating along a fixed bearing. Shoot them down or dodge after they turn. The Pulse opens its blades just after each wall launches. Its paired blue waves weave through each other. Cross them where they meet. Fire at its glowing heart, watch for diving reinforcements and keep clear of its final forward rush to break out of Veyra.
 
-![Valkyrie firing at a wall of golden drones between the inverted towers of Veyra](docs/screenshots/veyra.jpg)
+![Valkyrie firing at a wall of golden drones between the inverted towers of Veyra](docs/screenshots/v0.1.3/veyra.jpg)
 
 **Labyrinth** leads from the last city towers into a four-minute maze. Stay between the green rails and choose a side before each amber divider. Both routes rejoin, but their rewards and defenders differ. Pink crosses bounce off the outer rails. Dividers stop shots from either side. Shoot down the orange drills before they turn towards you. In the final chamber, watch the Cartographer’s crosses turn at right angles, follow the gap and fire into the pink core while the jaws are apart.
 
-![Manta firing twin waves through a narrowing passage in Labyrinth](docs/screenshots/labyrinth.jpg)
+![Manta firing twin waves through a narrowing passage in Labyrinth](docs/screenshots/v0.1.3/labyrinth.jpg)
 
 **Open Sea** throws you into a thunderstorm. Climb above the breaking waves. Submarines surface between patrol cutters and fire two missiles at once. Gold missiles track your ship while fast pink rockets fly straight up. The submarine swaps launch sides after each salvo. Sea serpents breach twice on each pass. Aim for the head and keep clear of the spiked tail.
 
-![Peregrine flying between a submarine and a sea serpent in Open Sea](docs/screenshots/ocean.jpg)
+![Peregrine flying between a submarine and a sea serpent in Open Sea](docs/screenshots/v0.1.3/ocean.jpg)
 
 When the Leviathan rises high, look for white spray marking the next eruption. When it stays low, its pearls circle once before shooting outwards. Fire into the golden eye while the shell is open.
 
-![Phoenix facing the Leviathan in Open Sea](docs/screenshots/leviathan.jpg)
+![Phoenix facing the Leviathan in Open Sea](docs/screenshots/v0.1.3/leviathan.jpg)
 
 **The Undertow** begins with a dive beneath the waves as the Leviathan falls. Dodge schools of glass krill, charging lantern maws and diving ribbon squid. Vent crabs lay down crossing fire while saw stars zigzag through the reef. Leave room for the swarm when a pearl cyst bursts.
 
 Watch the light ripple across the reef as prism rays fire in staggered bursts and drift bells loop upwards. Sea serpents swim across the full depth of the trench. Submarines now fire from the bow, alternating fast blue-green torpedoes that run straight ahead with slower violet torpedoes that turn towards you. Follow the bubbles to spot them.
 
-![Manta dodging torpedoes beneath the surface in The Undertow](docs/screenshots/abyss.jpg)
+![Manta dodging torpedoes beneath the surface in The Undertow](docs/screenshots/v0.1.3/abyss.jpg)
 
 The Archivist remembers your last 2.4 seconds of flight. Draw a short path along one edge, then move away when EVADE appears. An echo retraces your path backwards as the shell opens. Shoot the pearl and watch for a second echo following a mirrored path in the next phase.
 
-![Dragonfly firing at the exposed pearl of the Archivist](docs/screenshots/archivist.jpg)
+![Dragonfly firing at the exposed pearl of the Archivist](docs/screenshots/v0.1.3/archivist.jpg)
 
 Each step through the campaign shortens the interval between regular enemy volleys by 1.5% on every difficulty setting. The initial warning time stays the same.
 
