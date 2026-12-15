@@ -347,3 +347,7 @@ The app icon is drawn by `tools/make_icon.py`, which writes
 | `assets/` | Level data, GLB models, textures, skies |
 | `art/` | Blender files and preview images |
 | `docs/` | Design and implementation plan |
+
+## License
+
+The code is released under the [MIT License](LICENSE). Third-party assets keep their own licenses, listed in [assets/CREDITS.md](assets/CREDITS.md).
