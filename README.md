@@ -72,6 +72,8 @@ Each step through the campaign shortens the interval between regular enemy volle
 
 The main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
 
+Rescued wingmen fly smaller versions of your selected ship. They patrol independently, engage enemies and retrieve weapon drops for the squad. Each weapon level above the first adds 10% to their base firing rate. Each wingman can parry nearby threats every three seconds without spending your graze meter. Your own parry still triggers a pulse around both wingmen.
+
 - Design: [docs/superpowers/specs/2026-11-20-desert-poc-design.md](docs/superpowers/specs/2026-11-20-desert-poc-design.md)
 - Implementation plan and status: [docs/superpowers/plans/2026-11-20-desert-poc.md](docs/superpowers/plans/2026-11-20-desert-poc.md)
 

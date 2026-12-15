@@ -1,16 +1,10 @@
 //! Rescuable wingmen.
 //!
-//! A captive enemy carries a [`WingmanKind`] in its definition. When that enemy
-//! dies, [`rescue_wingmen`] spawns a wingman in the first free formation slot
-//! (or awards points when both slots are taken). Wingmen follow the player in a
-//! two-slot formation, fire alongside the player and can pulse the parry
-//! reflection around themselves.
-//!
-//! Wingmen never crash into terrain: their formation position is clamped to the
-//! free gap, so the only way to lose one is by letting enemy bullets hit it.
+//! Rescued pilots hunt enemies and collect weapon drops independently.
+//! Each has a local parry pulse and shares the squad's weapon upgrades.
 
-use std::f32::consts::PI;
-
+use crate::ai::pilot::{clearance, lane};
+use crate::mechanics::powerups::{Powerup, PowerupKind};
 use bevy::prelude::*;
 use bevy::time::Fixed;
 use leafwing_input_manager::prelude::ActionState;
@@ -28,8 +22,6 @@ use crate::level::timeline::LevelClock;
 use crate::mechanics::parry::{ParryFired, nearest_hostile, reflect_bullets_in_radius};
 use crate::mechanics::score::{Score, add_score};
 use crate::player::Player;
-use crate::render::materials::GameplayMaterials;
-use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
 
 /// The ability a rescued wingman brings.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,17 +32,15 @@ pub enum WingmanKind {
     Missile,
 }
 
-/// Formation offsets from the player, one per wingman slot.
-pub const SLOT_OFFSETS: [Vec2; 2] = [Vec2::new(-1.6, 1.8), Vec2::new(-1.6, -1.8)];
+const SLOTS: u8 = 2;
+pub const WINGMAN_MODEL_SCALE: f32 = 0.55;
 
 /// Hit points of a wingman.
 pub const WINGMAN_HP: i32 = 3;
 /// Collision radius of a wingman.
 pub const WINGMAN_RADIUS: f32 = 0.4;
-/// How fast a wingman converges on its formation target.
-pub const FOLLOW_RATE: f32 = 10.0;
-/// Amplitude of the wingmen's living sway, in world units.
-pub const SWAY_AMPLITUDE: f32 = 0.15;
+const FLIGHT_SPEED: f32 = 11.;
+const PARRY_RECHARGE: f32 = 3.;
 /// Minimum clearance kept from ground and ceiling.
 pub const TERRAIN_MARGIN: f32 = 0.6;
 /// Seconds between spread volleys.
@@ -68,15 +58,16 @@ pub const WINGMAN_FULL_SCORE: u32 = 5000;
 /// Radius of a wingman's parry pulse.
 pub const WINGMAN_PULSE_RADIUS: f32 = 2.0;
 
-/// A live wingman following the player.
+/// An independent rescued pilot.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Wingman {
     /// Ability carried by the rescued pilot.
     pub kind: WingmanKind,
-    /// Formation slot, an index into [`SLOT_OFFSETS`].
+    /// Patrol slot, upper or lower.
     pub slot: u8,
     /// Seconds until the next shot.
     pub fire_timer: f32,
+    pub parry_timer: f32,
 }
 
 /// Sent when a captive is rescued into a free wingman slot.
@@ -92,30 +83,6 @@ pub struct WingmanLost {
     pub pos: Vec2,
 }
 
-/// Shared placeholder visuals for wingmen.
-///
-/// Mirrors [`BulletAssets`]: the default holds empty handles so headless test
-/// apps need no asset resources. Task 12 replaces the placeholders with real
-/// models.
-#[derive(Resource, Debug, Clone, Default)]
-pub struct WingmanAssets {
-    /// Unit cube, scaled to the wingman size.
-    pub mesh: Handle<Mesh>,
-    /// Warm blue for spread wingmen.
-    pub spread_material: Handle<StandardMaterial>,
-    /// Orange for missile wingmen.
-    pub missile_material: Handle<StandardMaterial>,
-}
-
-impl WingmanAssets {
-    fn material(&self, kind: WingmanKind) -> Handle<StandardMaterial> {
-        match kind {
-            WingmanKind::Spread => self.spread_material.clone(),
-            WingmanKind::Missile => self.missile_material.clone(),
-        }
-    }
-}
-
 /// Spawns a wingman of `kind` in `slot` at `at` with all gameplay components.
 pub fn spawn_wingman(commands: &mut Commands, kind: WingmanKind, slot: u8, at: Vec2) -> Entity {
     commands
@@ -124,6 +91,7 @@ pub fn spawn_wingman(commands: &mut Commands, kind: WingmanKind, slot: u8, at: V
                 kind,
                 slot,
                 fire_timer: 0.0,
+                parry_timer: 0.0,
             },
             Health {
                 hp: WINGMAN_HP,
@@ -143,164 +111,118 @@ pub fn spawn_wingman(commands: &mut Commands, kind: WingmanKind, slot: u8, at: V
         .id()
 }
 
-/// Creates the shared placeholder wingman mesh and materials.
-fn setup_wingman_assets(
-    mut commands: Commands,
-    mut meshes: Option<ResMut<Assets<Mesh>>>,
-    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
-) {
-    let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_mut()) else {
-        return;
-    };
-
-    let spread_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.35, 0.7, 1.0),
-        emissive: LinearRgba::rgb(0.4, 2.4, 6.0),
-        metallic: 0.3,
-        perceptual_roughness: 0.4,
-        fog_enabled: false,
-        ..default()
-    });
-    let missile_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.6, 0.2),
-        emissive: LinearRgba::rgb(6.0, 2.0, 0.2),
-        metallic: 0.3,
-        perceptual_roughness: 0.4,
-        fog_enabled: false,
-        ..default()
-    });
-
-    commands.insert_resource(WingmanAssets {
-        mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-        spread_material,
-        missile_material,
-    });
-}
-
-/// Scale of the wingman's player_ship child. The smaller silhouette and the
-/// formation offset distinguish them; they share the player's glb materials.
-pub const WINGMAN_MODEL_SCALE: f32 = 0.55;
-
-/// Attaches a scaled player_ship (or the shared cube fallback) to newly
-/// spawned wingmen.
-fn attach_wingman_visuals(
-    mut commands: Commands,
-    assets: Res<WingmanAssets>,
-    models: Option<Res<ModelLibrary>>,
-    materials: Option<Res<GameplayMaterials>>,
-    wingmen: Query<(Entity, &Wingman), Added<Wingman>>,
-) {
-    for (entity, wingman) in &wingmen {
-        if let Some(lib) = models.as_deref().filter(|lib| lib.has(PLAYER_MODEL)) {
-            let model = spawn_model(&mut commands, lib, PLAYER_MODEL);
-            commands.entity(model).insert(Transform::from_scale(Vec3::splat(
-                WINGMAN_MODEL_SCALE,
-            )));
-            commands.entity(entity).add_child(model);
-            continue;
-        }
-
-        if assets.mesh == Handle::default() {
-            continue;
-        }
-
-        let material = materials.as_ref().map_or_else(
-            || assets.material(wingman.kind),
-            |materials| match wingman.kind {
-                WingmanKind::Spread => materials.wingman_spread.clone(),
-                WingmanKind::Missile => materials.wingman_missile.clone(),
-            },
-        );
-        let cube = commands
-            .spawn((
-                Mesh3d(assets.mesh.clone()),
-                MeshMaterial3d(material),
-                Transform::from_scale(Vec3::splat(WINGMAN_RADIUS * 1.5)),
-            ))
-            .id();
-        commands.entity(entity).add_child(cube);
-    }
-}
-
-/// Exponential smoothing towards `target`; monotone and never overshoots.
-pub fn follow(curr: Vec2, target: Vec2, dt: f32) -> Vec2 {
-    curr + (target - curr) * (1.0 - (-FOLLOW_RATE * dt).exp())
-}
-
-/// Where a wingman in `slot` wants to be at time `t`: its formation offset plus
-/// a slow living sway, out of phase between the two slots.
-///
-/// The sway is part of the target, not added to the position each tick, so it
-/// stays at [`SWAY_AMPLITUDE`] instead of accumulating.
-pub fn formation_target(player: Vec2, slot: u8, t: f32) -> Vec2 {
-    let offset = SLOT_OFFSETS[slot as usize % SLOT_OFFSETS.len()];
-    let sway = SWAY_AMPLITUDE * (2.0 * t + slot as f32 * PI).sin();
-    player + offset + Vec2::Y * sway
-}
-
-/// Moves wingmen towards their formation slot and keeps them clear of terrain.
-fn follow_wingmen(
+/// Patrol separate lanes and intercept drifting upgrades before they pass.
+fn fly_wingmen(
     time: Res<Time<Fixed>>,
     terrain: Option<Res<TerrainProfile>>,
     clock: Option<Res<LevelClock>>,
-    players: Query<&PlanePos, With<Player>>,
-    mut wingmen: Query<(&Wingman, &mut PlanePos), Without<Player>>,
+    enemies: Query<&PlanePos, (With<Hostile>, With<InPlane>, Without<Wingman>)>,
+    items: Query<(&Powerup, &PlanePos), Without<Wingman>>,
+    bullets: Query<(&Bullet, &PlanePos, &Collider), Without<Wingman>>,
+    mut wingmen: Query<(&Wingman, &mut PlanePos)>,
 ) {
-    let Some(player_pos) = players.iter().next().map(|pos| pos.curr) else {
-        return;
-    };
-
     let dt = time.delta_secs();
-    let t = time.elapsed_secs();
-    let min_y = -PLAY_HALF_H + TERRAIN_MARGIN;
-    let max_y = PLAY_HALF_H - TERRAIN_MARGIN;
-
+    let scroll = clock.as_ref().map_or(0., |clock| clock.speed);
+    let distance = clock.as_ref().map_or(0., |clock| clock.distance);
+    let safe_y = |x: f32, y: f32| {
+        let (floor, roof, island) = terrain
+            .as_ref()
+            .map_or((-PLAY_HALF_H, None, None), |t| t.band(distance + x));
+        let limit = PLAY_HALF_H - TERRAIN_MARGIN;
+        lane((x, floor, roof, island), y, TERRAIN_MARGIN).clamp(-limit, limit)
+    };
+    // Assign each drop to the closer pilot before either ship moves.
+    let mut positions = [None; SLOTS as usize];
+    for (wingman, pos) in &wingmen {
+        positions[wingman.slot as usize] = Some(pos.curr);
+    }
     for (wingman, mut pos) in &mut wingmen {
-        let target = formation_target(player_pos, wingman.slot, t);
-        let mut next = follow(pos.curr, target, dt);
-
-        let level_x = clock
-            .as_ref()
-            .map_or(next.x, |clock| clock.distance + next.x);
-        let ground = terrain
-            .as_ref()
-            .map_or(-PLAY_HALF_H, |terrain| terrain.ground_y(level_x));
-        let ceiling = terrain
-            .as_ref()
-            .and_then(|terrain| terrain.ceiling_y(level_x))
-            .unwrap_or(PLAY_HALF_H);
-
-        let lower = (ground + TERRAIN_MARGIN).max(min_y);
-        let upper = (ceiling - TERRAIN_MARGIN).min(max_y).max(lower);
-        next.y = next.y.clamp(lower, upper);
-
+        let here = pos.curr;
+        let mut goal = if wingman.slot == 0 {
+            Vec2::new(-8., 3.)
+        } else {
+            Vec2::new(-12., -3.)
+        };
+        let rank = |p: Vec2| p.distance(here) + (p.y - goal.y).abs();
+        if let Some(enemy) = enemies
+            .iter()
+            .filter(|p| p.curr.x > here.x)
+            .min_by(|a, b| rank(a.curr).total_cmp(&rank(b.curr)))
+        {
+            goal.y = enemy.curr.y;
+        }
+        let intercept = |at: Vec2| {
+            let time = (at - here).length() / FLIGHT_SPEED;
+            Vec2::new(at.x - scroll * time, at.y)
+        };
+        if let Some(drop) = items
+            .iter()
+            .filter(|(item, _)| item.0 == PowerupKind::Weapon)
+            .filter(|(_, p)| {
+                let other = 1 - wingman.slot as usize;
+                positions[other].is_none_or(|ally| {
+                    let ours = here.distance_squared(p.curr);
+                    let theirs = ally.distance_squared(p.curr);
+                    ours < theirs || (ours == theirs && wingman.slot == 0)
+                })
+            })
+            .map(|(_, p)| intercept(p.curr))
+            .filter(|p| p.x >= -15.5 && p.x <= 15.5)
+            .min_by(|a, b| {
+                a.distance_squared(here)
+                    .total_cmp(&b.distance_squared(here))
+            })
+        {
+            goal = drop;
+        }
+        // Dodge oncoming shots while the pulse recharges.
+        if wingman.parry_timer > 0. {
+            for (bullet, p, collider) in &bullets {
+                let d = p.curr - here;
+                if bullet.faction == Faction::Enemy
+                    && clearance(d.x, d.y, bullet.vel.x, bullet.vel.y, 0.3)
+                        < WINGMAN_RADIUS + collider.radius + 0.2
+                {
+                    let side = if d.y > 0. { -1. } else { 1. };
+                    let dodge = safe_y(here.x, here.y + side * 2.);
+                    goal = Vec2::new(
+                        here.x,
+                        if (dodge - here.y).abs() > 0.8 {
+                            dodge
+                        } else {
+                            here.y - side * 2.
+                        },
+                    );
+                    break;
+                }
+            }
+        }
+        let mut next = here + (goal - here).clamp_length_max(FLIGHT_SPEED * dt);
+        next.x = next.x.clamp(-15.5, 15.5);
+        next.y = safe_y(next.x, next.y);
         pos.set(next);
     }
 }
 
-/// Fires wingman volleys while the player holds `Action::Fire`.
+/// Fire independently at targets ahead, or join the player's volley.
 fn wingman_fire(
     time: Res<Time<Fixed>>,
     assets: Res<BulletAssets>,
     mut commands: Commands,
     players: Query<&ActionState<Action>, With<Player>>,
     triggers: Res<crate::input::TriggerState>,
+    enemies: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
+    weapon: Res<crate::combat::weapons::WeaponLevel>,
     mut wingmen: Query<(&mut Wingman, &PlanePos)>,
 ) {
-    let Some(actions) = players.iter().next() else {
-        return;
-    };
-
-    if !actions.pressed(&Action::Fire) && !triggers.fire_held {
-        // Fire as soon as the trigger is pulled again.
-        for (mut wingman, _) in &mut wingmen {
-            wingman.fire_timer = 0.0;
-        }
-        return;
-    }
-
+    let player_firing = triggers.fire_held || players.iter().any(|a| a.pressed(&Action::Fire));
+    let rate = 1. + 0.1 * (weapon.clamped_level() - 1) as f32;
     let dt = time.delta_secs();
     for (mut wingman, pos) in &mut wingmen {
+        if !player_firing && !enemies.iter().any(|p| p.curr.x > pos.curr.x) {
+            wingman.fire_timer = 0.;
+            continue;
+        }
         wingman.fire_timer -= dt;
         if wingman.fire_timer > 0.0 {
             continue;
@@ -309,7 +231,7 @@ fn wingman_fire(
         let origin = pos.curr + Vec2::new(0.5, 0.0);
         match wingman.kind {
             WingmanKind::Spread => {
-                wingman.fire_timer = SPREAD_INTERVAL;
+                wingman.fire_timer = SPREAD_INTERVAL / rate;
                 for deg in [0.0_f32, 10.0, -10.0] {
                     let angle = deg.to_radians();
                     spawn_bullet(
@@ -327,7 +249,7 @@ fn wingman_fire(
                 }
             }
             WingmanKind::Missile => {
-                wingman.fire_timer = MISSILE_INTERVAL;
+                wingman.fire_timer = MISSILE_INTERVAL / rate;
                 let entity = spawn_bullet(
                     &mut commands,
                     &BulletSpawn {
@@ -412,7 +334,7 @@ fn rescue_wingmen(
             continue;
         };
 
-        let Some(slot) = (0..SLOT_OFFSETS.len() as u8).find(|slot| !occupied.contains(slot)) else {
+        let Some(slot) = (0..SLOTS).find(|slot| !occupied.contains(slot)) else {
             add_score(&mut score, WINGMAN_FULL_SCORE);
             continue;
         };
@@ -423,38 +345,50 @@ fn rescue_wingmen(
     }
 }
 
-/// Reflects enemy bullets around every wingman when the player parries.
+/// Player pulses still cover the squad. Independent pulses need no player meter.
 fn wingmen_parry_pulse(
+    time: Res<Time<Fixed>>,
     mut commands: Commands,
     mut fired: MessageReader<ParryFired>,
-    wingmen: Query<&PlanePos, With<Wingman>>,
+    mut wingmen: Query<(&mut Wingman, &PlanePos)>,
     hostiles: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
     mut bullets: Query<(Entity, &mut Bullet, &PlanePos)>,
 ) {
-    for _ in fired.read() {
-        for wingman_pos in &wingmen {
-            let target = nearest_hostile(wingman_pos.curr, hostiles.iter().map(|pos| pos.curr));
-            reflect_bullets_in_radius(
-                wingman_pos.curr,
-                WINGMAN_PULSE_RADIUS,
-                target,
-                &mut bullets,
-                &mut commands,
-            );
+    let squad_pulse = fired.read().count() > 0;
+    for (mut wingman, pos) in &mut wingmen {
+        wingman.parry_timer = (wingman.parry_timer - time.delta_secs()).max(0.);
+        if !squad_pulse
+            && (wingman.parry_timer > 0.
+                || !bullets.iter().any(|(_, bullet, p)| {
+                    let d = p.curr - pos.curr;
+                    bullet.faction == Faction::Enemy
+                        && d.length_squared() <= WINGMAN_PULSE_RADIUS.powi(2)
+                        && clearance(d.x, d.y, bullet.vel.x, bullet.vel.y, 0.2) < 1.
+                }))
+        {
+            continue;
+        }
+        let target = nearest_hostile(pos.curr, hostiles.iter().map(|pos| pos.curr));
+        reflect_bullets_in_radius(
+            pos.curr,
+            WINGMAN_PULSE_RADIUS,
+            target,
+            &mut bullets,
+            &mut commands,
+        );
+        if !squad_pulse {
+            wingman.parry_timer = PARRY_RECHARGE;
         }
     }
 }
 
-/// Wires up wingman assets, formation, abilities and the rescue flow.
+/// Wires up wingman flight, abilities and the rescue flow.
 pub struct WingmanPlugin;
 
 impl Plugin for WingmanPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WingmanAssets>()
-            .add_message::<WingmanRescued>()
+        app.add_message::<WingmanRescued>()
             .add_message::<WingmanLost>()
-            .add_systems(Startup, setup_wingman_assets)
-            .add_systems(Update, attach_wingman_visuals)
             .add_systems(
                 FixedUpdate,
                 (
@@ -462,7 +396,9 @@ impl Plugin for WingmanPlugin {
                     // `steer_homing` before bullet movement.
                     // After the player's parry wrote `ParryFired`, before
                     // collision resolves the bullets this tick.
-                    (follow_wingmen, wingmen_parry_pulse).in_set(GameSet::Movement),
+                    (fly_wingmen, wingmen_parry_pulse)
+                        .chain()
+                        .in_set(GameSet::Movement),
                     wingman_fire.in_set(GameSet::Spawn),
                     // After the player check, so one bullet never hits both.
                     enemy_bullets_hit_wingmen
@@ -629,32 +565,96 @@ mod tests {
     }
 
     #[test]
-    fn follow_converges_without_overshoot() {
-        let mut p = Vec2::ZERO;
-        for _ in 0..240 {
-            p = follow(p, Vec2::X, 1.0 / 120.0);
-            assert!(p.x <= 1.0, "follow overshot: {p:?}");
-        }
-        assert!((p.x - 1.0).abs() < 1e-3, "follow did not converge: {p:?}");
+    fn hunts_and_fires_without_player_input() {
+        let mut app = test_app();
+        set_player_pos(&mut app, Vec2::new(-14., -3.));
+        let pilot = spawn_wingman_at(&mut app, WingmanKind::Spread, 1, Vec2::new(-12., 0.));
+        app.world_mut()
+            .spawn((Hostile, InPlane, PlanePos::new(Vec2::new(4., 5.))));
+        tick(&mut app);
+        assert!(app.world().get::<PlanePos>(pilot).unwrap().curr.y > 0.);
+        assert!(app.world().get::<Wingman>(pilot).unwrap().fire_timer > 0.);
     }
 
     #[test]
-    fn sway_stays_within_amplitude() {
-        let dt = 1.0 / 120.0;
-        let player = Vec2::ZERO;
-        let mut p = player + SLOT_OFFSETS[0];
-        let mut max_dev: f32 = 0.0;
-        for i in 0..(120 * 20) {
-            let t = i as f32 * dt;
-            p = follow(p, formation_target(player, 0, t), dt);
-            if t > 5.0 {
-                max_dev = max_dev.max((p - (player + SLOT_OFFSETS[0])).length());
-            }
-        }
-        assert!(
-            max_dev <= SWAY_AMPLITUDE + 1e-3,
-            "sway drifted {max_dev} from the slot"
+    fn only_the_nearest_wingman_breaks_patrol_for_a_drop() {
+        let mut app = test_app();
+        let upper = spawn_wingman_at(&mut app, WingmanKind::Spread, 0, Vec2::new(-8., 3.));
+        let lower = spawn_wingman_at(&mut app, WingmanKind::Missile, 1, Vec2::new(-12., -3.));
+        app.world_mut().spawn((
+            Powerup(PowerupKind::Weapon),
+            PlanePos::new(Vec2::new(-4., 5.)),
+        ));
+        tick(&mut app);
+        assert!(app.world().get::<PlanePos>(upper).unwrap().curr.y > 3.);
+        assert_eq!(
+            app.world().get::<PlanePos>(lower).unwrap().curr,
+            Vec2::new(-12., -3.)
         );
+    }
+
+    #[test]
+    fn collects_only_weapons_while_player_is_respawning() {
+        let mut app = test_app();
+        let player = player_entity(&mut app);
+        app.world_mut().despawn(player);
+        let at = Vec2::new(-8., 3.);
+        spawn_wingman_at(&mut app, WingmanKind::Spread, 0, at);
+        let mut drop = |kind| {
+            app.world_mut()
+                .spawn((Powerup(kind), PlanePos::new(at)))
+                .id()
+        };
+        let weapon = drop(PowerupKind::Weapon);
+        let life = drop(PowerupKind::ExtraLife);
+        let graze = drop(PowerupKind::Graze);
+        tick(&mut app);
+        assert!(app.world().get_entity(weapon).is_err());
+        assert!(app.world().get_entity(life).is_ok());
+        assert!(app.world().get_entity(graze).is_ok());
+    }
+
+    #[test]
+    fn flies_to_weapon_and_upgrades_the_squad() {
+        let mut app = test_app();
+        set_player_pos(&mut app, Vec2::new(-14., -3.));
+        let pilot = spawn_wingman_at(&mut app, WingmanKind::Spread, 0, Vec2::new(-8., 0.));
+        let drop = app
+            .world_mut()
+            .spawn((
+                Powerup(PowerupKind::Weapon),
+                PlanePos::new(Vec2::new(-4., 5.)),
+            ))
+            .id();
+        for _ in 0..90 {
+            tick(&mut app);
+        }
+        assert!(app.world().get_entity(drop).is_err());
+        assert!(app.world().get::<PlanePos>(pilot).unwrap().curr.y > 2.);
+        assert_eq!(
+            app.world()
+                .resource::<crate::combat::weapons::WeaponLevel>()
+                .clamped_level(),
+            2
+        );
+    }
+
+    #[test]
+    fn parries_without_player_input_then_recharges() {
+        let mut app = test_app();
+        let at = Vec2::new(-8., 3.);
+        let pilot = spawn_wingman_at(&mut app, WingmanKind::Missile, 0, at);
+        let bullet = spawn_enemy_bullet(&mut app, at + Vec2::X * 1.5);
+        app.world_mut().get_mut::<Bullet>(bullet).unwrap().vel = Vec2::NEG_X * 10.;
+        tick(&mut app);
+        assert_eq!(
+            app.world().get::<Bullet>(bullet).unwrap().faction,
+            Faction::Player
+        );
+        assert!(app.world().get::<Wingman>(pilot).unwrap().parry_timer > 0.);
+        spawn_enemy_bullet(&mut app, at);
+        tick(&mut app);
+        assert_eq!(app.world().get::<Health>(pilot).unwrap().hp, WINGMAN_HP - 1);
     }
 
     #[test]
@@ -666,8 +666,6 @@ mod tests {
         }));
         app.insert_resource(LevelClock::default());
 
-        // The player is just above the ground; slot 1's offset would put the
-        // wingman well below it.
         set_player_pos(&mut app, Vec2::new(-10.0, -5.5));
         let wingman = spawn_wingman_at(&mut app, WingmanKind::Spread, 1, Vec2::new(-11.6, -7.3));
 
@@ -697,8 +695,11 @@ mod tests {
     fn wingman_lost_after_three_hits() {
         let mut app = test_app();
 
-        // Slot 0's formation target, so following does not move it far.
         let wingman = spawn_wingman_at(&mut app, WingmanKind::Spread, 0, Vec2::new(-11.6, 1.8));
+        app.world_mut()
+            .get_mut::<Wingman>(wingman)
+            .unwrap()
+            .parry_timer = PARRY_RECHARGE;
 
         for _ in 0..WINGMAN_HP {
             let pos = app.world().entity(wingman).get::<PlanePos>().unwrap().curr;
@@ -730,24 +731,14 @@ mod tests {
         let mut app = test_app();
         app.insert_resource(GrazeMeter { value: 100.0 });
 
-        // The bullet is 6 from the player (outside the player's 3.0 pulse) and
-        // 1.5 from the wingman.
+        set_player_pos(&mut app, Vec2::new(-14., 0.));
         let wingman = spawn_wingman_at(&mut app, WingmanKind::Spread, 0, Vec2::new(-2.5, 0.0));
         let bullet = spawn_enemy_bullet(&mut app, Vec2::new(-4.0, 0.0));
 
         press_parry(&mut app);
         tick(&mut app);
 
-        assert!(
-            app.world()
-                .entity(wingman)
-                .get::<PlanePos>()
-                .unwrap()
-                .curr
-                .x
-                < -2.5,
-            "sanity: the wingman follows the player"
-        );
+        assert_eq!(app.world().get::<Wingman>(wingman).unwrap().parry_timer, 0.);
         assert_eq!(
             app.world().entity(bullet).get::<Bullet>().unwrap().faction,
             Faction::Player,
@@ -756,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn wingmen_hold_fire_when_player_not_firing() {
+    fn wingmen_hold_fire_without_targets_or_input() {
         let mut app = test_app();
         spawn_wingman_at(&mut app, WingmanKind::Spread, 0, Vec2::new(-11.6, 1.8));
 
@@ -769,7 +760,7 @@ mod tests {
         assert_eq!(
             bullets.iter(app.world()).count(),
             0,
-            "wingmen only fire while the player holds Fire"
+            "no target or player input"
         );
     }
 

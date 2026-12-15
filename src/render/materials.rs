@@ -10,7 +10,6 @@ use bevy::prelude::*;
 
 use crate::combat::BulletKind;
 use crate::mechanics::powerups::PowerupKind;
-use crate::mechanics::wingmen::WingmanKind;
 
 /// Radius of the glowing hitbox dot shown while focus mode is held.
 pub const HITBOX_DOT_RADIUS: f32 = 0.15;
@@ -61,23 +60,6 @@ pub fn powerup_material(kind: PowerupKind) -> StandardMaterial {
         base_color,
         emissive,
         unlit: true,
-        fog_enabled: false,
-        ..default()
-    }
-}
-
-/// A wingman material per wingman kind. Wingmen share the player silhouette
-/// with their own colour (lane 12b scales a copy of the ship model).
-pub fn wingman_material(kind: WingmanKind) -> StandardMaterial {
-    let (base_color, emissive) = match kind {
-        WingmanKind::Spread => (Color::srgb(0.35, 0.7, 1.0), LinearRgba::rgb(0.4, 2.4, 6.0)),
-        WingmanKind::Missile => (Color::srgb(1.0, 0.6, 0.2), LinearRgba::rgb(6.0, 2.0, 0.2)),
-    };
-    StandardMaterial {
-        base_color,
-        emissive,
-        metallic: 0.3,
-        perceptual_roughness: 0.4,
         fog_enabled: false,
         ..default()
     }
@@ -144,8 +126,6 @@ pub struct GameplayMaterials {
     pub powerup_weapon: Handle<StandardMaterial>,
     pub powerup_graze: Handle<StandardMaterial>,
     pub powerup_life: Handle<StandardMaterial>,
-    pub wingman_spread: Handle<StandardMaterial>,
-    pub wingman_missile: Handle<StandardMaterial>,
     pub bullet_player: Handle<StandardMaterial>,
     pub bullet_orb: Handle<StandardMaterial>,
     pub bullet_dart: Handle<StandardMaterial>,
@@ -171,8 +151,6 @@ impl GameplayMaterials {
             powerup_weapon: materials.add(powerup_material(PowerupKind::Weapon)),
             powerup_graze: materials.add(powerup_material(PowerupKind::Graze)),
             powerup_life: materials.add(powerup_material(PowerupKind::ExtraLife)),
-            wingman_spread: materials.add(wingman_material(WingmanKind::Spread)),
-            wingman_missile: materials.add(wingman_material(WingmanKind::Missile)),
             bullet_player: materials.add(bullet_material(BulletKind::Player)),
             bullet_orb: materials.add(bullet_material(BulletKind::Orb)),
             bullet_dart: materials.add(bullet_material(BulletKind::Dart)),
@@ -182,7 +160,7 @@ impl GameplayMaterials {
     }
 
     /// Every handle in this resource, for validation and lane 12b wiring.
-    pub fn handles(&self) -> [Handle<StandardMaterial>; 14] {
+    pub fn handles(&self) -> [Handle<StandardMaterial>; 12] {
         [
             self.player.clone(),
             self.hitbox.clone(),
@@ -191,8 +169,6 @@ impl GameplayMaterials {
             self.powerup_weapon.clone(),
             self.powerup_graze.clone(),
             self.powerup_life.clone(),
-            self.wingman_spread.clone(),
-            self.wingman_missile.clone(),
             self.bullet_player.clone(),
             self.bullet_orb.clone(),
             self.bullet_dart.clone(),

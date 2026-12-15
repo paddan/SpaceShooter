@@ -11,6 +11,7 @@ use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, P
 use crate::input::{Action, default_input_map};
 use crate::mechanics::graze::GRAZE_RADIUS;
 use crate::mechanics::lives::RespawnState;
+use crate::mechanics::wingmen::{Wingman, WINGMAN_MODEL_SCALE};
 use crate::render::materials::{GameplayMaterials, HITBOX_DOT_RADIUS};
 use crate::fleet::Ship;
 use crate::state::AppState;
@@ -290,27 +291,28 @@ struct Airframe;
 
 fn bank_ship(
     time: Res<Time>,
-    players: Query<&PlanePos, With<Player>>,
+    ships: Query<&PlanePos>,
     mut frames: Query<(&ChildOf, &mut Transform), With<Airframe>>,
 ) {
     for (parent, mut frame) in &mut frames {
-        if let Ok(pos) = players.get(parent.parent()) {
+        if let Ok(pos) = ships.get(parent.parent()) {
             let tilt = ((pos.curr.y - pos.prev.y) * 1.65).clamp(-0.2, 0.2);
             frame.rotation = frame.rotation.slerp(Quat::from_rotation_z(tilt), 1. - (-12. * time.delta_secs()).exp());
         }
     }
 }
 
-fn attach_player_visuals(
+fn attach_ship_visuals(
     mut commands: Commands,
-    players: Query<Entity, Added<Player>>,
+    ships: Query<(Entity, Has<Wingman>), Or<(Added<Player>, Added<Wingman>)>>,
     ship: Res<Ship>,
     server: Option<Res<AssetServer>>,
     mut surfaces: Option<ResMut<Assets<StandardMaterial>>>,
     materials: Option<Res<GameplayMaterials>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
 ) {
-    for entity in &players {
+    for (entity, wingman) in &ships {
+        let scale = if wingman { WINGMAN_MODEL_SCALE } else { 1. };
         if let (Some(server), Some(surfaces), Some(meshes)) = (&server, surfaces.as_mut(), meshes.as_mut()) {
             let material = surfaces.add(StandardMaterial {
                 base_color_texture: Some(ship.image(Some(server))),
@@ -324,10 +326,13 @@ fn attach_player_visuals(
                 Mesh3d(meshes.add(Rectangle::new(2.48, 1.39))),
                 MeshMaterial3d(material),
                 NotShadowCaster,
-                Transform::default(),
+                Transform::from_scale(Vec3::splat(scale)),
             ));
         }
 
+        if wingman {
+            continue;
+        }
         if let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_ref()) {
             commands.entity(entity).with_children(|player| {
                 player.spawn((
@@ -384,7 +389,7 @@ impl Plugin for PlayerPlugin {
             .add_systems(OnEnter(AppState::Playing), ensure_player)
             .add_systems(
                 Update,
-                (attach_player_visuals, bank_ship, update_hitbox_visibility),
+                (attach_ship_visuals, bank_ship, update_hitbox_visibility),
             )
             .add_systems(
                 FixedUpdate,

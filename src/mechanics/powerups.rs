@@ -307,21 +307,24 @@ fn collect_powerups(
     mut score: ResMut<Score>,
     mut collected: MessageWriter<PowerupCollected>,
     players: Query<&PlanePos, With<Player>>,
+    wingmen: Query<&PlanePos, With<super::wingmen::Wingman>>,
     powerups: Query<(Entity, &Powerup, &PlanePos)>,
     perks: Option<Res<crate::mechanics::perks::Perks>>,
 ) {
-    let Some(ship) = players.iter().next() else {
-        return;
-    };
+    let ship = players.iter().next();
     let reach = perks.map_or(PICKUP_RADIUS, |perks| perks.pickup_radius())
         * if hull.as_deref() == Some(&crate::fleet::Ship::Dragonfly) { 1.35 } else { 1. };
 
     let maze_distance = terrain.and_then(|t| t.maze_origin)
         .zip(clock).map(|(origin, clock)| clock.distance - origin);
     for (entity, powerup, pos) in &powerups {
-        if pos.curr.distance(ship.curr) > reach
-            || maze_distance.is_some_and(|d| crate::veyra::maze::divider_blocks(d, ship.curr, pos.curr))
-        {
+        let can_collect = |pilot: &PlanePos| {
+            pos.curr.distance(pilot.curr) <= reach
+                && !maze_distance.is_some_and(|d| crate::veyra::maze::divider_blocks(d, pilot.curr, pos.curr))
+        };
+        let picked_up = ship.is_some_and(can_collect)
+            || (powerup.0 == PowerupKind::Weapon && wingmen.iter().any(can_collect));
+        if !picked_up {
             continue;
         }
 

@@ -2,6 +2,7 @@
 //!
 //! Port of `tools/pilot.py`. It reads the same snapshot the playtest socket sends,
 //! so the model and the pilot see one shared view of the game.
+use crate::{core::PLAY_HALF_H, level::terrain::TERRAIN_CRASH_RADIUS, player::PlayerConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, f32::consts::PI};
@@ -139,7 +140,7 @@ impl Intent {
         self.waypoint.map_or(-10. + 5. * self.x, |[x, _]| x.clamp(-15., 15.))
     }
     fn altitude(&self) -> f32 {
-        self.waypoint.map_or(7. * self.y, |[_, y]| y)
+        self.waypoint.map_or(vertical_limit() * self.y, |[_, y]| y)
     }
     /// Closest distance kept from bullets and beams.
     fn shot_margin(&self) -> f32 {
@@ -165,28 +166,29 @@ const HORIZON: f32 = 0.6;
 /// Seconds before a tracking sight locks when the pilot starts to dodge it.
 const LOCK_WARNING: f32 = crate::hunters::SNIPE_LOCK + 0.15;
 
+fn vertical_limit() -> f32 {
+    PLAY_HALF_H - PlayerConfig::default().edge_margin
+}
+
 /// A terrain row: x, floor, roof and an island (bottom, top) in a tunnel.
 type Band = (f32, f32, Option<f32>, Option<(f32, f32)>);
 
 /// `altitude` moved into the free band, or into the nearer lane around an island.
-fn lane((_, floor, roof, island): Band, altitude: f32) -> f32 {
-    let margin = 1.;
-    let roof = roof.unwrap_or(9.);
-    let lanes = match island {
-        Some((bottom, top)) => vec![(floor, bottom), (top, roof)],
-        None => vec![(floor, roof)],
+pub(crate) fn lane((_, floor, roof, island): Band, altitude: f32, margin: f32) -> f32 {
+    let roof = roof.unwrap_or(vertical_limit() + margin);
+    let fit = |lo: f32, hi: f32| {
+        if hi - lo < 2. * margin {
+            (lo + hi) * 0.5
+        } else {
+            altitude.clamp(lo + margin, hi - margin)
+        }
     };
-    lanes
-        .into_iter()
-        .map(|(lo, hi)| {
-            if hi - lo < 2. * margin {
-                (lo + hi) * 0.5
-            } else {
-                altitude.clamp(lo + margin, hi - margin)
-            }
-        })
-        .min_by(|a, b| (a - altitude).abs().total_cmp(&(b - altitude).abs()))
-        .unwrap_or(altitude)
+    let Some((bottom, top)) = island else {
+        return fit(floor, roof);
+    };
+    let low = fit(floor, bottom);
+    let high = fit(top, roof);
+    if (low - altitude).abs() <= (high - altitude).abs() { low } else { high }
 }
 
 /// Distance from point (px, py) to the segment from (ax, ay) to (bx, by).
@@ -424,19 +426,30 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
     // Keep the wanted altitude inside the free band just ahead: in the maze
     // the tunnel bends and splits around islands.
     let scroll = num(&s["scroll_speed"]);
-    let wanted = band_at(x + scroll * 0.5).map_or(intent.altitude(), |band| lane(band, intent.altitude()));
-    let hold = wanted - y;
-    let aim = match targets
+    let ahead = band_at(x + scroll * 0.5);
+    let hold = ahead.map_or(intent.altitude(), |band| lane(band, intent.altitude(), 1.)) - y;
+    let target = targets
         .iter()
-        .min_by(|p, q| (p.0 + p.1.abs() * 1.5).total_cmp(&(q.0 + q.1.abs() * 1.5)))
-    {
-        Some(&(_, dy)) => intent.hunt * dy + (1. - intent.hunt) * hold * 0.5,
-        None => hold * 0.25,
-    };
+        .min_by(|p, q| (p.0 + p.1.abs() * 1.5).total_cmp(&(q.0 + q.1.abs() * 1.5)));
     let reward = intent
         .pickups
         .then(|| reward_target(s, x, y, step, intent))
         .flatten();
+    // Allow a closer approach to the floor or roof when lining up, while
+    // retaining the full clearance around islands and the forward terrain check.
+    let pursuing = reward.is_some() || (target.is_some() && intent.hunt > 0.);
+    let vertical_margin = if pursuing { 0.15 } else { 0.85 };
+    let approach = |dy: f32| {
+        ahead.map_or(y + dy, |band| lane(band, y + dy, TERRAIN_CRASH_RADIUS + vertical_margin + 0.05)) - y
+    };
+    let aim = match target {
+        // Limit the pull back to cruising altitude so distant targets stay in range.
+        Some(&(_, dy)) => {
+            intent.hunt * approach(dy) + (1. - intent.hunt).powi(3) * hold * 0.5
+        }
+        None => hold * 0.25,
+    };
+    let reward = reward.map(|(value, rx, ry, reach)| (value, rx, approach(ry), reach));
     let home = intent.home_x();
 
     let evaluate = |vx: f32, vy: f32| {
@@ -454,6 +467,7 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
         let enemy = enemies.iter().map(gap).fold(99., f32::min);
         let badge = badges.iter().map(gap).fold(99., f32::min);
         let mut hull = 99f32;
+        let mut vertical = 99f32;
         let mut beam = 99f32;
         for i in 1..=12 {
             let t = i as f32 * HORIZON / 12.;
@@ -470,17 +484,18 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
                     -(altitude - bottom).min(top - altitude)
                 }
             });
+            vertical = vertical
+                .min(altitude - floor - TERRAIN_CRASH_RADIUS)
+                .min(roof.unwrap_or(f32::INFINITY) - altitude - TERRAIN_CRASH_RADIUS);
             hull = hull
-                .min(altitude - floor - 0.5)
-                .min(roof.unwrap_or(9.) - altitude - 0.5)
-                .min(island_gap - 0.5)
-                .min(15.5 - (x + dx).abs())
-                .min(8.5 - altitude.abs());
+                .min(island_gap - TERRAIN_CRASH_RADIUS)
+                .min(15.5 - (x + dx).abs());
         }
         // Safety dominates aim. Prefer room to turn and the chosen line.
         let shot = shot.min(beam);
+        let room = (hull - 0.85).min(vertical - vertical_margin);
         let risk = 1000. * (shot_margin - shot).max(0.).powi(2)
-            + 500. * (0.85 - hull).max(0.).powi(2)
+            + 500. * (-room).max(0.).powi(2)
             + 100. * (enemy_margin - enemy).max(0.).powi(2)
             + 5. * (shot_margin + 0.65 - shot).max(0.).powi(2)
             + 100. * (0.3 - badge).max(0.).powi(2);
@@ -489,12 +504,12 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
             + 0.6 * (x + vx * step - home).abs()
             + 0.04 * vx.hypot(vy);
         if let Some((_, rx, ry, reach)) = reward
-            && (shot - shot_margin).min(hull - 0.85).min(enemy - enemy_margin) >= 0.
+            && (shot - shot_margin).min(room).min(enemy - enemy_margin) >= 0.
         {
             let distance = (rx - vx * step).hypot(ry - vy * step);
             cost -= 3. * (rx.hypot(ry) + 3.5 - (distance - 0.25 * reach).max(0.)).max(0.);
         }
-        (cost, shot, hull, enemy)
+        (cost, shot, hull.min(vertical), enemy)
     };
 
     let mut choices = vec![(0., 0.), (0., (aim / step).clamp(-SPEED, SPEED))];
@@ -509,7 +524,10 @@ pub(crate) fn choose(s: &Value, previous: Option<&Value>, intent: &Intent) -> Co
         }
     }
     let mut best = (f32::INFINITY, (0., 0.));
+    let limit = vertical_limit();
     for (vx, vy) in choices {
+        // The playfield edge stops movement but is not itself a collision.
+        let vy = vy.clamp((-limit - y) / step, (limit - y) / step);
         let cost = evaluate(vx, vy).0;
         if cost < best.0 {
             best = (cost, (vx, vy));
@@ -621,6 +639,43 @@ mod tests {
 
     fn fly(s: &Value) -> Command {
         choose(s, None, &Intent::default())
+    }
+
+    #[test]
+    fn lines_up_and_collects_at_both_edges() {
+        use crate::player::{PlayerConfig, step_player};
+
+        let cfg = PlayerConfig::default();
+        for target in [-8.45, 8.45] {
+            for pickup in [false, true] {
+                let mut s = scene();
+                let mut ship = Vec2::new(-10., 0.);
+                let mut reached = false;
+                for tick in 0..80 {
+                    let x = -4. - 4. * tick as f32 / 40.;
+                    s["ship"]["xy"] = json!(ship.to_array());
+                    if pickup {
+                        s["pickups"] = json!([{"kind":"Weapon","xy":[x,target],"drift":-4,"reach":0.8}]);
+                    } else {
+                        s["enemies"] = json!([{"id":"a","xy":[5,target],"radius":0.35,"in_plane":true}]);
+                    }
+                    let cmd = fly(&s);
+                    reached = if pickup {
+                        ship.distance(Vec2::new(x, target)) < 0.8
+                    } else {
+                        cmd.fire && (ship.y - target).abs() < 0.35
+                    };
+                    if reached {
+                        break;
+                    }
+                    for _ in 0..3 {
+                        ship = step_player(ship, Vec2::new(cmd.x, cmd.y), false, 1. / 120., &cfg);
+                        assert!(ship.y > -8.5);
+                    }
+                }
+                assert!(reached, "pickup={pickup}, target={target}, ship={ship:?}");
+            }
+        }
     }
 
     #[test]
