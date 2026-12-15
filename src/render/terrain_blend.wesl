@@ -75,6 +75,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         out.color = vec4<f32>(mix(out.color.rgb,(water*vec3<f32>(0.38,0.54,0.69)+foam)*sea.z,sea.x),1.0);
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    if sea.w > 0.5 {
+        // Fade into the water column without picking up the desert sun fog.
+        let grain = fract(52.982 * fract(dot(in.position.xy, vec2<f32>(0.06711,0.005837))));
+        if grain < smoothstep(25.0,65.0,-in.world_position.z) { discard; }
+        let q = in.uv*8.0;
+        let caustic = abs(sin(1.71*q.x + sin(q.y*1.6+sea.y)) + sin(1.39*q.y+sin(q.x+sea.y*0.82)));
+        let glint = 1.0-smoothstep(0.0,0.14,caustic);
+        let reef = vec3<f32>(0.006,0.047,0.095)*(0.44+detail.b+patches.g)
+                 + vec3<f32>(0.012,0.19,0.22)*glint*(0.18+patches.g);
+        out.color = vec4<f32>(reef,1.0);
+    }
     return out;
 }
 }

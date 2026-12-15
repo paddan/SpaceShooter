@@ -21,6 +21,7 @@ pub enum Biome {
     City,
     Maze,
     Ocean,
+    Abyss,
 }
 
 impl Biome {

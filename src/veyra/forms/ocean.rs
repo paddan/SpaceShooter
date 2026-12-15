@@ -334,7 +334,9 @@ fn animate(
     };
     let t = clock.t;
     let surface = -5.5;
-    let sea = if blend > 0. {
+    let sea = if level.biome == Biome::Abyss {
+        Vec4::new(0., t, 0., 1.)
+    } else if blend > 0. {
         Vec4::new(
             blend,
             clock.distance * 0.17,
@@ -355,7 +357,7 @@ fn animate(
         materials.get_mut(&ground.sand).unwrap().extension.sea = sea;
     }
     for (part, mut tr, mut vis) in &mut parts {
-        if !ocean {
+        if !ocean || terrain.dive > 0.08 {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }

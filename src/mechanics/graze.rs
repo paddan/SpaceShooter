@@ -36,6 +36,7 @@ pub struct GrazeMeter {
 /// Sent once per grazed bullet.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct GrazeEvent {
+    pub gained: f32,
     /// Where the graze happened, for a spark effect later.
     pub pos: Vec2,
     /// Grazes in the current combo window; the first one is `1`.
@@ -61,6 +62,7 @@ struct ComboState {
 /// been removed. Bullets are marked with [`Grazed`] so a bullet that lingers in
 /// the ring for many ticks still only counts once.
 fn graze_system(
+    ship: Option<Res<crate::fleet::Ship>>,
     time: Res<Time<Fixed>>,
     cfg: Res<PlayerConfig>,
     mut commands: Commands,
@@ -72,6 +74,7 @@ fn graze_system(
     bullets: Query<(Entity, &Bullet, &PlanePos, &Collider), Without<Grazed>>,
     perks: Option<Res<crate::mechanics::perks::Perks>>,
 ) {
+    let charge = if ship.as_deref() == Some(&crate::fleet::Ship::Manta) { 1.25 } else { 1. };
     let amp = perks.map_or(1.0, |perks| perks.graze_factor());
     combo.since_last += time.delta_secs();
     if combo.since_last > GRAZE_COMBO_WINDOW {
@@ -94,12 +97,14 @@ fn graze_system(
         }
 
         commands.entity(entity).insert(Grazed);
-        meter.value = (meter.value + GRAZE_GAIN * amp).min(GRAZE_METER_MAX);
+        let before = meter.value;
+        meter.value = (meter.value + GRAZE_GAIN * amp * charge).min(GRAZE_METER_MAX);
         score.multiplier = (score.multiplier + MULT_PER_GRAZE * amp).min(MULT_MAX);
 
         combo.combo += 1;
         combo.since_last = 0.0;
         events.write(GrazeEvent {
+            gained: meter.value - before,
             pos: pos.curr,
             combo: combo.combo,
         });

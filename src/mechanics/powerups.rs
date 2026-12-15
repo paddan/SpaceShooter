@@ -296,6 +296,7 @@ fn swarm_kill_rewards(
 
 /// Collects powerups that come within [`PICKUP_RADIUS`] of the ship centre.
 fn collect_powerups(
+    hull: Option<Res<crate::fleet::Ship>>,
     terrain: Option<Res<crate::level::terrain::TerrainProfile>>,
     clock: Option<Res<LevelClock>>,
     mut commands: Commands,
@@ -312,7 +313,8 @@ fn collect_powerups(
     let Some(ship) = players.iter().next() else {
         return;
     };
-    let reach = perks.map_or(PICKUP_RADIUS, |perks| perks.pickup_radius());
+    let reach = perks.map_or(PICKUP_RADIUS, |perks| perks.pickup_radius())
+        * if hull.as_deref() == Some(&crate::fleet::Ship::Dragonfly) { 1.35 } else { 1. };
 
     let maze_distance = terrain.and_then(|t| t.maze_origin)
         .zip(clock).map(|(origin, clock)| clock.distance - origin);

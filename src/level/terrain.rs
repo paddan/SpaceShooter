@@ -52,6 +52,7 @@ pub struct TerrainProfile {
     pub(crate) maze_origin: Option<f32>,
     pub(crate) maze_exit: Option<f32>,
     pub(crate) ocean_origin: Option<f32>,
+    pub(crate) dive: f32,
     /// Ground samples `(x, y)`, ordered by x. May be empty.
     ground: Vec<(f32, f32)>,
     /// Ground of following levels, each a spline that takes over from its
@@ -118,6 +119,7 @@ impl TerrainProfile {
             maze_origin: None,
             maze_exit: None,
             ocean_origin: None,
+            dive: 0.,
             ground: def.ground.clone(),
             later_ground: Vec::new(),
             ceilings: def
@@ -263,6 +265,7 @@ fn terrain_crash(
     players: Query<&PlanePos, With<Player>>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
+    if terrain.dive > 0. { return; }
     for pos in &players {
         let level_x = clock.distance + pos.curr.x;
         if terrain.collides(level_x, pos.curr.y, TERRAIN_CRASH_RADIUS) {

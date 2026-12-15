@@ -12,7 +12,7 @@ use crate::input::{Action, default_input_map};
 use crate::mechanics::graze::GRAZE_RADIUS;
 use crate::mechanics::lives::RespawnState;
 use crate::render::materials::{GameplayMaterials, HITBOX_DOT_RADIUS};
-use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
+use crate::fleet::Ship;
 use crate::state::AppState;
 
 /// Marker component for the player ship.
@@ -98,11 +98,13 @@ pub fn spawn_player(commands: &mut Commands, pos: Vec2) -> Entity {
 
 /// Moves the player from the current action state each fixed tick.
 fn move_player(
+    ship: Option<Res<Ship>>,
     time: Res<Time<Fixed>>,
     cfg: Res<PlayerConfig>,
     mut players: Query<(&ActionState<Action>, &mut PlanePos), With<Player>>,
 ) {
     let dt = time.delta_secs();
+    let cfg = ship.as_deref().copied().unwrap_or_default().flight(*cfg);
     for (actions, mut pos) in &mut players {
         let input = actions.clamped_axis_pair(&Action::Move);
         let focus = actions.pressed(&Action::Focus);
@@ -176,6 +178,7 @@ fn cursor_to_playfield(camera: &Camera, transform: &GlobalTransform, cursor: Vec
 /// Steers towards a virtual pointer driven by relative motion while locked.
 /// The target stays on the playfield so motion past the edge is discarded.
 fn mouse_controls_player(
+    ship: Option<Res<Ship>>,
     session: Option<Res<crate::playtest::Session>>,
     time: Res<Time<Fixed>>,
     mut state: ResMut<MouseControl>,
@@ -247,6 +250,7 @@ fn mouse_controls_player(
 
     if state.active {
         // Keep `prev` from `move_player` for render interpolation.
+        let cfg = ship.as_deref().copied().unwrap_or_default().flight(*cfg);
         pos.curr = mouse_step(pos.curr, target, actions.pressed(&Action::Focus), dt, &cfg);
     }
 }
@@ -277,41 +281,49 @@ fn ensure_player(
     spawn_player(&mut commands, Vec2::new(-10.0, 0.0));
 }
 
-/// Attaches the ship model and the focus hitbox to a newly spawned player.
-///
-/// Runs on `Added<Player>` so both the initial spawn and the respawn path in
-/// `mechanics::lives` get the same visuals. Without a loaded model the ship
-/// falls back to a small capsule; without asset resources everything is
-/// skipped, which keeps the headless tests panic-free.
+/// The ship and the hangar share a transparent illustration. Keep the focus
+/// marker on the player root so banking never moves the collision centre.
+#[derive(Component)]
+struct Airframe;
+
+fn bank_ship(
+    time: Res<Time>,
+    players: Query<&PlanePos, With<Player>>,
+    mut frames: Query<(&ChildOf, &mut Transform), With<Airframe>>,
+) {
+    for (parent, mut frame) in &mut frames {
+        if let Ok(pos) = players.get(parent.parent()) {
+            let tilt = ((pos.curr.y - pos.prev.y) * 1.65).clamp(-0.2, 0.2);
+            frame.rotation = frame.rotation.slerp(Quat::from_rotation_z(tilt), 1. - (-12. * time.delta_secs()).exp());
+        }
+    }
+}
+
 fn attach_player_visuals(
     mut commands: Commands,
     players: Query<Entity, Added<Player>>,
-    models: Option<Res<ModelLibrary>>,
+    ship: Res<Ship>,
+    server: Option<Res<AssetServer>>,
+    mut surfaces: Option<ResMut<Assets<StandardMaterial>>>,
     materials: Option<Res<GameplayMaterials>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
 ) {
     for entity in &players {
-        let ship = if let Some(lib) = models.as_deref().filter(|lib| lib.has(PLAYER_MODEL)) {
-            let ship = spawn_model(&mut commands, lib, PLAYER_MODEL);
-            commands.entity(ship).insert(Transform::IDENTITY);
-            Some(ship)
-        } else if let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_ref()) {
-            Some(
-                commands
-                    .spawn((
-                        Mesh3d(meshes.add(Capsule3d::new(0.3, 0.9))),
-                        MeshMaterial3d(materials.player.clone()),
-                        // Capsules point along Y; the ship flies along +X.
-                        Transform::from_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
-                    ))
-                    .id(),
-            )
-        } else {
-            None
-        };
-
-        if let Some(ship) = ship {
-            commands.entity(entity).add_child(ship);
+        if let (Some(server), Some(surfaces), Some(meshes)) = (&server, surfaces.as_mut(), meshes.as_mut()) {
+            let material = surfaces.add(StandardMaterial {
+                base_color_texture: Some(ship.image(Some(server))),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                fog_enabled: false,
+                ..default()
+            });
+            commands.entity(entity).with_child((
+                Airframe,
+                Mesh3d(meshes.add(Rectangle::new(2.48, 1.39))),
+                MeshMaterial3d(material),
+                NotShadowCaster,
+                Transform::default(),
+            ));
         }
 
         if let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_ref()) {
@@ -358,7 +370,8 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PlayerConfig>()
+        app.init_resource::<Ship>()
+            .init_resource::<PlayerConfig>()
             .init_resource::<FocusActive>()
             .init_resource::<MouseControl>()
             .add_systems(
@@ -369,7 +382,7 @@ impl Plugin for PlayerPlugin {
             .add_systems(OnEnter(AppState::Playing), ensure_player)
             .add_systems(
                 Update,
-                (attach_player_visuals, update_hitbox_visibility),
+                (attach_player_visuals, bank_ship, update_hitbox_visibility),
             )
             .add_systems(
                 FixedUpdate,

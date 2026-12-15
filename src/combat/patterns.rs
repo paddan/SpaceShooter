@@ -21,6 +21,8 @@ pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 pub enum Pattern {
     Sickle { speed: f32 },
     SeedRain { speed: f32 },
+    /// Alternate straight and tracking torpedoes from the bow.
+    Torpedo { speed: f32, seeker_speed: f32 },
     /// One seeker and one fast vertical rocket. Swap tubes on each salvo.
     BreachPair { speed: f32, vertical_speed: f32 },
     /// Pairs launched from opposite sides, crossing on the aim line.
@@ -86,6 +88,15 @@ pub fn emit(p: &Pattern, origin: Vec2, target: Vec2, shot_index: u32) -> Vec<Bul
                 let k = i as f32;
                 shot(origin, Vec2::new(sign * (*speed + k * 1.75), 8.6 + (k * 1.6).sin()))
             }).collect()
+        }
+        Pattern::Torpedo { speed, seeker_speed } => {
+            let bow = origin - Vec2::X * 1.85;
+            let tracking = !shot_index.is_multiple_of(2);
+            let mut torpedo = shot(bow, Vec2::NEG_X * if tracking { *seeker_speed } else { *speed });
+            if tracking {
+                torpedo.kind = BulletKind::Drill;
+            }
+            vec![torpedo]
         }
         Pattern::BreachPair { speed, vertical_speed } => {
             let side = if shot_index.is_multiple_of(2) { -1. } else { 1. };

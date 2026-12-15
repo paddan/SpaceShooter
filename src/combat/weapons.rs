@@ -16,7 +16,7 @@ pub const BULLET_RADIUS: f32 = 0.12;
 pub const MAX_WEAPON_LEVEL: u8 = 6;
 
 /// Each row adds the pairs made possible by the latest pickup. Zero
-/// denotes an empty slot. Pulse always fires down the centre.
+/// denotes an empty slot. The first slot is the active ship’s primary emitter.
 const PAIRS: [[u8; 2]; 10] = [
     [2, 3],
     [2, 4],
@@ -121,7 +121,7 @@ impl WeaponLevel {
 pub fn module_notes() -> String {
     // Keep in step with the shot table in `player_volley`.
     [
-        (1, "always fires straight ahead"),
+        (1, "ship-specific primary, upgraded at levels 3 and 5"),
         (2, "narrow pair at +/-5 degrees"),
         (3, "wide pair at +/-12 degrees"),
         (4, "heavy parallel pair"),

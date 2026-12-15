@@ -318,12 +318,15 @@ fn glow_around(core: &Mesh, width: f32) -> Transform {
         .with_scale(Vec3::new(half.x * 1.5 + 1.2, half.y.max(half.z) * width + 0.6, 1.0))
 }
 
-/// How the player's shots look. Every weapon level has its own colour and
-/// shape, and the heavy core shots of the upper levels differ from the light
-/// ones, so an upgrade is visible in the volley itself. The colours stay
-/// warm or green, away from the enemies' magenta and cyan.
+/// Fleet shots use each ship's signature shape and colour. The Seekers
+/// perk has its own style regardless of the ship launching it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShotStyle {
+    Feather,
+    Rail,
+    Crescent,
+    Slug,
+    Firefly,
     /// Level 1: a thin amber tracer.
     AmberTracer,
     /// Level 2: lime plasma bolts with a streak.
@@ -345,7 +348,8 @@ pub enum ShotStyle {
 }
 
 impl ShotStyle {
-    pub const ALL: [ShotStyle; 9] = [
+    pub const ALL: [ShotStyle; 14] = [
+        Self::Feather, Self::Rail, Self::Crescent, Self::Slug, Self::Firefly,
         ShotStyle::AmberTracer,
         ShotStyle::LimeBolt,
         ShotStyle::GoldPellet,
@@ -356,6 +360,17 @@ impl ShotStyle {
         ShotStyle::CrimsonNeedle,
         ShotStyle::Seeker,
     ];
+
+    pub(crate) fn for_ship(ship: crate::fleet::Ship) -> Self {
+        use crate::fleet::Ship;
+        match ship {
+            Ship::Phoenix => Self::Feather,
+            Ship::Peregrine => Self::Rail,
+            Ship::Manta => Self::Crescent,
+            Ship::Valkyrie => Self::Slug,
+            Ship::Dragonfly => Self::Firefly,
+        }
+    }
 
     /// The style of a shot in a volley of weapon `level`.
     pub fn for_volley(level: u8, heavy: bool) -> Self {
@@ -379,6 +394,11 @@ impl ShotStyle {
     /// HDR glow colour of the style.
     pub fn color(self) -> LinearRgba {
         match self {
+            Self::Feather => LinearRgba::rgb(3.9, 1.85, 0.18),
+            Self::Rail => LinearRgba::rgb(0.35, 3.5, 3.1),
+            Self::Crescent => LinearRgba::rgb(1.8, 2.95, 2.8),
+            Self::Slug => LinearRgba::rgb(4., 0.38, 0.06),
+            Self::Firefly => LinearRgba::rgb(0.85, 3.7, 0.35),
             ShotStyle::AmberTracer => LinearRgba::rgb(3.2, 1.4, 0.3),
             ShotStyle::LimeBolt => LinearRgba::rgb(1.6, 3.6, 0.3),
             ShotStyle::GoldPellet => LinearRgba::rgb(3.6, 2.6, 0.25),
@@ -394,6 +414,24 @@ impl ShotStyle {
     pub fn mesh(self) -> Mesh {
         let arrow = |radius: f32, height: f32| Mesh::from(Cone { radius, height }).rotated_by(along_x());
         match self {
+            Self::Feather => merged([
+                arrow(0.68, 3.6).translated_by(Vec3::X * 0.9),
+                bolt(0.19, 4.1).translated_by(-Vec3::X * 1.6),
+                bolt(0.18, 2.1).rotated_by(Quat::from_rotation_z(-0.49)).translated_by(Vec3::new(-1., 0.43, 0.)),
+            ]),
+            Self::Rail => merged([-0.27, 0.27].map(|y| bolt(0.14, 11.).translated_by(Vec3::Y * y))),
+            Self::Crescent => merged([-1., 1.].map(|s| bolt(0.19, 4.0)
+                .rotated_by(Quat::from_rotation_z(s * 0.18))
+                .translated_by(Vec3::Y * (-s * 0.39)))),
+            Self::Slug => merged([
+                bolt(0.91, 2.5),
+                bolt(0.68, 0.52).translated_by(-Vec3::X * 2.05),
+                bolt(0.32, 1.3).translated_by(-Vec3::X * 3.1),
+            ]),
+            Self::Firefly => merged([
+                arrow(0.88, 2.2).translated_by(Vec3::X * 0.68),
+                bolt(0.16, 3.2).translated_by(-Vec3::X * 1.75),
+            ]),
             ShotStyle::AmberTracer => bolt(0.3, 7.0),
             ShotStyle::LimeBolt => merged([
                 bolt(0.5, 3.0).translated_by(Vec3::X * 1.0),
@@ -607,7 +645,20 @@ mod tests {
     }
 
     #[test]
-    fn every_weapon_level_looks_different() {
+    fn fleet_weapons_have_distinct_shapes_and_colours() {
+        let styles = crate::fleet::Ship::ALL.map(ShotStyle::for_ship);
+        for (i, style) in styles.iter().enumerate() {
+            assert!(ShotStyle::ALL.contains(style));
+            let bounds = mesh_bounds(&style.mesh());
+            for other in &styles[..i] {
+                assert_ne!(style.color(), other.color(), "{style:?} and {other:?}");
+                assert_ne!(bounds, mesh_bounds(&other.mesh()), "{style:?} and {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_volley_styles_distinguish_weapon_levels() {
         use std::collections::HashSet;
         let light: HashSet<_> = (1..=6).map(|level| ShotStyle::for_volley(level, false)).collect();
         let heavy: HashSet<_> = (4..=6).map(|level| ShotStyle::for_volley(level, true)).collect();

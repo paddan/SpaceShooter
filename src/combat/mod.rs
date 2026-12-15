@@ -1,6 +1,7 @@
 //! Bullets, factions, health and hit detection.
 
 pub mod collision;
+mod fleet;
 pub mod patterns;
 pub(crate) mod trajectories;
 pub mod weapons;
@@ -347,7 +348,15 @@ pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &Bulle
             handles = themed;
         }
     }
-    spawn_bullet_with(commands, &shot, handles, &assets.glow_mesh)
+    let entity = spawn_bullet_with(commands, &shot, handles, &assets.glow_mesh);
+    if shot.faction == Faction::Enemy {
+        if assets.biome == Biome::Abyss && matches!(shot.kind, BulletKind::Comet | BulletKind::Drill) {
+            commands.entity(entity).insert(Torpedo);
+        } else if shot.kind == BulletKind::Comet {
+            commands.entity(entity).insert(CometLock(0.55));
+        }
+    }
+    entity
 }
 
 /// Spawns a player shot drawn in `style`.
@@ -408,11 +417,11 @@ fn spawn_bullet_with(
     if spawn.faction == Faction::Enemy && spawn.kind.is_rocket() {
         bullet.insert(Shootable);
     }
-    if spawn.faction == Faction::Enemy && spawn.kind == BulletKind::Comet {
-        bullet.insert(CometLock(0.55));
-    }
     bullet.id()
 }
+
+#[derive(Component)]
+pub(crate) struct Torpedo;
 
 /// A comet drifts apart from its partner, then commits to one bearing.
 /// A parry during the drift cancels the lock.
@@ -488,7 +497,7 @@ fn setup_bullet_assets(
             glow_transform: glow_transform(kind),
         };
     }
-    for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean] {
+    for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss] {
         for kind in ALL_KINDS.into_iter().skip(1) {
             let handles = crate::render::projectiles::threats::bake(
                 biome, kind, assets.handles(kind), meshes, materials, glow_sprite.clone(),
@@ -570,6 +579,7 @@ fn orient_shots(mut shots: Query<(&Bullet, &mut Transform)>) {
 /// Each volley heats the guns and hotter guns fire more slowly. Heat drains
 /// while the trigger is released, or always while overheated.
 fn player_fire(
+    ship: Option<Res<crate::fleet::Ship>>,
     time: Res<Time<Fixed>>,
     level: Res<weapons::WeaponLevel>,
     mut surplus: ResMut<weapons::WeaponSurplus>,
@@ -578,6 +588,7 @@ fn player_fire(
     assets: Res<BulletAssets>,
     mut commands: Commands,
     mut cooldown: Local<f32>,
+    mut lower_rail: Local<bool>,
     mut sound: MessageWriter<crate::audio::SoundCue>,
     players: Query<(&ActionState<Action>, &PlanePos), With<Player>>,
     mut perks: Option<ResMut<crate::mechanics::perks::Perks>>,
@@ -589,12 +600,15 @@ fn player_fire(
         *heat = weapons::WeaponHeat::default();
     }
     let player = players.iter().next();
+    let focused = player.is_some_and(|(actions, _)| actions.pressed(&Action::Focus));
+    let ship = ship.as_deref().copied().unwrap_or_default();
+    let guns = ship.guns(level.clamped_level(), focused);
     let tapped = std::mem::take(&mut triggers.fire_tapped);
     let held = player.is_some_and(|(actions, _)| {
         actions.pressed(&Action::Fire) || triggers.fire_held || tapped
     });
     if !held || !heat.can_fire() {
-        heat.cool(dt);
+        heat.cool(dt * guns.cooling);
     }
 
     let Some((_, pos)) = player.filter(|_| held && heat.can_fire()) else {
@@ -607,12 +621,12 @@ fn player_fire(
         return;
     }
     let overdrive = surplus.overdrive_active();
-    *cooldown = level.fire_interval()
+    *cooldown = level.fire_interval() * guns.interval
         * heat.interval_multiplier()
         * if overdrive { weapons::OVERDRIVE_INTERVAL } else { 1.0 };
     let perks = perks.as_deref_mut();
     if !overdrive {
-        heat.add_scaled_volley(perks.as_ref().map_or(1.0, |perks| perks.heat_factor()));
+        heat.add_scaled_volley(guns.heat * perks.as_ref().map_or(1.0, |perks| perks.heat_factor()));
     }
     sound.write(crate::audio::SoundCue::Shot);
     let bonus = perks.as_ref().map_or(0, |perks| perks.bonus_damage());
@@ -621,15 +635,9 @@ fn player_fire(
     // frame it is fired instead of being born inside the hull.
     let origin = pos.curr + Vec2::new(1.1, 0.0);
     use crate::render::projectiles::ShotStyle;
-    for (module, mut shot) in weapons::player_volley(&level, origin) {
-        let heavy = shot.damage > weapons::BULLET_DAMAGE;
-        let style = ShotStyle::for_volley(module, heavy);
-        if bonus > 0 {
-            shot.damage += bonus;
-            shot.radius *= 1.2;
-        }
-        spawn_player_shot(&mut commands, &shot, &assets, style);
-    }
+    *lower_rail = !*lower_rail;
+    let side = if *lower_rail { -1. } else { 1. };
+    fleet::emit(&mut commands, &assets, ship, &level, origin, &guns, bonus, side);
     if perks.is_some_and(|perks| perks.launch_seekers()) {
         for shot in weapons::seeker_salvo(pos.curr, 1 + bonus) {
             let entity = spawn_player_shot(&mut commands, &shot, &assets, ShotStyle::Seeker);
@@ -668,6 +676,7 @@ fn threat_speed(biome: Biome, kind: BulletKind) -> f32 {
         Biome::City => (1.05, 1.09, 1.12, 1.08),
         Biome::Maze => (1.09, 1.04, 1.17, 1.19),
         Biome::Ocean => (1.24, 1.18, 1.31, 1.37),
+        Biome::Abyss => (1.26, 1.20, 1.33, 1.39),
     };
     match kind {
         BulletKind::Player => 1.,
@@ -698,7 +707,7 @@ impl Plugin for CombatPlugin {
                 (
                     select_threats.before(GameSet::Input),
                     // Before bullet movement, so a homing shot turns then moves.
-                    (steer_homing, lock_comets, trajectories::fly).in_set(GameSet::Input),
+                    (steer_homing, lock_comets, trajectories::fly, fleet::oscillate).in_set(GameSet::Input),
                     (move_bullets, orient_shots.after(move_bullets)).in_set(GameSet::Movement),
                     player_fire.in_set(GameSet::Spawn),
                     (
@@ -790,7 +799,7 @@ mod tests {
 
     #[test]
     fn each_world_sets_a_distinct_enemy_speed_without_changing_player_shots() {
-        let worlds = [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean];
+        let worlds = [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss];
         for (i, &world) in worlds.iter().enumerate() {
             assert_eq!(threat_speed(world, BulletKind::Player), 1.);
             for kind in crate::render::projectiles::ALL_KINDS.into_iter().skip(1) {

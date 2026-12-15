@@ -112,7 +112,7 @@ const SAVANNA_DUNE_SCALE: f32 = 0.3;
 /// Dune height factor at level x: full in the desert, low on the savanna.
 fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
     1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
-        - 0.94 * biome.paving_amount(level_x) - biome.amount(level_x, Biome::Ocean)
+        - 0.94 * biome.paving_amount(level_x) - biome.amount(level_x, Biome::Ocean) - biome.amount(level_x, Biome::Abyss)
 }
 
 /// Vertex colours of a ground chunk: cave-mouth shading in RGB and the
@@ -650,7 +650,7 @@ pub fn follow_terrain_chunks(
 
     // Let the last stretch of city paving fall away once both rails fill the screen.
     // Restore the waterline behind the last wall before the exit scrolls into view.
-    let sink = terrain.filter(|t| t.maze_exit.is_none()).and_then(|t| t.maze_origin)
+    let sink = 36. * terrain.as_ref().map_or(0., |t| t.dive) + terrain.filter(|t| t.maze_exit.is_none()).and_then(|t| t.maze_origin)
         .map_or(0., |start| ((distance - start - 52.) / 12.).clamp(0., 1.) * 10.);
     for (chunk, mut transform) in &mut chunks {
         if transform.translation.y != -sink {

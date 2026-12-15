@@ -283,6 +283,7 @@ pub struct VfxAssets {
     pub engine_flame: Option<Fx>,
     pub missile_exhaust: Option<Fx>,
     pub missile_trail: Option<Fx>,
+    pub torpedo_wake: Option<Fx>,
     pub ring_mesh: Option<Handle<Mesh>>,
     pub flash_mesh: Option<Handle<Mesh>>,
     pub flash_material: Option<Handle<StandardMaterial>>,
@@ -742,7 +743,7 @@ fn missile_exhaust_effect() -> EffectAsset {
         })
 }
 
-fn missile_trail_effect() -> EffectAsset {
+fn missile_trail_effect(underwater: bool) -> EffectAsset {
     let writer = ExprWriter::new();
     let init_pos = SetAttributeModifier::new(
         Attribute::POSITION,
@@ -761,14 +762,21 @@ fn missile_trail_effect() -> EffectAsset {
     let (init_angle, init_spin, orient) = puff_rotation(&writer);
 
     let mut color = ParticleGradient::new();
-    // Warm right behind the flame, then pale grey smoke that billows out.
-    color.add_key(0.0, Vec4::new(1.0, 0.72, 0.45, 0.0));
-    color.add_key(0.06, Vec4::new(0.92, 0.80, 0.68, 0.6));
-    color.add_key(0.35, Vec4::new(0.74, 0.72, 0.70, 0.42));
-    color.add_key(1.0, Vec4::new(0.62, 0.60, 0.58, 0.0));
     let mut size = ParticleGradient::new();
-    size.add_key(0.0, Vec3::splat(0.2));
-    size.add_key(1.0, Vec3::splat(0.6));
+    if underwater {
+        color.add_key(0.0, Vec4::new(0.58, 0.96, 1., 0.65));
+        color.add_key(1.0, Vec4::new(0.12, 0.71, 0.88, 0.));
+        size.add_key(0.0, Vec3::splat(0.085));
+        size.add_key(1.0, Vec3::splat(0.19));
+    } else {
+        // Warm right behind the flame, then pale grey smoke that billows out.
+        color.add_key(0.0, Vec4::new(1.0, 0.72, 0.45, 0.0));
+        color.add_key(0.06, Vec4::new(0.92, 0.80, 0.68, 0.6));
+        color.add_key(0.35, Vec4::new(0.74, 0.72, 0.70, 0.42));
+        color.add_key(1.0, Vec4::new(0.62, 0.60, 0.58, 0.0));
+        size.add_key(0.0, Vec3::splat(0.2));
+        size.add_key(1.0, Vec3::splat(0.6));
+    }
 
     let mut module = writer.finish();
     module.add_texture_slot("sprite", SlotDimension::D2);
@@ -1014,8 +1022,12 @@ fn setup_vfx(
         image: fire_puff.clone(),
     });
     vfx.missile_trail = Some(Fx {
-        effect: effects.add(missile_trail_effect()),
+        effect: effects.add(missile_trail_effect(false)),
         image: smoke_puff.clone(),
+    });
+    vfx.torpedo_wake = Some(Fx {
+        effect: effects.add(missile_trail_effect(true)),
+        image: spark.clone(),
     });
     for layer in sandstorm_layers() {
         let image = if layer.puffy { smoke_puff.clone() } else { spark.clone() };
@@ -1327,17 +1339,22 @@ fn attach_engine_flames(
     }
 }
 
-/// Gives every new missile a nozzle flame and a smoke trail.
+/// Torpedoes leave a thin wake instead of burning exhaust.
 fn attach_missile_trails(
     mut commands: Commands,
     vfx: Res<VfxAssets>,
-    missiles: Query<(Entity, &BulletVisual, &Collider), Added<BulletVisual>>,
+    missiles: Query<(Entity, &BulletVisual, &Collider, Has<crate::combat::Torpedo>), Added<BulletVisual>>,
 ) {
-    for (missile, visual, collider) in &missiles {
+    for (missile, visual, collider, underwater) in &missiles {
         if !visual.0.is_rocket() {
             continue;
         }
-        for fx in [&vfx.missile_exhaust, &vfx.missile_trail].into_iter().flatten() {
+        let effects = if underwater {
+            [&vfx.torpedo_wake, &None]
+        } else {
+            [&vfx.missile_exhaust, &vfx.missile_trail]
+        };
+        for fx in effects.into_iter().flatten() {
             commands.spawn((
                 MissileTrail,
                 ParticleEffect::new(fx.effect.clone()),

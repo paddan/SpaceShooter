@@ -695,6 +695,7 @@ pub(crate) fn advance_enemies(
 /// shot index is the number of shots already fired, which makes
 /// [`Pattern::Spiral`] rotate between shots.
 fn enemy_fire(
+    level: Option<Res<crate::level::timeline::CurrentLevel>>,
     assets: Res<BulletAssets>,
     mut commands: Commands,
     mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos), With<InPlane>>,
@@ -703,6 +704,7 @@ fn enemy_fire(
 ) {
     let player = players.iter().next().map(|pos| pos.curr);
     let pace = difficulty.map_or(1.0, |d| d.fire_interval());
+    let repeat = pace * level.map_or(1., |l| l.repeat_interval());
 
     for (mut enemy, behaviour, pos) in &mut enemies {
         let Some(fire) = &behaviour.fire else {
@@ -716,7 +718,7 @@ fn enemy_fire(
         // On time the cadence is kept exactly; a late shot (e.g. an enemy
         // arriving from depth after its start delay) restarts the interval
         // from now instead of firing the missed shots back to back.
-        enemy.next_fire = Some(due.max(enemy.age) + fire.interval * pace);
+        enemy.next_fire = Some(due.max(enemy.age) + fire.interval * repeat);
 
         // Aim at the player; without one, fire straight ahead.
         let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);

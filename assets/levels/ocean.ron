@@ -1,6 +1,7 @@
 (
     name: "Open Sea",
     biome: Ocean,
+    next: Some("abyss"),
     scroll_speed: 6.5,
     speed_ramp: Some((from: 5.0, secs: 9.0)),
     sections: [

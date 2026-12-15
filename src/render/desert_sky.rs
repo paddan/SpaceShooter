@@ -93,6 +93,7 @@ fn update_sky(
     time: Res<Time>,
     lighting: Res<SceneLighting>,
     level: Option<Res<crate::level::data::LevelData>>,
+    terrain: Option<Res<crate::level::terrain::TerrainProfile>>,
     storm: Res<Storm>,
     mut drift: ResMut<CloudDrift>,
     sky: Res<SkyHandle>,
@@ -103,7 +104,13 @@ fn update_sky(
 ) {
     let distance = render_distance(clock.as_deref(), &fixed);
     let mut palette = sky_palette(sky_savanna(biome.as_deref().unwrap_or(BiomeMap::empty()), distance));
-    palette.y = level.is_some_and(|level| level.biome == crate::level::biome::Biome::Ocean) as u8 as f32;
+    palette.y = level.as_ref().is_some_and(|level| level.biome == crate::level::biome::Biome::Ocean) as u8 as f32;
+    palette.z = if level.is_some_and(|l| l.biome == crate::level::biome::Biome::Abyss) {
+        1.
+    } else {
+        terrain.map_or(0., |profile| profile.dive)
+    };
+    if palette.z > 0. && palette.y == 0. { palette.w = clock.as_ref().map_or(0., |c| (c.t/240.).min(1.)); }
     let state = lighting.current();
     drift.0 += cloud_drift_step(storm.wind, time.delta_secs());
     let weather = sky_weather(state.sun_elevation_deg, &storm, drift.0);

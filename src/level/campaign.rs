@@ -63,12 +63,18 @@ pub fn hand_over(world: &mut World, id: String, data: LevelData) {
     // collision ground everywhere.
     let splice = handoff_splice_x(origin);
     if let Some(mut terrain) = world.get_resource_mut::<TerrainProfile>() {
-        terrain.append(&data.terrain, splice);
+        if data.biome == Biome::Abyss {
+            // The camera is already submerged. Replace the entire wave field
+            // with the seabed at the same depth as a direct level start.
+            *terrain = TerrainProfile::from_level(&data);
+        } else {
+            terrain.append(&data.terrain, splice);
+        }
         terrain.ocean_origin = (data.biome == Biome::Ocean).then_some(origin);
         terrain.maze_origin = (data.biome == Biome::Maze).then_some(origin);
     }
     // The sea is flat across the exit. Breakers start just beyond the right edge.
-    world.write_message(if data.biome == Biome::Ocean {
+    world.write_message(if matches!(data.biome, Biome::Ocean | Biome::Abyss) {
         TerrainRebuild::ALL
     } else {
         TerrainRebuild { from_x: splice }
@@ -624,6 +630,23 @@ mod tests {
         let world = app.world_mut();
         let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
         assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE LEVIATHAN");
+        world.get_mut::<Health>(core).unwrap().hp = 0;
+        tick(&mut app, 420);
+        let world = app.world_mut();
+        assert!(world.resource::<TerrainProfile>().dive > 0.5);
+        tick(&mut app, 300);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(app.world().resource::<CurrentLevel>().id, "abyss");
+        let seabed = app.world().resource::<TerrainProfile>();
+        assert!(seabed.ocean_origin.is_none());
+        assert_eq!(seabed.dive, 0.);
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Playing);
+        crate::level::timeline::restart_from_section(app.world_mut(), 4);
+        tick(&mut app, 120);
+        let world = app.world_mut();
+        let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
+        assert_eq!(world.resource::<crate::boss::BossHealth>().name, "THE ARCHIVIST");
         world.get_mut::<Health>(core).unwrap().hp = 0;
         tick(&mut app, 720);
         app.update();

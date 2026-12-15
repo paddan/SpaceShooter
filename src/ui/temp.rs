@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use crate::boss::BossHealth;
 use crate::combat::PlayerHit;
 use crate::combat::weapons::{MAX_SURPLUS, WeaponHeat, WeaponLevel, WeaponStripped, WeaponSurplus};
-use crate::mechanics::graze::{GRAZE_GAIN, GRAZE_METER_MAX, GrazeEvent, GrazeMeter};
+use crate::mechanics::graze::{GRAZE_METER_MAX, GrazeEvent, GrazeMeter};
 use crate::mechanics::lives::{Lives, continue_game};
 use crate::core::PlanePos;
 use crate::mechanics::parry::{PARRY_COST, ParryFired, ParryState};
@@ -234,6 +234,7 @@ fn spawn_hud(mut commands: Commands) {
 
 /// Show equipped modules, active perk and the gate on screen.
 fn update_perk_hud(
+    ship: Res<crate::fleet::Ship>,
     weapon: Res<WeaponLevel>,
     perks: Res<Perks>,
     badges: Query<(&PerkPickup, &PlanePos)>,
@@ -241,7 +242,12 @@ fn update_perk_hud(
     mut gate: Query<(&mut Text, &mut Node), With<HudGate>>,
 ) {
     if let Ok(mut text) = owned.single_mut() {
-        let mut line = weapon.loadout_name();
+        let tier = crate::fleet::Ship::tier(weapon.clamped_level());
+        let rank = ["", " I", " II"][tier as usize];
+        let mut line = format!("{}{}   {}", ship.name(), rank, ship.weapon());
+        if weapon.clamped_level() > 1 {
+            line.push_str(&format!("   {}", weapon.loadout_name()));
+        }
         if weapon.pair_count() > 1 {
             line.push_str(&format!("   {}/{}  [WHEEL]", weapon.pair_number(), weapon.pair_count()));
         }
@@ -430,6 +436,7 @@ fn update_hud(
 
 /// Turns gameplay events into a short toast line.
 fn toast_events(
+    ship: Res<crate::fleet::Ship>,
     mut toast: ResMut<Toast>,
     lives: Res<Lives>,
     weapon: Res<WeaponLevel>,
@@ -445,8 +452,8 @@ fn toast_events(
     mut stripped: MessageReader<WeaponStripped>,
     perks: Option<Res<Perks>>,
 ) {
-    let count = grazes.read().count();
-    let mut next = (count > 0).then(|| format!("GRAZE +{:.0}", count as f32 * GRAZE_GAIN));
+    let gain: f32 = grazes.read().map(|event| event.gained).sum();
+    let mut next = (gain > 0.).then(|| format!("GRAZE +{gain:.0}"));
     if parries.read().count() > 0 {
         let cost = perks.as_ref().map_or(PARRY_COST, |perks| perks.parry_cost());
         next = Some(format!("PARRY -{cost:.0}%"));
@@ -459,6 +466,10 @@ fn toast_events(
         next = Some(match event.0 {
             PowerupKind::Weapon if surplus.overdrive_active() => {
                 format!("OVERDRIVE   SURPLUS {}/{MAX_SURPLUS}", surplus.stacks)
+            }
+            PowerupKind::Weapon if matches!(weapon.clamped_level(), 3 | 5) => {
+                let rank = if weapon.clamped_level() == 3 { "I" } else { "II" };
+                format!("{} {rank}   +   {}", ship.weapon(), weapon.name())
             }
             PowerupKind::Weapon => format!("WEAPON   {}", weapon.name()),
             PowerupKind::Graze => format!("GRAZE +{GRAZE_POWERUP_GAIN:.0}"),
@@ -478,7 +489,7 @@ fn toast_events(
         next = Some("SHIELD ABSORBED THE HIT".to_string());
     }
     for _ in stripped.read() {
-        next = Some(format!("WEAPONS LOST   back to {}", WeaponLevel::default().name()));
+        next = Some(format!("WEAPONS LOST   back to {}", ship.weapon()));
     }
 
     if let Some(text) = next {

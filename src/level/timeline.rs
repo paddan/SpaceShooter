@@ -42,6 +42,15 @@ pub struct CurrentLevel {
     pub origin: f32,
 }
 
+impl CurrentLevel {
+    /// Each campaign step shortens repeat fire intervals by about 1.5%.
+    /// Preserve the first-shot warning and the player's difficulty setting.
+    pub(crate) fn repeat_interval(&self) -> f32 {
+        let step = super::LEVELS.iter().position(|(id, _)| *id == self.id).unwrap_or(0);
+        0.985_f32.powi(step as i32)
+    }
+}
+
 impl Default for CurrentLevel {
     fn default() -> Self {
         Self {
@@ -193,6 +202,9 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
         world.despawn(entity);
     }
     world.remove_resource::<BossHealth>();
+    if let Some(mut profile) = world.get_resource_mut::<super::terrain::TerrainProfile>() {
+        profile.dive = 0.;
+    }
 
     if let Some(mut pending) = world.get_resource_mut::<PendingSpawns>() {
         pending.0.clear();

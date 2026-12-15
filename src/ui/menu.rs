@@ -1,11 +1,10 @@
-//! The title screen uses the live desert and the Talon model behind the controls.
+//! The title screen uses the live desert and a selectable fleet.
 
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
     text::LineHeight,
     ui_widgets::{Activate, Button},
-    window::PrimaryWindow,
 };
 
 use crate::audio::SoundCue;
@@ -13,8 +12,10 @@ use crate::level::LEVELS;
 use crate::mechanics::lives::reset_run;
 use crate::mechanics::score::HighScore;
 use crate::mechanics::difficulty::Difficulty;
-use crate::render::models::{ModelLibrary, PLAYER_MODEL, spawn_model};
+use crate::fleet::Ship;
 use crate::state::AppState;
+
+mod hangar;
 
 const SAND: Color = Color::srgb_u8(232, 180, 106);
 const INK: Color = Color::srgb_u8(18, 21, 27);
@@ -24,24 +25,23 @@ const MUTED: Color = Color::srgb_u8(189, 188, 185);
 #[derive(Component)]
 struct MenuRoot;
 
-#[derive(Component)]
-struct MenuShip;
-
 #[derive(Component, Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum MenuChoice {
     #[default]
     Start,
     Level,
     Difficulty,
+    Ship,
     Ai,
     Quit,
 }
 
 impl MenuChoice {
-    const ORDER: [MenuChoice; 5] = [
+    const ORDER: [MenuChoice; 6] = [
         MenuChoice::Start,
         MenuChoice::Level,
         MenuChoice::Difficulty,
+        MenuChoice::Ship,
         MenuChoice::Ai,
         MenuChoice::Quit,
     ];
@@ -126,7 +126,8 @@ fn label(text: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, T
 fn spawn_menu(
     mut commands: Commands,
     mut selection: ResMut<MenuSelection>,
-    models: Res<ModelLibrary>,
+    ship: Res<Ship>,
+    server: Option<Res<AssetServer>>,
     high: Res<HighScore>,
     board: Res<crate::mechanics::leaderboard::Leaderboard>,
     level: Res<ChosenLevel>,
@@ -134,17 +135,6 @@ fn spawn_menu(
 ) {
     let level = *level;
     *selection = MenuSelection::default();
-
-    if models.has(PLAYER_MODEL) {
-        let ship = spawn_model(&mut commands, &models, PLAYER_MODEL);
-        commands.entity(ship).insert((
-            MenuRoot,
-            MenuShip,
-            Transform::from_xyz(7.1, 0.75, 4.8)
-                .with_rotation(Quat::from_euler(EulerRot::YXZ, -0.25, 0.60, 0.16))
-                .with_scale(Vec3::splat(4.55)),
-        ));
-    }
 
     commands
         .spawn((
@@ -172,12 +162,13 @@ fn spawn_menu(
             ]),
         ))
         .with_children(|root| {
+            hangar::spawn(root, *ship, server.as_deref());
             root.spawn(Node {
                 width: Val::Percent(100.0),
                 max_width: Val::Px(560.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexStart,
-                row_gap: Val::Px(20.0),
+                row_gap: Val::VMin(1.25),
                 ..default()
             })
             .with_children(|panel| {
@@ -206,7 +197,7 @@ fn spawn_menu(
                         width: Val::Percent(100.0),
                         max_width: Val::Px(338.0),
                         flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(9.0),
+                        row_gap: Val::VMin(0.72),
                         margin: UiRect::top(Val::Px(8.0)),
                         ..default()
                     })
@@ -215,6 +206,7 @@ fn spawn_menu(
                             (MenuChoice::Start, "Start game".to_string()),
                             (MenuChoice::Level, level_text(level, true)),
                             (MenuChoice::Difficulty, difficulty_text(*difficulty, true)),
+                            (MenuChoice::Ship, hangar::Caption::Button.line(*ship)),
                             (MenuChoice::Ai, "AI pilot".to_string()),
                             (MenuChoice::Quit, "Quit".to_string()),
                         ] {
@@ -224,7 +216,7 @@ fn spawn_menu(
                                     choice,
                                     Node {
                                         width: Val::Percent(100.0),
-                                        min_height: Val::Px(52.0),
+                                        min_height: Val::VMin(5.2),
                                         border: UiRect::all(Val::Px(1.0)),
                                         padding: UiRect::horizontal(Val::Px(16.0)),
                                         align_items: AlignItems::Center,
@@ -234,7 +226,9 @@ fn spawn_menu(
                                     BorderColor::all(Color::srgba(0.95, 0.87, 0.75, 0.33)),
                                 ));
                             button.observe(click_button);
-                            if choice == MenuChoice::Level {
+                            if choice == MenuChoice::Ship {
+                                button.with_child((label(title, 19.0, TEXT), hangar::Caption::Button));
+                            } else if choice == MenuChoice::Level {
                                 button.with_child((label(title, 19.0, TEXT), LevelName { button: true }));
                             } else if choice == MenuChoice::Difficulty {
                                 button.with_child((label(title, 19.0, TEXT), DifficultyName { button: true }));
@@ -254,7 +248,7 @@ fn spawn_menu(
                     .with_children(|details| {
                         details.spawn((label(difficulty_text(*difficulty, false), 14.0, MUTED), DifficultyName { button: false }));
                         details.spawn(label(format!("BEST SCORE  {:06}", high.0), 16.0, SAND));
-                        details.spawn(label("Enter / A to select   Left / Right to pick the level", 14.0, MUTED));
+                        details.spawn(label("Enter / A to select   Left / Right to change", 14.0, MUTED));
                     });
 
                 panel.spawn(Node::default()).with_children(|table| {
@@ -267,22 +261,6 @@ fn spawn_menu(
 fn despawn_menu(mut commands: Commands, roots: Query<Entity, With<MenuRoot>>) {
     for entity in &roots {
         commands.entity(entity).despawn();
-    }
-}
-
-fn position_menu_ship(
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut ships: Query<&mut Transform, With<MenuShip>>,
-) {
-    let (Ok(window), Ok(mut ship)) = (windows.single(), ships.single_mut()) else {
-        return;
-    };
-    let landscape = ((window.width() / window.height().max(1.0) - 0.8) / 0.6).clamp(0.0, 1.0);
-    let position = Vec3::new(6.65, 5.5, 4.8).lerp(Vec3::new(7.1, 0.75, 4.8), landscape);
-    let scale = Vec3::splat(3.75 + 0.8 * landscape);
-    if ship.translation != position || ship.scale != scale {
-        ship.translation = position;
-        ship.scale = scale;
     }
 }
 
@@ -306,6 +284,7 @@ fn menu_input(
     hovered: Query<(&Hovered, &MenuChoice), Changed<Hovered>>,
     mut selection: ResMut<MenuSelection>,
     mut level: ResMut<ChosenLevel>,
+    mut ship: ResMut<Ship>,
     mut difficulty: ResMut<Difficulty>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
@@ -341,6 +320,7 @@ fn menu_input(
     let mut step = if selection.active == MenuChoice::Level { horizontal } else { 0 };
     let mut harder = if selection.active == MenuChoice::Difficulty { horizontal } else { 0 };
 
+    let mut cycle = if selection.active == MenuChoice::Ship { horizontal } else { 0 };
     let mut selected = false;
     let select = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
         || gamepads
@@ -356,6 +336,7 @@ fn menu_input(
         match choice {
             MenuChoice::Start => next.set(AppState::Playing),
             MenuChoice::Level => step += 1,
+            MenuChoice::Ship => cycle += 1,
             MenuChoice::Difficulty => harder += 1,
             MenuChoice::Ai => ai.show(session.is_some()),
             MenuChoice::Quit => {
@@ -364,6 +345,10 @@ fn menu_input(
         }
     }
 
+    if cycle != 0 {
+        if !selected { sound.write(SoundCue::Menu); }
+        *ship = ship.moved(cycle);
+    }
     if harder != 0 {
         if !selected {
             sound.write(SoundCue::Menu);
@@ -451,7 +436,7 @@ impl Plugin for MenuPlugin {
             .add_systems(OnExit(AppState::Menu), despawn_menu)
             .add_systems(
                 Update,
-                (position_menu_ship, (menu_input, style_buttons, show_chosen_level, show_difficulty).chain())
+                (menu_input, style_buttons, show_chosen_level, show_difficulty, hangar::refresh).chain()
                     .run_if(in_state(AppState::Menu)),
             );
     }
@@ -574,6 +559,9 @@ mod tests {
         press(&mut app, MenuChoice::Level);
         assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(5));
         assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Open Sea");
+        press(&mut app, MenuChoice::Level);
+        assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(6));
+        assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "The Undertow");
         press(&mut app, MenuChoice::Level);
         assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(0));
         assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Desert");

@@ -2,6 +2,7 @@
 //! Warnings and combat share the fixed level clock, including on continue.
 mod bastion;
 pub(crate) mod ocean;
+mod abyss;
 pub(crate) mod maze;
 mod forms;
 pub(crate) use forms::{DefenderModels, frontier};
@@ -234,7 +235,7 @@ fn contact(
     player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    if !level.biome.is_veyra() && level.biome != Biome::Ocean {
+    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss) {
         return;
     }
     let Ok((p, r)) = player.single() else { return };
@@ -265,9 +266,12 @@ struct Guardian {
     leader: Option<Entity>,
     bonus: bool,
     ram_hit: bool,
+    memory: abyss::Memory,
 }
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
-    let (name, hp) = if biome == Biome::Ocean {
+    let (name, hp) = if biome == Biome::Abyss {
+        ("THE ARCHIVIST", 1030)
+    } else if biome == Biome::Ocean {
         ("THE LEVIATHAN", 1450)
     } else if biome == Biome::Maze {
         ("THE CARTOGRAPHER", 1320)
@@ -354,6 +358,14 @@ fn guard(
         eye.bonus = false;
         eye.leader = None;
         sound.write(SoundCue::BossPhase);
+    }
+    if level.biome == Biome::Abyss {
+        let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
+        abyss::archive(&mut c, root, &mut eye, &mut pos, pilot, dt, &mut sound, &ammo);
+        if let Some(hud) = hud.as_mut() {
+            hud.name = eye.memory.label().into();
+        }
+        return;
     }
     if level.biome == Biome::Ocean {
         ocean::leviathan(&mut c, root, &mut eye, &mut pos, &level, &ammo, dt);
@@ -479,6 +491,7 @@ pub(crate) fn build(app: &mut App) {
             .run_if(resource_exists::<LevelData>),
     );
     app.add_systems(FixedUpdate, ocean::coil.in_set(GameSet::Movement).after(crate::enemies::advance_enemies));
+    abyss::build(app);
     maze::build(app);
     scenery::build(app);
 }
@@ -660,6 +673,56 @@ mod tests {
         ticks(w, 221);
         assert!(w.get::<InPlane>(sub).is_none());
         assert!(w.get::<Enemy>(sub).is_some());
+    }
+
+    #[test]
+    fn submerged_submarine_alternates_straight_and_tracking_torpedoes() {
+        use crate::combat::{BulletKind, BulletVisual, Homing};
+        let mut app = app_at(0);
+        let w = app.world_mut();
+        start_level(w, "abyss");
+        let def = w.resource::<LevelData>().enemies["submarine"].clone();
+        spawn_enemy(&mut w.commands(), "submarine", &def, Vec2::new(17., -3.1));
+        w.flush();
+        ticks(w, 210);
+        let mut shots = w.query_filtered::<(&BulletVisual, &Bullet, Has<Homing>), With<crate::combat::Torpedo>>();
+        let (_, fast, homing) = shots.iter(w).find(|(v, _, _)| v.0 == BulletKind::Comet).unwrap();
+        assert!(!homing && fast.vel.y == 0. && fast.vel.x < 0.);
+        let speed = fast.vel.length();
+        ticks(w, 105);
+        let (_, slow, homing) = shots.iter(w).find(|(v, _, _)| v.0 == BulletKind::Drill).unwrap();
+        assert!(homing && slow.vel.x < 0. && slow.vel.length() < speed);
+    }
+
+    #[test]
+    fn archivist_rewinds_and_mirrors_the_pilot_then_forgets_on_restart() {
+        let mut app = app_at(0);
+        let w = app.world_mut();
+        start_level(w, "abyss");
+        restart_from_section(w, 4);
+        ticks(w, 4);
+        let boss = w.query_filtered::<Entity, With<Guardian>>().single(w).unwrap();
+        w.get_mut::<Health>(boss).unwrap().hp = 300;
+        let pilot = w.query_filtered::<Entity, With<Player>>().single(w).unwrap();
+        w.get_mut::<PlanePos>(pilot).unwrap().set(Vec2::new(-8., 2.));
+        ticks(w, 140);
+        w.get_mut::<PlanePos>(pilot).unwrap().set(Vec2::new(-4., 4.));
+        ticks(w, 170);
+        let g = w.get::<Guardian>(boss).unwrap();
+        assert!(g.memory.warning && !g.open);
+        assert!(w.get::<InPlane>(boss).is_none());
+        w.get_mut::<PlanePos>(pilot).unwrap().set(Vec2::new(-12., 0.));
+        ticks(w, 90);
+        let g = w.get::<Guardian>(boss).unwrap();
+        assert!(g.open && w.get::<InPlane>(boss).is_some());
+        assert_eq!(g.memory.ghosts, [Some(Vec2::new(-4., 4.)), Some(Vec2::new(-8., -2.))]);
+        ticks(w, 270);
+        let g = w.get::<Guardian>(boss).unwrap();
+        assert_eq!(g.memory.ghosts, [Some(Vec2::new(-8., 2.)), Some(Vec2::new(-4., -4.))]);
+        restart_from_section(w, 4);
+        ticks(w, 4);
+        let g = w.query::<&Guardian>().single(w).unwrap();
+        assert!(!g.open && g.memory.trail.len() == 1 && g.memory.ghosts == [None; 2]);
     }
 
     #[test]

@@ -147,6 +147,12 @@ fn capture_menu(
 }
 
 fn auto_start(world: &mut World) {
+    if let Ok(name) = std::env::var("SPACESHOOTER_CAPTURE_SHIP")
+        && let Some(ship) = crate::fleet::Ship::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(&name))
+        && world.resource::<crate::fleet::Ship>() != &ship
+    {
+        world.insert_resource(ship);
+    }
     if menu_delay().is_some() {
         return;
     }

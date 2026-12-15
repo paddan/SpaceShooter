@@ -17,6 +17,7 @@ pub mod level;
 pub mod mechanics;
 pub mod playtest;
 pub mod player;
+pub mod fleet;
 pub mod render;
 pub mod state;
 pub mod tactics;

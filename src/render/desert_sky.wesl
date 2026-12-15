@@ -1,3 +1,4 @@
+import bevy_pbr::render::mesh_view_bindings as view_bindings;
 import bevy_pbr::render::forward_io::VertexOutput;
 
 struct Sky {
@@ -147,6 +148,34 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let fork_x = 0.28*sin(floor(t*0.1321+0.5)*7.3) + 0.14*p.y + 0.05*noise(p*84.0);
         let strike = exp(-abs(p.x-fork_x)*630.0);
         color = mix(color,anvil,0.92) + vec3<f32>(0.51,0.72,1.0)*flash*(0.17*front+strike*3.0);
+    }
+    if sky.palette.z > 0.0 {
+        // The surface sweeps above the cockpit. Refraction drives the shafts
+        // from the same drifting field as the luminous underside of the waves.
+        let line = mix(-0.23,0.42,sky.palette.z) + 0.015*sin(p.x*32.0+t*2.7)+0.011*detail;
+        let depth = line-p.y;
+        let shaft_x = p.x + 0.32*p.y + 0.012*sin(t*0.52+p.y*8.0);
+        let bands = clouds(vec2<f32>(shaft_x*22.0+t*0.24,2.1+t*0.26));
+        let caustic = clouds(vec2<f32>(p.x*28.0+t*0.68,depth*120.0+t*0.33));
+        let shafts = pow(smoothstep(0.25,0.88,bands),2.0);
+        let light = exp(-max(0.0,depth)*5.7)*(1.0-0.7*sky.palette.w);
+        let sea = mix(vec3<f32>(0.002,0.014,0.054),vec3<f32>(0.017,0.009,0.061),sky.palette.w)
+            + light*vec3<f32>(0.058,0.72,0.81)*(0.58+1.6*shafts+0.21*caustic)
+            + vec3<f32>(0.22,0.82,0.9)*exp(-abs(depth)*48.0)*(0.4+caustic);
+        // Foreshorten the wave field towards the far edge of the surface.
+        let viewport = view_bindings::view.viewport;
+        let v = (in.position.y-viewport.y)/viewport.w + 0.012*sin(p.x*24.0+t);
+        let height_below = max(0.032,0.24-v);
+        let uv = vec2<f32>(p.x*5.2+t*0.24,1.04)/height_below;
+        let ripple = noise(uv + vec2<f32>(t*0.6,-t*0.77));
+        let wave = clouds(uv*0.51 + vec2<f32>(ripple*1.7,t*0.8));
+        let lace = 1.0-smoothstep(0.005,0.068,abs(wave-0.53));
+        let sparkle = smoothstep(0.58,0.81,wave)*smoothstep(0.39,0.8,ripple);
+        let sheen = (1.0-smoothstep(0.045,0.205,v))*smoothstep(0.82,1.0,sky.palette.z)
+            * (1.0-0.68*sky.palette.w);
+        let reflection = vec3<f32>(0.018,0.48,0.59)*(wave+0.38*shafts)
+            + vec3<f32>(0.43,0.96,1.0)*(lace*0.57+sparkle*2.7);
+        color = mix(color,sea+reflection*sheen,smoothstep(-0.012,0.008,depth));
     }
     return vec4<f32>(color, 1.0);
 }

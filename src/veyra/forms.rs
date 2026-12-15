@@ -10,6 +10,7 @@ use std::f32::consts::{PI, TAU};
 pub(crate) mod frontier;
 pub(super) mod labyrinth;
 pub(super) mod ocean;
+pub(super) mod abyss;
 type Pigment = [f32; 3];
 const INK: Pigment = [0.009, 0.009, 0.035];
 const BLUE: Pigment = [0.052, 0.075, 0.19];
@@ -707,8 +708,11 @@ impl DefenderModels {
             .chain(frontier::NAMES)
             .chain(labyrinth::NAMES)
             .chain(ocean::NAMES)
+            .chain(abyss::NAMES)
             .map(|name| {
-                let (body, fins) = if ocean::NAMES.contains(&name) {
+                let (body, fins) = if abyss::NAMES.contains(&name) {
+                    abyss::creature(name)
+                } else if ocean::NAMES.contains(&name) {
                     ocean::creature(name)
                 } else if labyrinth::NAMES.contains(&name) {
                     labyrinth::creature(name)
@@ -727,6 +731,7 @@ impl DefenderModels {
             return false;
         };
         let spin = match name {
+            "saw_star" => -4.1,
             "urchin" => 2.4,
             "facet" => 3.8,
             "orbit_wheel" => -4.7,
