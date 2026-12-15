@@ -19,8 +19,8 @@
 use crate::level::biome::{Biome, BiomeMap};
 use std::collections::{HashMap, HashSet};
 
-use bevy::asset::AssetId;
-use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
+use bevy::asset::{AssetId, RenderAssetUsages};
+use bevy::gltf::{GltfAssetLabel, GltfLoaderSettings, GltfMaterialName};
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldInstanceReady};
 
@@ -110,8 +110,15 @@ impl ModelLibrary {
         let mut models = HashMap::new();
         for &name in &ALL_MODELS {
             if std::path::Path::new(&model_file_path(name)).is_file() {
-                let handle =
-                    asset_server.load(GltfAssetLabel::Scene(0).from_asset(model_path(name)));
+                // Nothing reads model meshes or textures on the CPU, so keep
+                // them on the GPU only instead of a second copy in RAM.
+                let handle = asset_server
+                    .load_builder()
+                    .with_settings(|settings: &mut GltfLoaderSettings| {
+                        settings.load_meshes = RenderAssetUsages::RENDER_WORLD;
+                        settings.load_materials = RenderAssetUsages::RENDER_WORLD;
+                    })
+                    .load(GltfAssetLabel::Scene(0).from_asset(model_path(name)));
                 models.insert(name, handle);
             }
         }

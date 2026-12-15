@@ -13,6 +13,7 @@ use crate::mechanics::lives::reset_run;
 use crate::mechanics::score::HighScore;
 use crate::mechanics::difficulty::Difficulty;
 use crate::fleet::Ship;
+use crate::render::graphics::GraphicsSettings;
 use crate::state::AppState;
 
 mod hangar;
@@ -32,16 +33,20 @@ enum MenuChoice {
     Level,
     Difficulty,
     Ship,
+    Graphics,
+    Resolution,
     Ai,
     Quit,
 }
 
 impl MenuChoice {
-    const ORDER: [MenuChoice; 6] = [
+    const ORDER: [MenuChoice; 8] = [
         MenuChoice::Start,
         MenuChoice::Level,
         MenuChoice::Difficulty,
         MenuChoice::Ship,
+        MenuChoice::Graphics,
+        MenuChoice::Resolution,
         MenuChoice::Ai,
         MenuChoice::Quit,
     ];
@@ -94,6 +99,22 @@ fn difficulty_text(difficulty: Difficulty, button: bool) -> String {
     }
 }
 
+/// Text that shows one graphics setting on its button.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum GraphicsName {
+    Quality,
+    Resolution,
+}
+
+impl GraphicsName {
+    fn text(self, settings: GraphicsSettings) -> String {
+        match self {
+            Self::Quality => format!("Graphics   <  {}  >", settings.quality.name()),
+            Self::Resolution => format!("Resolution   <  {}  >", settings.scale.name()),
+        }
+    }
+}
+
 fn level_text(level: ChosenLevel, button: bool) -> String {
     if button {
         format!("Level   <  {}  >", level.name())
@@ -132,6 +153,7 @@ fn spawn_menu(
     board: Res<crate::mechanics::leaderboard::Leaderboard>,
     level: Res<ChosenLevel>,
     difficulty: Res<Difficulty>,
+    graphics: Res<GraphicsSettings>,
 ) {
     let level = *level;
     *selection = MenuSelection::default();
@@ -207,6 +229,8 @@ fn spawn_menu(
                             (MenuChoice::Level, level_text(level, true)),
                             (MenuChoice::Difficulty, difficulty_text(*difficulty, true)),
                             (MenuChoice::Ship, hangar::Caption::Button.line(*ship)),
+                            (MenuChoice::Graphics, GraphicsName::Quality.text(*graphics)),
+                            (MenuChoice::Resolution, GraphicsName::Resolution.text(*graphics)),
                             (MenuChoice::Ai, "AI pilot".to_string()),
                             (MenuChoice::Quit, "Quit".to_string()),
                         ] {
@@ -232,6 +256,10 @@ fn spawn_menu(
                                 button.with_child((label(title, 19.0, TEXT), LevelName { button: true }));
                             } else if choice == MenuChoice::Difficulty {
                                 button.with_child((label(title, 19.0, TEXT), DifficultyName { button: true }));
+                            } else if choice == MenuChoice::Graphics {
+                                button.with_child((label(title, 19.0, TEXT), GraphicsName::Quality));
+                            } else if choice == MenuChoice::Resolution {
+                                button.with_child((label(title, 19.0, TEXT), GraphicsName::Resolution));
                             } else {
                                 button.with_child(label(title, 19.0, TEXT));
                             }
@@ -286,6 +314,7 @@ fn menu_input(
     mut level: ResMut<ChosenLevel>,
     mut ship: ResMut<Ship>,
     mut difficulty: ResMut<Difficulty>,
+    mut graphics: ResMut<GraphicsSettings>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut sound: MessageWriter<SoundCue>,
@@ -321,6 +350,8 @@ fn menu_input(
     let mut harder = if selection.active == MenuChoice::Difficulty { horizontal } else { 0 };
 
     let mut cycle = if selection.active == MenuChoice::Ship { horizontal } else { 0 };
+    let mut quality = if selection.active == MenuChoice::Graphics { horizontal } else { 0 };
+    let mut scale = if selection.active == MenuChoice::Resolution { horizontal } else { 0 };
     let mut selected = false;
     let select = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
         || gamepads
@@ -338,6 +369,8 @@ fn menu_input(
             MenuChoice::Level => step += 1,
             MenuChoice::Ship => cycle += 1,
             MenuChoice::Difficulty => harder += 1,
+            MenuChoice::Graphics => quality += 1,
+            MenuChoice::Resolution => scale += 1,
             MenuChoice::Ai => ai.show(session.is_some()),
             MenuChoice::Quit => {
                 exit.write(AppExit::Success);
@@ -348,6 +381,13 @@ fn menu_input(
     if cycle != 0 {
         if !selected { sound.write(SoundCue::Menu); }
         *ship = ship.moved(cycle);
+    }
+    if quality != 0 || scale != 0 {
+        if !selected {
+            sound.write(SoundCue::Menu);
+        }
+        graphics.quality = graphics.quality.moved(quality);
+        graphics.scale = graphics.scale.moved(scale);
     }
     if harder != 0 {
         if !selected {
@@ -372,6 +412,19 @@ fn show_difficulty(difficulty: Res<Difficulty>, mut texts: Query<(&DifficultyNam
     }
     for (name, mut text) in &mut texts {
         let wanted = difficulty_text(*difficulty, name.button);
+        if text.0 != wanted {
+            text.0 = wanted;
+        }
+    }
+}
+
+/// Keeps the graphics buttons in step with the settings.
+fn show_graphics(graphics: Res<GraphicsSettings>, mut texts: Query<(&GraphicsName, &mut Text)>) {
+    if !graphics.is_changed() {
+        return;
+    }
+    for (name, mut text) in &mut texts {
+        let wanted = name.text(*graphics);
         if text.0 != wanted {
             text.0 = wanted;
         }
@@ -436,7 +489,7 @@ impl Plugin for MenuPlugin {
             .add_systems(OnExit(AppState::Menu), despawn_menu)
             .add_systems(
                 Update,
-                (menu_input, style_buttons, show_chosen_level, show_difficulty, hangar::refresh).chain()
+                (menu_input, style_buttons, show_chosen_level, show_difficulty, show_graphics, hangar::refresh).chain()
                     .run_if(in_state(AppState::Menu)),
             );
     }
@@ -567,6 +620,39 @@ mod tests {
         press(&mut app, MenuChoice::Level);
         assert_eq!(*app.world().resource::<ChosenLevel>(), ChosenLevel(0));
         assert_eq!(app.world().resource::<crate::level::data::LevelData>().name, "Desert");
+    }
+
+    #[test]
+    fn the_graphics_buttons_cycle_quality_and_resolution() {
+        use crate::render::graphics::{Quality, RenderScale};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.update();
+        let press = |app: &mut App, wanted: MenuChoice| {
+            let world = app.world_mut();
+            let (button, _) = world
+                .query::<(Entity, &MenuChoice)>()
+                .iter(world)
+                .find(|(_, choice)| **choice == wanted)
+                .unwrap();
+            world.trigger(Activate { entity: button });
+            app.update();
+            app.update();
+        };
+        press(&mut app, MenuChoice::Graphics);
+        press(&mut app, MenuChoice::Resolution);
+        let settings = *app.world().resource::<GraphicsSettings>();
+        assert_eq!(settings.quality, Quality::Balanced);
+        assert_eq!(settings.scale, RenderScale::ThreeQuarters);
+        let world = app.world_mut();
+        let texts: Vec<String> = world
+            .query_filtered::<&Text, With<GraphicsName>>()
+            .iter(world)
+            .map(|t| t.0.clone())
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("BALANCED")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("75%")), "{texts:?}");
     }
 
     #[test]

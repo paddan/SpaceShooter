@@ -8,6 +8,7 @@ pub mod weapons;
 
 use std::f32::consts::{PI, TAU};
 
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::time::Fixed;
 use leafwing_input_manager::prelude::ActionState;
@@ -396,11 +397,15 @@ fn spawn_bullet_with(
         transform,
         Mesh3d(handles.core_mesh.clone()),
         MeshMaterial3d(handles.core_material.clone()),
+        // The glowing core and halo emit light; a dark shadow under them
+        // would be wrong and costs a draw in every shadow cascade.
+        NotShadowCaster,
     ));
     bullet.with_child((
         Mesh3d(glow_mesh.clone()),
         MeshMaterial3d(handles.glow_material.clone()),
         handles.glow_transform,
+        NotShadowCaster,
     ));
     if let Some(body) = &handles.body_mesh {
         bullet.with_child((

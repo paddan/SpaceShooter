@@ -426,6 +426,7 @@ pub fn setup_terrain_materials(
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.sampler = repeat_sampler();
+            settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
         })
         .load("textures/savanna/grass_ground_diff_2k.jpg");
     let sand = ground.add(TerrainMaterial {
@@ -476,6 +477,7 @@ fn terrain_material(
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.sampler = repeat_sampler();
+            settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
         })
         .load(format!("{stem}_diff_2k.jpg"));
     let normal = load_linear(asset_server, format!("{stem}_nor_gl_2k.jpg"));
@@ -499,6 +501,7 @@ fn load_linear(asset_server: &AssetServer, path: String) -> Handle<Image> {
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.is_srgb = false;
             settings.sampler = repeat_sampler();
+            settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
         })
         .load(path)
 }

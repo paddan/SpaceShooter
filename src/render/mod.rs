@@ -7,6 +7,7 @@
 
 pub mod capture;
 pub mod enemy_motion;
+pub mod graphics;
 pub mod ground_dust;
 mod desert_sky;
 pub mod heat_haze;

@@ -231,16 +231,18 @@ fn mouse_controls_player(
             ) else {
                 return;
             };
-            let cursor = (viewport + delta).clamp(bounds.min, bounds.max);
+            let scale = crate::render::graphics::window_to_viewport(camera, window);
+            let cursor = (viewport + delta * scale).clamp(bounds.min, bounds.max);
             cursor_to_playfield(camera, transform, cursor)
                 .map_or(anchor, |target| target.clamp(-limit, limit))
         };
         // Leash the pointer to the ship so a backlog never builds up.
         (pos.curr + (target - pos.curr).clamp_length_max(MOUSE_LEASH)).clamp(-limit, limit)
     } else {
+        let scale = crate::render::graphics::window_to_viewport(camera, window);
         let Some(target) = window
             .cursor_position()
-            .and_then(|cursor| cursor_to_playfield(camera, transform, cursor))
+            .and_then(|cursor| cursor_to_playfield(camera, transform, cursor * scale))
         else {
             return;
         };

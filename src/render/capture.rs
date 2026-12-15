@@ -295,6 +295,54 @@ fn take_screenshots(
     }
 }
 
+/// Turns off the render features named in `SPACESHOOTER_PERF_OFF`
+/// (comma-separated: msaa, bloom, atmos, shadow, haze, fog) to measure what
+/// each one costs.
+fn perf_ablation(
+    mut commands: Commands,
+    cameras: Query<Entity, With<crate::render::scene::SceneCamera>>,
+    atmospheres: Query<Entity, With<bevy::light::Atmosphere>>,
+    mut lights: Query<&mut DirectionalLight>,
+) {
+    let Ok(list) = std::env::var("SPACESHOOTER_PERF_OFF") else {
+        return;
+    };
+    let off = |name: &str| list.split(',').any(|item| item.trim() == name);
+    for camera in &cameras {
+        let mut camera = commands.entity(camera);
+        if off("msaa") {
+            camera.insert(bevy::render::view::Msaa::Off);
+        }
+        if off("bloom") {
+            camera.remove::<bevy::post_process::bloom::Bloom>();
+        }
+        if off("haze") {
+            camera.remove::<crate::render::heat_haze::HeatHaze>();
+        }
+        if off("fog") {
+            camera.remove::<bevy::pbr::DistanceFog>();
+        }
+        if off("atmos") {
+            camera.remove::<(
+                bevy::pbr::AtmosphereSettings,
+                bevy::light::AtmosphereEnvironmentMapLight,
+            )>();
+        }
+    }
+    if off("atmos") {
+        for atmosphere in &atmospheres {
+            commands.entity(atmosphere).remove::<bevy::light::Atmosphere>();
+        }
+    }
+    if off("shadow") {
+        for mut light in &mut lights {
+            if light.shadow_maps_enabled {
+                light.shadow_maps_enabled = false;
+            }
+        }
+    }
+}
+
 /// TEMPORARY: automated visual-check screenshots. No-op unless the environment
 /// variable is set.
 pub struct CapturePlugin;
@@ -310,7 +358,19 @@ impl Plugin for CapturePlugin {
             app.add_plugins((
                 bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
                 bevy::diagnostic::LogDiagnosticsPlugin::default(),
-            ));
+            ))
+            // The window opens unfocused; keep it at full speed anyway.
+            .insert_resource(bevy::winit::WinitSettings {
+                focused_mode: bevy::winit::UpdateMode::Continuous,
+                unfocused_mode: bevy::winit::UpdateMode::Continuous,
+            })
+            .add_systems(Update, perf_ablation)
+            // Measure headroom, not the display's refresh rate.
+            .add_systems(Startup, |mut windows: Query<&mut Window>| {
+                for mut window in &mut windows {
+                    window.present_mode = bevy::window::PresentMode::AutoNoVsync;
+                }
+            });
         }
         app.insert_resource(CaptureState {
             times: capture_times(),

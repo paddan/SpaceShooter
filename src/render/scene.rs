@@ -523,6 +523,15 @@ fn setup_scene(
             ..default()
         },
         SunDisk::EARTH,
+        // The playfield sits ~34 m from the camera, so Bevy's default first
+        // cascade (0-10 m) holds nothing. Two cascades fitted to the scene
+        // give the same shadows with half the shadow passes.
+        bevy::light::CascadeShadowConfig::from(bevy::light::CascadeShadowConfigBuilder {
+            num_cascades: 2,
+            first_cascade_far_bound: 50.0,
+            maximum_distance: 150.0,
+            ..default()
+        }),
         sun_transform(12.0),
     ));
 
@@ -724,6 +733,7 @@ impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             DesertSkyPlugin,
+            super::graphics::GraphicsPlugin,
             super::terrain_blend::TerrainBlendPlugin,
             super::weather::WeatherPlugin,
             super::ground_dust::GroundDustPlugin,

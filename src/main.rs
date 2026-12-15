@@ -18,6 +18,8 @@ fn main() {
                 // Queue only one frame ahead of the GPU, so a click shows up
                 // on screen a frame sooner.
                 desired_maximum_frame_latency: std::num::NonZeroU32::new(1),
+                // Automated capture runs open behind the user's work.
+                focused: !space_shooter::render::capture::enabled(),
                 ..default()
             }),
             ..default()

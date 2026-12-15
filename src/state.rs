@@ -33,8 +33,9 @@ pub(crate) fn capture_cursor(
     session: Option<Res<crate::playtest::Session>>,
     flight: Option<Res<crate::ui::ai::Flight>>,
 ) {
-    // Keep the pointer free while a session or the AI pilot flies.
-    if session.is_some() || flight.is_some() {
+    // Keep the pointer free while a session, the AI pilot or an automated
+    // capture run flies.
+    if session.is_some() || flight.is_some() || crate::render::capture::enabled() {
         return;
     }
     for (mut window, mut cursor) in &mut windows {

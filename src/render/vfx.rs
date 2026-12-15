@@ -1147,7 +1147,7 @@ fn spawn_event_effects(
                 .with_scale(Vec3::splat(1e-3)),
         ));
         if let (Some(mesh), Some(material)) = (vfx.ring_mesh.clone(), material) {
-            ring.insert((Mesh3d(mesh), MeshMaterial3d(material)));
+            ring.insert((Mesh3d(mesh), MeshMaterial3d(material), bevy::light::NotShadowCaster));
         }
     }
 
@@ -1236,7 +1236,7 @@ fn flash_on_damage(
             ChildOf(damage.entity),
         ));
         if let (Some(mesh), Some(material)) = (vfx.flash_mesh.clone(), vfx.flash_material.clone()) {
-            flash.insert((Mesh3d(mesh), MeshMaterial3d(material)));
+            flash.insert((Mesh3d(mesh), MeshMaterial3d(material), bevy::light::NotShadowCaster));
         }
     }
 }
