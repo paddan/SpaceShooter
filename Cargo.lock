@@ -5293,7 +5293,7 @@ dependencies = [
 
 [[package]]
 name = "space_shooter"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bevy",
  "bevy_hanabi",
