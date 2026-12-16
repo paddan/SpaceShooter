@@ -705,7 +705,7 @@ fn enemy_fire(
     level: Option<Res<crate::level::timeline::CurrentLevel>>,
     assets: Res<BulletAssets>,
     mut commands: Commands,
-    mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos, Option<&Leash>), With<InPlane>>,
+    mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos, &Collider, Option<&Leash>), With<InPlane>>,
     players: Query<&PlanePos, With<Player>>,
     wingmen: Query<&PlanePos, With<crate::mechanics::wingmen::Wingman>>,
     difficulty: Option<Res<crate::mechanics::difficulty::Difficulty>>,
@@ -725,7 +725,7 @@ fn enemy_fire(
     let pace = difficulty.map_or(1.0, |d| d.fire_interval());
     let repeat = pace * level.map_or(1., |l| l.repeat_interval());
 
-    for (mut enemy, behaviour, pos, leash) in &mut enemies {
+    for (mut enemy, behaviour, pos, collider, leash) in &mut enemies {
         let Some(fire) = &behaviour.fire else {
             continue;
         };
@@ -737,7 +737,7 @@ fn enemy_fire(
         // Commanded enemies may wait for the volley beat, never fire earlier.
         let commanded = leash.and(orders.as_deref()).map(|o| &o.0);
         if let Some(o) = commanded
-            && crate::enemy_ai::fire::hold_shot(enemy.age, due, o.volley, beat)
+            && crate::enemy_ai::fire::hold_shot(enemy.age, due, o.volley, beat, pos.curr.x, collider.radius)
         {
             continue;
         }

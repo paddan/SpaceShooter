@@ -1,6 +1,7 @@
 //! Fire control for commanded enemies: shots are only ever delayed (so that
 //! a volley leaves on one beat), and may lead the target.
 use super::VOLLEY_BEAT;
+use crate::core::PLAY_HALF_W;
 use bevy::prelude::*;
 
 /// Time since the commander started, and whether this tick crossed a beat.
@@ -30,9 +31,10 @@ pub(crate) fn drop_clock(mut commands: Commands, clock: Option<Res<VolleyClock>>
 }
 
 /// True while a due shot should wait for the next beat: never longer than
-/// `VOLLEY_BEAT` past its due time.
-pub(crate) fn hold_shot(age: f32, due: f32, volley: bool, beat: bool) -> bool {
-    volley && !beat && age < due + VOLLEY_BEAT
+/// `VOLLEY_BEAT` past its due time, and never when the enemy is at the left
+/// edge of the field (a held shot could leave from outside it).
+pub(crate) fn hold_shot(age: f32, due: f32, volley: bool, beat: bool, x: f32, radius: f32) -> bool {
+    volley && !beat && age < due + VOLLEY_BEAT && x >= -PLAY_HALF_W + radius
 }
 
 /// Where to aim so that a shot of `shot_speed` meets a target moving at
@@ -58,10 +60,12 @@ mod tests {
 
     #[test]
     fn volleys_hold_a_shot_at_most_one_beat() {
-        assert!(hold_shot(2.0, 2.0, true, false));
-        assert!(!hold_shot(2.0, 2.0, true, true));
-        assert!(!hold_shot(3.0, 2.0, true, false), "never longer than VOLLEY_BEAT");
-        assert!(!hold_shot(2.0, 2.0, false, false));
+        assert!(hold_shot(2.0, 2.0, true, false, 5., 0.5));
+        assert!(!hold_shot(2.0, 2.0, true, true, 5., 0.5));
+        assert!(!hold_shot(3.0, 2.0, true, false, 5., 0.5), "never longer than VOLLEY_BEAT");
+        assert!(!hold_shot(2.0, 2.0, false, false, 5., 0.5));
+        assert!(!hold_shot(2.0, 2.0, true, false, -PLAY_HALF_W + 0.4, 0.5), "left of the field: on time");
+        assert!(hold_shot(2.0, 2.0, true, false, -PLAY_HALF_W + 0.5, 0.5));
     }
 
     #[test]
@@ -138,6 +142,31 @@ mod tests {
             }
         }
         (fired, last.to_vec())
+    }
+
+    #[test]
+    fn an_enemy_at_the_left_edge_fires_on_time_despite_volleys() {
+        use crate::core::PLAY_HALF_W;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.world_mut().resource_mut::<NextState<AppState>>().set(AppState::Playing);
+        app.update();
+        let ship = app.world_mut().query_filtered::<Entity, With<Player>>().single(app.world()).unwrap();
+        app.world_mut().entity_mut(ship).insert(crate::combat::Invulnerable { secs: 100. });
+        app.world_mut().get_mut::<PlanePos>(ship).unwrap().set(Vec2::new(0., 8.));
+        app.insert_resource(EnemyOrders(Orders { volley: true, ..Orders::default() }));
+        let def = drone(0.2);
+        let at = Vec2::new(-PLAY_HALF_W + 0.1, -3.);
+        let enemy = app
+            .world_mut()
+            .run_system_once(move |mut commands: Commands| spawn_enemy(&mut commands, "test", &def, at))
+            .unwrap();
+        // Inside the field the shot waits for the beat; here it leaves on time.
+        for _ in 0..(0.3 / STEP) as usize {
+            tick(&mut app);
+        }
+        assert_eq!(app.world().get::<Enemy>(enemy).unwrap().shots, 1, "fired on time, not held");
     }
 
     #[test]

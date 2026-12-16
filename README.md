@@ -216,16 +216,16 @@ After an invalid reply or a 30-second timeout the enemies fall back to their
 scripts, and the game retries after five seconds. Press **R** to retry
 sooner. The line `ENEMY AI  <profile>   /   N orders   /   <status>` at the
 bottom right shows what the commander is doing. Runs against a commander
-appear on the leaderboard as `Player vs <profile>` and never set the manual
-high score.
+appear on the leaderboard as `Player vs <profile>`, or `<pilot profile> vs
+<profile>` when the AI pilot flies, and never set the manual high score.
 
 ### Leaderboard and saved data
 
 Every run that ends in game over or victory joins one leaderboard, ranked by
 score. Manual runs are listed as `Player`, AI runs by profile name and MCP
-sessions as `MCP pilot`. Runs against an enemy commander add `vs <profile>`. The title screen shows the top five, and the end
-screen shows the run's rank with the top five. The game keeps the best 100
-runs.
+sessions as `MCP pilot`. Runs against an enemy commander add
+`vs <profile>`. The title screen shows the top five, and the end screen shows
+the run's rank with the top five. The game keeps the best 100 runs.
 
 Saved data lives in `~/.space_shooter/`: `highscore.ron`, `leaderboard.ron`
 and `ai-profiles.json`. On first start the game moves these files from the
