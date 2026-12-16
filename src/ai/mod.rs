@@ -1,6 +1,8 @@
 //! Model profiles and one tactical intent per inference. A local pilot flies in between.
+pub(crate) mod commander;
 pub(crate) mod conditions;
 mod memory;
+pub(crate) mod orders;
 pub(crate) mod pilot;
 mod rules;
 pub(crate) use memory::Memory;
@@ -385,19 +387,23 @@ pub(crate) fn list_models(p: &Profile, timeout: Duration) -> Result<Vec<String>,
     Ok(ids)
 }
 
-// Never interpolate credentials, raw responses or transport errors into UI/logs.
 pub(crate) fn decide(
     p: &Profile,
     mut snapshot: Value,
     timeout: Duration,
 ) -> Result<Intent, String> {
-    p.validate()?;
     for (field, limit) in [("enemies", 8), ("bullets", 12), ("pickups", 6), ("lasers", 4)] {
         if let Some(list) = snapshot[field].as_array_mut() {
             list.truncate(limit)
         }
     }
     // The pilot needs fine terrain; the tactician only needs its shape.
+    thin_terrain(&mut snapshot);
+    parse_intent(&request(p, system_prompt(), snapshot.to_string(), 600, timeout)?)
+}
+
+/// Keeps every fourth terrain row.
+pub(crate) fn thin_terrain(snapshot: &mut Value) {
     if let Some(rows) = snapshot["terrain"].as_array_mut() {
         let mut i = 0;
         rows.retain(|_| {
@@ -405,20 +411,32 @@ pub(crate) fn decide(
             i % 4 == 1
         });
     }
+}
+
+/// One model call: `system` and `user` go out through the profile's provider
+/// and the reply text comes back. Callers parse it.
+// Never interpolate credentials, raw responses or transport errors into UI/logs.
+pub(crate) fn request(
+    p: &Profile,
+    system: &str,
+    user: String,
+    max_tokens: u32,
+    timeout: Duration,
+) -> Result<String, String> {
+    p.validate()?;
     let anthropic = p.provider == Provider::Anthropic;
     let route = if anthropic {
         "/messages"
     } else {
         "/chat/completions"
     };
-    let message = json!({"role":"user","content":snapshot.to_string()});
+    let message = json!({"role":"user","content":user});
     let mut body = if anthropic {
         // Mark the fixed system prompt cacheable. Anthropic ignores this below its minimum size.
-        let system =
-            json!([{"type":"text","text":system_prompt(),"cache_control":{"type":"ephemeral"}}]);
-        json!({"model":p.model,"system":system,"max_tokens":600,"messages":[message]})
+        let system = json!([{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}]);
+        json!({"model":p.model,"system":system,"max_tokens":max_tokens,"messages":[message]})
     } else {
-        json!({"model":p.model,"messages":[{"role":"system","content":system_prompt()},message],"stream":false})
+        json!({"model":p.model,"messages":[{"role":"system","content":system},message],"stream":false})
     };
     if p.provider == Provider::Omlx {
         body["max_tokens"] = json!(512);
@@ -439,7 +457,7 @@ pub(crate) fn decide(
     } else {
         result["choices"][0]["message"]["content"].as_str()
     };
-    parse_intent(text.ok_or("No text returned. Check model and provider.")?)
+    text.map(str::to_owned).ok_or_else(|| "No text returned. Check model and provider.".into())
 }
 
 #[cfg(test)]

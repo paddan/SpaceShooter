@@ -1,5 +1,5 @@
 //! Short rolling game context: the model's recent plans and what happened after each.
-use super::Intent;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 
@@ -39,8 +39,8 @@ fn round(v: f64) -> Value {
 
 impl Memory {
     /// Remembers a plan that takes effect at snapshot `now`.
-    pub fn record(&mut self, intent: &Intent, now: &Value) {
-        let mut plan = serde_json::to_value(intent).unwrap_or_default();
+    pub fn record(&mut self, plan: &impl Serialize, now: &Value) {
+        let mut plan = serde_json::to_value(plan).unwrap_or_default();
         if let Some(fields) = plan.as_object_mut() {
             fields.retain(|_, v| !v.is_null());
             // The current rules are in the request already; count them here.
@@ -80,6 +80,7 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::Intent;
 
     fn state(t: f64, score: u64, lives: u8) -> Value {
         json!({"time_s":t,"score":score,"lives":lives,"weapon_level":2,"graze":10.0,

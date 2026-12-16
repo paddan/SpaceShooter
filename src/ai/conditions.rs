@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::Intent;
 
@@ -53,14 +53,40 @@ pub(crate) struct Rule {
     pub then: serde_json::Map<String, Value>,
 }
 
+/// A plan the model returns, with rules laid over it while they hold. The
+/// pilot's `Intent` and the commander's `Orders` share one rule engine.
+pub(crate) trait Plan: Clone + Serialize {
+    /// This plan with `fields` laid over it. Rules are only read when `rules`.
+    fn patched(&self, fields: Map<String, Value>, rules: bool) -> Option<Self>;
+    fn rules(&self) -> &[Rule];
+    fn with_rules(self, rules: Vec<Rule>) -> Self;
+}
+
+impl Plan for Intent {
+    fn patched(&self, fields: Map<String, Value>, rules: bool) -> Option<Self> {
+        Intent::patched(self, fields, rules)
+    }
+    fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+    fn with_rules(mut self, rules: Vec<Rule>) -> Self {
+        self.rules = rules;
+        self
+    }
+}
+
 impl Rule {
-    /// Whether `rule` is a rule the pilot can use on top of `base`: its
+    /// Whether `rule` is a rule that can go on top of `base`: its
     /// condition reads and its overrides make a valid plan.
-    pub fn check(rule: &Value, base: &Intent) -> bool {
-        let Ok(rule) = serde_json::from_value::<Rule>(normalise(rule.clone())) else {
-            return false;
-        };
-        rule.when.len() <= 200 && parse(&rule.when).is_some() && base.patched(rule.then.clone(), false).is_some()
+    pub fn check<P: Plan>(rule: &Value, base: &P) -> bool {
+        Self::read(rule, base).is_some()
+    }
+
+    /// The rule in `rule` when it passes [`Rule::check`].
+    pub fn read<P: Plan>(rule: &Value, base: &P) -> Option<Rule> {
+        let rule = serde_json::from_value::<Rule>(normalise(rule.clone())).ok()?;
+        (rule.when.len() <= 200 && parse(&rule.when).is_some() && base.patched(rule.then.clone(), false).is_some())
+            .then_some(rule)
     }
 }
 
@@ -249,26 +275,30 @@ impl Facts {
     }
 }
 
+/// The plan to act on right now: the rules whose conditions hold, laid over
+/// `plan` in order, and their positions in its rules.
+pub(crate) fn resolve<P: Plan>(plan: &P, s: &Value) -> (P, Vec<usize>) {
+    if plan.rules().is_empty() {
+        return (plan.clone(), vec![]);
+    }
+    let facts = Facts::read(s);
+    let mut active = plan.clone();
+    let mut fired = vec![];
+    for (i, rule) in plan.rules().iter().enumerate() {
+        if parse(&rule.when).is_some_and(|condition| facts.met(&condition))
+            && let Some(next) = active.patched(rule.then.clone(), false)
+        {
+            active = next;
+            fired.push(i);
+        }
+    }
+    (active.with_rules(plan.rules().to_vec()), fired)
+}
+
 impl Intent {
-    /// The plan to fly right now: the rules whose conditions hold, laid over
-    /// this plan in order, and their positions in `rules`.
+    /// The plan to fly right now; see [`resolve`].
     pub fn resolve(&self, s: &Value) -> (Intent, Vec<usize>) {
-        if self.rules.is_empty() {
-            return (self.clone(), vec![]);
-        }
-        let facts = Facts::read(s);
-        let mut active = self.clone();
-        let mut fired = vec![];
-        for (i, rule) in self.rules.iter().enumerate() {
-            if parse(&rule.when).is_some_and(|condition| facts.met(&condition))
-                && let Some(next) = active.patched(rule.then.clone(), false)
-            {
-                active = next;
-                fired.push(i);
-            }
-        }
-        active.rules = self.rules.clone();
-        (active, fired)
+        resolve(self, s)
     }
 }
 
