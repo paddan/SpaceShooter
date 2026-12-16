@@ -110,6 +110,15 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    /// Opens the editor on a draft without touching the real profile file.
+    #[cfg(test)]
+    pub(super) fn open_for_test(&mut self, file: PathBuf, draft: Profile) {
+        self.open = true;
+        self.file = file;
+        self.draft = Some(draft);
+        self.redraw = true;
+    }
+
     pub fn show(&mut self, mcp: bool) {
         self.open = true;
         self.blocked = mcp;

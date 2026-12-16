@@ -104,13 +104,15 @@ impl Orders {
         Self::default().patched(fields, true)
     }
 
+    /// Index of the last assignment naming this enemy by id or kind, if any.
+    pub fn assignment_index(&self, id: &str, kind: &str) -> Option<usize> {
+        self.orders.iter().rposition(|a| a.who == id || a.who.eq_ignore_ascii_case(kind))
+    }
+
     /// The last assignment naming this enemy by id or kind, if any.
+    #[cfg(test)]
     pub fn order_for(&self, id: &str, kind: &str) -> Option<Order> {
-        self.orders
-            .iter()
-            .rev()
-            .find(|a| a.who == id || a.who.eq_ignore_ascii_case(kind))
-            .map(|a| a.order)
+        self.assignment_index(id, kind).map(|i| self.orders[i].order)
     }
 
     fn is_valid(&self) -> bool {

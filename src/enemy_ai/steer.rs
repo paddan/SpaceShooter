@@ -7,7 +7,7 @@ use crate::boss::{Boss, sandworm::BossPart};
 use crate::combat::{Bullet, Faction};
 use crate::core::{Collider, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::enemies::{Enemy, EnemyBehaviour, Leaper, PathDef, SwarmMember, path_pos};
-use crate::flock::{FlockMember, Scattered};
+use crate::flock::{FlockLeader, FlockMember, Scattered};
 use crate::hunters::{Locust, Poacher, Stooper};
 use crate::mechanics::wingmen::Wingman;
 use crate::player::Player;
@@ -52,13 +52,15 @@ pub(crate) fn wanted_offset(
     }
 }
 
-/// Moves `current` towards `wanted` by at most `LEASH_SPEED * dt`, then keeps
-/// it within `reach`.
+/// Moves `current` towards `wanted` (kept within `reach`) by at most
+/// `LEASH_SPEED * dt`. The result never exceeds `LEASH`; when `reach` drops
+/// below the current length the offset eases in at the capped speed.
 pub(crate) fn step_offset(current: Vec2, wanted: Vec2, reach: f32, dt: f32) -> Vec2 {
     let step = LEASH_SPEED * dt;
+    let wanted = wanted.clamp_length_max(reach);
     let to = wanted - current;
     let next = if to.length() <= step { wanted } else { current + to.normalize() * step };
-    next.clamp_length_max(reach)
+    next.clamp_length_max(reach.max(current.length()).min(LEASH))
 }
 
 /// The vertical direction (+1 up, -1 down) away from the first player shot
@@ -117,11 +119,18 @@ pub(crate) fn release_leashes(mut commands: Commands, leashed: Query<Entity, Wit
     }
 }
 
-/// The group an enemy moves with: its flock, its swarm wave or itself alone.
-pub(crate) fn group_of(entity: Entity, flock: Option<&FlockMember>, swarm: Option<&SwarmMember>) -> Group {
-    match (flock, swarm) {
-        (Some(member), _) => Group::Flock(member.flock),
-        (None, Some(SwarmMember(id))) => Group::Swarm(*id),
+/// The group an enemy moves with: its flock (leader or member), its swarm
+/// wave or itself alone.
+pub(crate) fn group_of(
+    entity: Entity,
+    flock: Option<&FlockMember>,
+    leader: Option<&FlockLeader>,
+    swarm: Option<&SwarmMember>,
+) -> Group {
+    match (flock, leader, swarm) {
+        (Some(member), _, _) => Group::Flock(member.flock),
+        (None, Some(leader), _) => Group::Flock(leader.0),
+        (None, None, Some(SwarmMember(id))) => Group::Swarm(*id),
         _ => Group::Solo(entity),
     }
 }
@@ -130,7 +139,8 @@ pub(crate) fn group_of(entity: Entity, flock: Option<&FlockMember>, swarm: Optio
 struct Crowd {
     sum: Vec2,
     count: f32,
-    order: Option<Order>,
+    /// The latest assignment (index in `orders`, order) over all members.
+    order: Option<(usize, Order)>,
     radius: f32,
 }
 
@@ -148,6 +158,7 @@ pub(crate) fn steer(
         &Collider,
         &mut Leash,
         Option<&FlockMember>,
+        Option<&FlockLeader>,
         Option<&SwarmMember>,
     )>,
 ) {
@@ -162,14 +173,16 @@ pub(crate) fn steer(
         .map(|(bullet, pos)| (pos.curr, bullet.vel))
         .collect();
     let mut crowds: HashMap<Group, Crowd> = HashMap::new();
-    for (entity, enemy, behaviour, collider, _, flock, swarm) in &enemies {
-        let crowd = crowds.entry(group_of(entity, flock, swarm)).or_default();
+    for (entity, enemy, behaviour, collider, _, flock, leader, swarm) in &enemies {
+        let crowd = crowds.entry(group_of(entity, flock, leader, swarm)).or_default();
         // `advance_enemies` ages the enemy right after this runs.
         crowd.sum += path_pos(&behaviour.path, enemy.spawn, enemy.age + dt).0;
         crowd.count += 1.;
         crowd.radius = crowd.radius.max(collider.radius);
-        if crowd.order.is_none() {
-            crowd.order = orders.order_for(&entity.to_bits().to_string(), &enemy.def_id);
+        if let Some(i) = orders.assignment_index(&entity.to_bits().to_string(), &enemy.def_id)
+            && crowd.order.is_none_or(|(latest, _)| i > latest)
+        {
+            crowd.order = Some((i, orders.orders[i].order));
         }
     }
 
@@ -177,7 +190,7 @@ pub(crate) fn steer(
         .into_iter()
         .map(|(group, crowd)| {
             let anchor = crowd.sum / crowd.count;
-            let order = crowd.order.unwrap_or(orders.default);
+            let order = crowd.order.map_or(orders.default, |(_, order)| order);
             let dodging = matches!(order, Order::Hold | Order::Evade)
                 .then(|| dodge(anchor, crowd.radius, &shots))
                 .flatten();
@@ -191,8 +204,8 @@ pub(crate) fn steer(
         })
         .collect();
 
-    for (entity, _, _, _, mut leash, flock, swarm) in &mut enemies {
-        let goal = wanted[&group_of(entity, flock, swarm)];
+    for (entity, _, _, _, mut leash, flock, leader, swarm) in &mut enemies {
+        let goal = wanted[&group_of(entity, flock, leader, swarm)];
         leash.offset = step_offset(leash.offset, goal, reach, dt);
     }
 }
@@ -213,6 +226,35 @@ mod tests {
         let one = step_offset(Vec2::ZERO, Vec2::new(0., 3.), LEASH, 1. / 120.);
         assert!((one.length() - LEASH_SPEED / 120.).abs() < 1e-5);
         assert_eq!(step_offset(Vec2::new(1., 0.), Vec2::new(1., 0.), LEASH, 0.1), Vec2::new(1., 0.));
+    }
+
+    #[test]
+    fn lowering_aggression_eases_offsets_in() {
+        let dt = 1. / 120.;
+        let reach = LEASH * 0.5;
+        let mut o = Vec2::new(LEASH, 0.);
+        let mut t = 0.;
+        while t < 0.3 + 1e-3 {
+            let next = step_offset(o, Vec2::new(LEASH, 0.), reach, dt);
+            assert!(next.distance(o) <= LEASH_SPEED * dt + 1e-5, "{o:?} -> {next:?}");
+            assert!(next.length() <= LEASH + 1e-5);
+            o = next;
+            t += dt;
+        }
+        assert!(o.length() <= reach + 1e-4, "{o:?}");
+    }
+
+    #[test]
+    fn a_group_takes_the_latest_assignment_of_any_member() {
+        use crate::ai::orders::Assignment;
+        let a = |who: &str, order| Assignment { who: who.into(), order };
+        let orders = Orders {
+            orders: vec![a("flyer", Order::Hold), a("7", Order::Press), a("leader", Order::Evade)],
+            ..Orders::default()
+        };
+        assert_eq!(orders.assignment_index("7", "flyer"), Some(1));
+        assert_eq!(orders.assignment_index("8", "Leader"), Some(2));
+        assert_eq!(orders.assignment_index("9", "other"), None);
     }
 
     #[test]
@@ -343,6 +385,10 @@ mod tests {
             spawn(&mut app, EnemyDef { leap: Some(crate::enemies::LeapDef { reach: 2., height: 2., secs: 1., cooldown: 1. }), ..def(straight()) }, at),
             spawn(&mut app, def(PathDef::Ground { speed: 1. }), at),
         ];
+        set_pieces.push(spawn(&mut app, def(PathDef::Submerge { speed: 1. }), at));
+        let part = spawn(&mut app, def(straight()), at);
+        app.world_mut().entity_mut(part).insert(BossPart);
+        set_pieces.push(part);
         let scripted = spawn(&mut app, def(straight()), at);
         app.world_mut().entity_mut(scripted).insert(Scripted);
         let boss = spawn(&mut app, def(straight()), at);
@@ -396,6 +442,57 @@ mod tests {
         tick(&mut app);
         let first = app.world().get::<Leash>(late).unwrap().offset;
         assert!(first.length() <= LEASH_SPEED * STEP * 2. + 1e-4, "no jump on joining: {first:?}");
+    }
+
+    fn spawn_as(app: &mut App, kind: &'static str, at: Vec2) -> Entity {
+        let def = def(straight());
+        app.world_mut()
+            .run_system_once(move |mut commands: Commands| spawn_enemy(&mut commands, kind, &def, at))
+            .unwrap()
+    }
+
+    /// A leader of its own kind plus two members, all from the same swarm wave.
+    fn vee(app: &mut App) -> Vec<Entity> {
+        let leader = spawn_as(app, "leader", Vec2::new(8., 0.));
+        app.world_mut().entity_mut(leader).insert((FlockLeader(7), SwarmMember(2)));
+        let mut all = vec![leader];
+        for y in [1., -1.] {
+            let m = spawn_as(app, "flyer", Vec2::new(9., y));
+            app.world_mut().entity_mut(m).insert((FlockMember { flock: 7, seed: y }, SwarmMember(2)));
+            all.push(m);
+        }
+        all
+    }
+
+    fn assert_one_offset(app: &mut App, flock: &[Entity]) {
+        for _ in 0..120 {
+            tick(app);
+        }
+        let offsets: Vec<Vec2> = flock.iter().map(|e| app.world().get::<Leash>(*e).unwrap().offset).collect();
+        assert!(offsets[0].length() > 0.5, "the flock moved: {offsets:?}");
+        assert!(offsets.iter().all(|o| o.distance(offsets[0]) < 0.05), "{offsets:?}");
+    }
+
+    #[test]
+    fn a_leader_moves_with_its_flock_under_pincer() {
+        let mut app = app(Orders { default: Order::Pincer, aggression: 1., ..Orders::default() });
+        put_ship(&mut app, Vec2::new(-10., 2.));
+        let flock = vee(&mut app);
+        assert_one_offset(&mut app, &flock);
+    }
+
+    #[test]
+    fn a_leader_named_by_kind_takes_its_flock_along() {
+        use crate::ai::orders::Assignment;
+        let orders = Orders {
+            orders: vec![Assignment { who: "leader".into(), order: Order::Press }],
+            aggression: 1.,
+            ..Orders::default()
+        };
+        let mut app = app(orders);
+        put_ship(&mut app, Vec2::new(-10., 2.));
+        let flock = vee(&mut app);
+        assert_one_offset(&mut app, &flock);
     }
 
     #[test]

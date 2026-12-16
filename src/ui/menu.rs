@@ -502,6 +502,7 @@ impl Plugin for MenuPlugin {
                 OnEnter(AppState::Menu),
                 (reset_run, apply_chosen_level, spawn_menu, style_buttons).chain(),
             )
+            .add_systems(OnEnter(AppState::Menu), super::enemy_ai::reopen_menu.before(spawn_menu))
             .add_systems(OnExit(AppState::Menu), despawn_menu)
             .add_systems(
                 Update,

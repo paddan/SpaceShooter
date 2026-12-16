@@ -2,7 +2,7 @@
 //! requests to the model, the orders handed to `enemy_ai` and the HUD line.
 //! It mirrors the AI pilot's `Flight` (see `ai.rs`) but lives from the start
 //! of a run until the title screen, through pause, game over and level changes.
-use super::ai::{GOLD, Job, LIMIT, PILOT_TICKS, PLAN_GAP, RETRY_GAP, label};
+use super::ai::{Editor, GOLD, Job, LIMIT, PILOT_TICKS, PLAN_GAP, RETRY_GAP, label};
 use crate::{
     ai::{
         Memory, Profile, Profiles,
@@ -13,7 +13,7 @@ use crate::{
     core::PlanePos,
     enemies::{Enemy, SwarmMember},
     enemy_ai::{EnemyOrders, Group, Leash, fire::VolleyClock, steer::group_of},
-    flock::FlockMember,
+    flock::{FlockLeader, FlockMember},
     mechanics::{score::HighScorePath, wingmen::Wingman},
     state::AppState,
 };
@@ -26,28 +26,22 @@ use std::{collections::HashMap, path::Path, time::Instant};
 pub(crate) struct EnemyAiChoice {
     pub profiles: Vec<Profile>,
     pub selected: Option<String>,
+    /// Where `selected` sits: 0 is OFF, `n` is `profiles[n - 1]`. Cycling goes
+    /// by this index, so profiles that share a name cannot trap the key.
+    at: usize,
     /// An MCP session drives the window: the row stays OFF.
     pub blocked: bool,
 }
 
 impl EnemyAiChoice {
-    /// Steps through OFF and every profile by name, wrapping around.
+    /// Steps through OFF and every profile, wrapping around.
     pub(crate) fn moved(&mut self, step: i32) {
         if self.blocked {
             return;
         }
-        let at = self
-            .selected
-            .as_ref()
-            .and_then(|name| self.profiles.iter().position(|p| &p.name == name))
-            .map_or(0, |i| i as i32 + 1);
-        let to = (at + step).rem_euclid(self.profiles.len() as i32 + 1);
-        self.selected = (to > 0).then(|| self.profiles[to as usize - 1].name.clone());
-    }
-
-    pub(crate) fn profile(&self) -> Option<&Profile> {
-        let name = self.selected.as_ref()?;
-        self.profiles.iter().find(|p| &p.name == name)
+        let to = (self.at as i32 + step).rem_euclid(self.profiles.len() as i32 + 1) as usize;
+        self.at = to;
+        self.selected = to.checked_sub(1).map(|i| self.profiles[i].name.clone());
     }
 
     /// Reads the saved profiles again; a file that cannot be read offers only
@@ -55,7 +49,12 @@ impl EnemyAiChoice {
     fn reload(&mut self, file: &Path, mcp: bool) {
         self.profiles = Profiles::load(file).map(|p| p.entries).unwrap_or_default();
         self.blocked = mcp;
-        if self.profile().is_none() {
+        self.at = self
+            .selected
+            .as_ref()
+            .and_then(|name| self.profiles.iter().position(|p| &p.name == name))
+            .map_or(0, |i| i + 1);
+        if self.at == 0 {
             self.selected = None;
         }
     }
@@ -75,7 +74,7 @@ pub(super) fn row_text(choice: &EnemyAiChoice) -> String {
 }
 
 #[derive(Component)]
-struct CommanderLabel;
+pub(super) struct CommanderLabel;
 
 #[derive(Resource)]
 pub(crate) struct Commander {
@@ -121,7 +120,7 @@ fn group_name(group: Group) -> String {
     match group {
         Group::Flock(id) => format!("flock {id}"),
         Group::Swarm(id) => format!("wave {id}"),
-        Group::Solo(_) => "solo".into(),
+        Group::Solo(entity) => format!("solo {}", entity.to_bits()),
     }
 }
 
@@ -130,12 +129,15 @@ fn group_name(group: Group) -> String {
 pub(crate) fn commander_snapshot(world: &mut World) -> Value {
     let mut snapshot = crate::playtest::snapshot(world);
     let known: HashMap<String, (String, Option<Vec2>)> = world
-        .query_filtered::<(Entity, Option<&FlockMember>, Option<&SwarmMember>, Option<&Leash>), With<Enemy>>()
+        .query_filtered::<
+            (Entity, Option<&FlockMember>, Option<&FlockLeader>, Option<&SwarmMember>, Option<&Leash>),
+            With<Enemy>,
+        >()
         .iter(world)
-        .map(|(entity, flock, swarm, leash)| {
+        .map(|(entity, flock, leader, swarm, leash)| {
             (
                 entity.to_bits().to_string(),
-                (group_name(group_of(entity, flock, swarm)), leash.map(|l| l.offset)),
+                (group_name(group_of(entity, flock, leader, swarm)), leash.map(|l| l.offset)),
             )
         })
         .collect();
@@ -162,7 +164,7 @@ pub(crate) fn commander_snapshot(world: &mut World) -> Value {
 }
 
 /// On the title screen: read the profiles again and end any earlier commander.
-fn reopen_menu(
+pub(super) fn reopen_menu(
     mut commands: Commands,
     mut choice: ResMut<EnemyAiChoice>,
     path: Res<HighScorePath>,
@@ -183,11 +185,34 @@ fn reopen_menu(
     }
 }
 
-fn begin(mut commands: Commands, choice: Res<EnemyAiChoice>) {
-    let Some(profile) = choice.profile().filter(|_| !choice.blocked) else {
+/// Reads the profiles again when the AI pilot editor closes, so a profile
+/// created, edited or renamed there is what the row offers.
+fn reload_after_editor(
+    mut was_open: Local<bool>,
+    editor: Res<Editor>,
+    mut choice: ResMut<EnemyAiChoice>,
+    path: Res<HighScorePath>,
+    session: Option<Res<crate::playtest::Session>>,
+) {
+    if *was_open && !editor.open {
+        choice.reload(&path.0.with_file_name("ai-profiles.json"), session.is_some());
+    }
+    *was_open = editor.open;
+}
+
+fn begin(mut commands: Commands, choice: Res<EnemyAiChoice>, path: Res<HighScorePath>) {
+    let Some(name) = choice.selected.as_ref().filter(|_| !choice.blocked) else {
         return;
     };
-    commands.insert_resource(Commander::new(profile.clone()));
+    // The saved file decides: the profile may have been edited or removed
+    // since the row was last drawn.
+    let Some(profile) = Profiles::load(&path.0.with_file_name("ai-profiles.json"))
+        .ok()
+        .and_then(|saved| saved.entries.into_iter().find(|p| &p.name == name))
+    else {
+        return;
+    };
+    commands.insert_resource(Commander::new(profile));
     commands.insert_resource(EnemyOrders::default());
     commands.spawn((
         CommanderLabel,
@@ -306,7 +331,7 @@ fn command_enemies(
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<EnemyAiChoice>()
-        .add_systems(OnEnter(AppState::Menu), reopen_menu)
+        .add_systems(Update, reload_after_editor)
         .add_systems(
             OnTransition { exited: AppState::Menu, entered: AppState::Playing },
             begin,
@@ -429,6 +454,64 @@ mod tests {
         press_row(&mut app);
         assert_eq!(app.world().resource::<EnemyAiChoice>().selected, None);
         assert_eq!(row_text(&mut app), "Enemy AI   <  OFF  >   (create a profile under AI pilot)");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn profiles_with_the_same_name_do_not_trap_the_key() {
+        let mut choice = EnemyAiChoice {
+            profiles: vec![profile("A", NOWHERE), profile("A", "http://127.0.0.1:10")],
+            ..default()
+        };
+        let mut seen = vec![];
+        for _ in 0..3 {
+            choice.moved(1);
+            seen.push((choice.selected.clone(), choice.at));
+        }
+        assert_eq!(
+            seen,
+            [(Some("A".to_string()), 1), (Some("A".to_string()), 2), (None, 0)],
+            "OFF -> first -> second -> OFF"
+        );
+        choice.moved(-1);
+        assert_eq!(choice.at, 2);
+    }
+
+    #[test]
+    fn a_profile_made_in_the_editor_is_offered_when_it_closes() {
+        let (mut app, dir) = game("editor-new", &[]);
+        press_row(&mut app);
+        assert_eq!(row_text(&mut app), "Enemy AI   <  OFF  >   (create a profile under AI pilot)");
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .open_for_test(dir.join("ai-profiles.json"), profile("Fresh", NOWHERE));
+        app.update();
+        // Saved while the editor is open, as its Save button does.
+        save(&dir, &[profile("Fresh", NOWHERE)]);
+        app.world_mut().resource_mut::<Editor>().open = false;
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<EnemyAiChoice>().profiles.len(), 1);
+        press_row(&mut app);
+        assert_eq!(app.world().resource::<EnemyAiChoice>().selected.as_deref(), Some("Fresh"));
+        assert_eq!(row_text(&mut app), "Enemy AI   <  Fresh  >");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_edited_endpoint_is_used_when_play_starts() {
+        let (base, task) = crate::ai::tests::server(reply(r#"{"do":"press"}"#), Duration::ZERO);
+        let (mut app, dir) = game("editor-edit", &[profile("Test", NOWHERE)]);
+        press_row(&mut app);
+        save(&dir, &[profile("Test", &base)]);
+        go(&mut app, AppState::Playing);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !task.is_finished() {
+            assert!(Instant::now() < deadline, "the request should go to the edited endpoint");
+            std::thread::sleep(Duration::from_millis(2));
+            app.update();
+        }
+        task.join().unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 

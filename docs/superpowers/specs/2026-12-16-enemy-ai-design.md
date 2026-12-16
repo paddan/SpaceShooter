@@ -24,7 +24,7 @@ later step may add **free mode** (see Non-goals) on the same machinery.
 - Orders can make enemies press the pilot, flank above or below, pincer,
   hold back, evade player fire or simply follow their script; aim ahead of
   the target; and hold shots to fire together. Up to eight rules, checked
-  every tick, switch orders the moment the situation changes.
+  40 times a second, switch orders the moment the situation changes.
 - Fair by construction: enemies never fire more often or faster than the
   level and difficulty allow, never leave the playfield or pass through
   terrain, and never move more than the leash from their path.
@@ -157,8 +157,9 @@ orders dropped. The last JSON object that makes a valid plan wins.
 A new component `Leash { offset: Vec2 }` sits on every controllable enemy
 while a commander runs, and is removed when it stops. A steering system in
 `GameSet::Movement`, before `advance_enemies`, moves each group's offset
-towards its wanted offset at most `LEASH_SPEED` units/s, then clamps it to
-length `LEASH * aggression`. `advance_enemies` adds the offset to the path
+towards its wanted offset at most `LEASH_SPEED` units/s; the offset is never
+longer than `LEASH`, and when aggression drops it eases in at `LEASH_SPEED`
+until it is within `LEASH * aggression`. `advance_enemies` adds the offset to the path
 position before its terrain clamp, and the result is also clamped to the
 playfield (`PLAY_HALF_W`, `PLAY_HALF_H` minus the collider radius), so no
 order can push an enemy off screen or into rock. In a maze corridor the
@@ -252,8 +253,9 @@ loopback fixture servers, as the pilot's tests do.
 
 ## Testing
 
-- Steering: offset never exceeds `LEASH * aggression`; moves at most
-  `LEASH_SPEED * dt` per tick; eases to zero on `follow`; members of one
+- Steering: offset never exceeds `LEASH` and converges to
+  `LEASH * aggression`; moves at most `LEASH_SPEED * dt` per tick, also when
+  aggression drops; eases to zero on `follow`; members of one
   flock or wave get the same offset; result stays inside the playfield and
   out of terrain (floor, roof, maze corridor).
 - Exclusions: bosses, dashers, locusts, stoopers, poachers, leapers,
