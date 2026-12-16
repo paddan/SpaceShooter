@@ -24,6 +24,7 @@ pub enum Biome {
     Abyss,
     Caldera,
     Orbit,
+    Moon,
 }
 
 impl Biome {

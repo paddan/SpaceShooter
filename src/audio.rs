@@ -186,6 +186,10 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SoundCue>();
         if app.is_plugin_added::<AudioPlugin>() {
+            // Silent runs for automated captures and tests on a desk.
+            if std::env::var_os("SPACESHOOTER_MUTE").is_some() {
+                app.insert_resource(bevy::audio::GlobalVolume::new(Volume::SILENT));
+            }
             app.add_systems(Startup, load_sounds)
                 .add_systems(Update, play_cues.run_if(resource_exists::<Sounds>));
         }

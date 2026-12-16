@@ -40,7 +40,7 @@ pub const FIRST_LEVEL: &str = "desert";
 
 /// The levels a run can start in from the title screen, as (id, name), in
 /// campaign order.
-pub const LEVELS: [(&str, &str); 9] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall"), ("city", "Veyra"), ("maze", "Labyrinth"), ("ocean", "Open Sea"), ("abyss", "The Undertow"), ("caldera", "Crown of Ash"), ("orbit", "Escape Velocity")];
+pub const LEVELS: [(&str, &str); 10] = [(FIRST_LEVEL, "Desert"), ("savanna", "Savanna"), ("suburbs", "Nightfall"), ("city", "Veyra"), ("maze", "Labyrinth"), ("ocean", "Open Sea"), ("abyss", "The Undertow"), ("caldera", "Crown of Ash"), ("orbit", "Escape Velocity"), ("moon", "Moon Attack")];
 
 /// Directory that relative asset paths are resolved against.
 ///
@@ -201,7 +201,7 @@ pub(crate) fn enqueue_level_events(
                 crate::veyra::warn_wave(&mut commands, *attack, *count, *height, clock.t);
             }
             EventKind::Boss if !boss_spawned => {
-                if level.biome.is_veyra() || matches!(level.biome, biome::Biome::Ocean | biome::Biome::Abyss | biome::Biome::Caldera | biome::Biome::Orbit) {
+                if level.biome.is_veyra() || matches!(level.biome, biome::Biome::Ocean | biome::Biome::Abyss | biome::Biome::Caldera | biome::Biome::Orbit | biome::Biome::Moon) {
                     crate::veyra::spawn_guardian(&mut commands, level.biome);
                     boss_spawned = true;
                     continue;

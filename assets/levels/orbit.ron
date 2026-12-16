@@ -1,6 +1,7 @@
 (
     name: "Escape Velocity",
     biome: Orbit,
+    next: Some("moon"),
     scroll_speed: 6.8,
     speed_ramp: Some((from: 5.2, secs: 9.0)),
     sections: [

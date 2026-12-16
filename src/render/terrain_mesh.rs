@@ -112,7 +112,7 @@ const SAVANNA_DUNE_SCALE: f32 = 0.3;
 /// Dune height factor at level x: full in the desert, low on the savanna.
 fn dune_scale(biome: &BiomeMap, level_x: f32) -> f32 {
     1.0 + (SAVANNA_DUNE_SCALE - 1.0) * biome.savanna_amount(level_x)
-        - 0.94 * biome.paving_amount(level_x) - biome.amount(level_x, Biome::Ocean) - biome.amount(level_x, Biome::Abyss) - biome.amount(level_x, Biome::Caldera) - biome.amount(level_x, Biome::Orbit)
+        - 0.94 * biome.paving_amount(level_x) - biome.amount(level_x, Biome::Ocean) - biome.amount(level_x, Biome::Abyss) - biome.amount(level_x, Biome::Caldera) - biome.amount(level_x, Biome::Orbit) - biome.amount(level_x, Biome::Moon)
 }
 
 /// Vertex colours of a ground chunk: cave-mouth shading in RGB and the

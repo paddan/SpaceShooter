@@ -12,6 +12,7 @@ fn palette(biome: Biome, kind: BulletKind) -> LinearRgba {
         Biome::Maze => [0.92, 0.34, 0.055, 0.65],
         Biome::Caldera => [0.48, 0.72, 0.56, 0.34],
         Biome::Orbit => [0.83, 0.13, 0.5, 0.97],
+        Biome::Moon => [0.11, 0.62, 0.035, 0.89],
         Biome::Abyss => [0.09, 0.96, 0.32, 0.81],
         Biome::Ocean => [0.015, 0.27, 0.85, 0.13],
     };
@@ -71,6 +72,15 @@ fn glyph(biome: Biome) -> Mesh {
             line(-0.52, -0.52, 0.52, 0.52),
             line(-0.52, 0.52, 0.52, -0.52),
             line(-2.3, 0., -1.75, 0.),
+        ]),
+        // A crescent opening towards the flight, with a trailing spark.
+        Biome::Moon => merged([
+            line(0.95, 0.9, 0.15, 0.62),
+            line(0.15, 0.62, -0.25, 0.),
+            line(-0.25, 0., 0.15, -0.62),
+            line(0.15, -0.62, 0.95, -0.9),
+            line(0.55, 0., 1.2, 0.),
+            line(-2.1, 0., -1.2, 0.),
         ]),
         Biome::Abyss => merged([
             line(-1.6, 0., 1.28, 0.),
@@ -180,6 +190,7 @@ mod tests {
             Biome::Abyss,
             Biome::Caldera,
             Biome::Orbit,
+            Biome::Moon,
         ];
         for kind in ALL_KINDS.into_iter().skip(1) {
             for (i, &world) in worlds.iter().enumerate() {

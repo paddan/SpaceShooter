@@ -735,7 +735,7 @@ pub(crate) fn fire_pattern(
     target: Vec2,
     shot_index: u32,
 ) {
-    for mut shot in patterns::emit(&fire.pattern, origin, target, shot_index) {
+    for (index, mut shot) in patterns::emit(&fire.pattern, origin, target, shot_index).into_iter().enumerate() {
         // Mixed salvos can override the default projectile for individual shots.
         if shot.kind == BulletKind::Orb {
             shot.kind = fire.bullet;
@@ -746,7 +746,7 @@ pub(crate) fn fire_pattern(
         shot.vel *= kind.speed_multiplier();
 
         use crate::combat::trajectories::Motion;
-        let motion = Motion::for_pattern(&fire.pattern, origin, target, &shot);
+        let motion = Motion::for_pattern(&fire.pattern, origin, target, &shot, index);
         let launch = BulletSpawn { vel: motion.map_or(shot.vel, |m| m.initial(shot.vel)), ..shot };
         let entity = spawn_bullet(commands, &launch, assets);
         if let Some(motion) = motion {

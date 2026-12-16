@@ -230,9 +230,9 @@ mod tests {
     fn every_ring_puts_a_node_on_the_bearing_when_aligned() {
         for now in [0., 3.7, 120.4, 251.9] {
             for bearing in [-2.9, -0.4, PI, 2.2] {
-                for k in 0..3 {
+                for (k, nodes) in NODES.iter().enumerate() {
                     let a = ring_angle(k, now, bearing, grip(ALIGN + 0.1, 0));
-                    let step = TAU / NODES[k] as f32;
+                    let step = TAU / *nodes as f32;
                     assert!(wrap(a - bearing, step).abs() < 1e-3, "ring {k} misses by {}", wrap(a - bearing, step));
                 }
             }

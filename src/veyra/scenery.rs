@@ -641,6 +641,7 @@ pub(super) fn build(app: &mut App) {
     forms::abyss::build(app);
     forms::caldera::build(app);
     forms::orbit::build(app);
+    forms::moon::build(app);
     app.add_systems(Startup, setup).add_systems(
         Update,
         (mount, animate, forms::animate_fins)

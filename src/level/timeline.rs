@@ -218,6 +218,11 @@ pub fn restart_from_section(world: &mut World, idx: usize) {
         flocks.0 = 0;
     }
 
+    // A moon that blew apart before a game over is whole again.
+    if let Some(mut moon) = world.get_resource_mut::<crate::veyra::moon::MoonSky>() {
+        *moon = Default::default();
+    }
+
     if let Some(mut clock) = world.get_resource_mut::<LevelClock>() {
         clock.t = start;
         clock.prev_t = start;

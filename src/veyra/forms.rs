@@ -13,6 +13,7 @@ pub(super) mod ocean;
 pub(super) mod abyss;
 pub(super) mod caldera;
 pub(super) mod orbit;
+pub(super) mod moon;
 type Pigment = [f32; 3];
 const INK: Pigment = [0.009, 0.009, 0.035];
 const BLUE: Pigment = [0.052, 0.075, 0.19];
@@ -713,8 +714,11 @@ impl DefenderModels {
             .chain(abyss::NAMES)
             .chain(caldera::NAMES)
             .chain(orbit::NAMES)
+            .chain(moon::NAMES)
             .map(|name| {
-                let (body, fins) = if orbit::NAMES.contains(&name) {
+                let (body, fins) = if moon::NAMES.contains(&name) {
+                    moon::creature(name)
+                } else if orbit::NAMES.contains(&name) {
                     orbit::creature(name)
                 } else if caldera::NAMES.contains(&name) {
                     caldera::creature(name)
@@ -740,6 +744,9 @@ impl DefenderModels {
         };
         let spin = match name {
             "picket_sat" => 1.1,
+            "tide_buoy" => 2.2,
+            "eclipse_eye" => -1.3,
+            "shard_carrier" => 0.6,
             "mirror_drone" => -2.6,
             "debris_hulk" => 0.9,
             "slag_wheel" => 5.2,

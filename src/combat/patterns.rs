@@ -18,6 +18,26 @@ pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 
 /// Distance between a [`Pattern::Curtain`] opening and the target's height.
 pub const CURTAIN_OFFSET: f32 = 2.6;
+/// Speed each comet tail shot loses to the one ahead of it, as a share.
+pub const COMET_FALL: f32 = 0.055;
+/// Radius of a shatter cluster before it splits.
+pub const SHATTER_CLUSTER: f32 = 0.28;
+
+/// Bearing from the target of an eclipse's opening. It swings a little
+/// from volley to volley, away from the shooter, and always faces into
+/// the field.
+fn eclipse_gap(origin: Vec2, target: Vec2, radius: f32, shot_index: u32) -> f32 {
+    let away = (target - origin).to_angle();
+    let swing = [0., 0.9, -0.9][shot_index as usize % 3];
+    let inside = |a: f32| {
+        let exit = target + Vec2::from_angle(a) * radius;
+        exit.x.abs() < crate::core::PLAY_HALF_W - 1. && exit.y.abs() < crate::core::PLAY_HALF_H - 1.
+    };
+    [away + swing, away, away - swing, away + 1.6, away - 1.6]
+        .into_iter()
+        .find(|a| inside(*a))
+        .unwrap_or_else(|| (-target).to_angle())
+}
 
 /// A data-driven enemy bullet pattern.
 #[derive(Deserialize, Clone, Debug)]
@@ -33,6 +53,20 @@ pub enum Pattern {
     /// A fan thrown away from the target, pulled back towards the point the
     /// target held at the throw.
     Slingshot { count: u32, speed: f32 },
+    /// A fan bowed out by up to `bow` radians either side of the aim line.
+    /// Every shot turns back so the fan closes on the target's position at
+    /// the throw, then flies straight on.
+    Infall { count: u32, speed: f32, bow: f32 },
+    /// A head shot at the target and `tail` slower shots behind it on the
+    /// same line, peeling off to alternate sides into a widening V.
+    Comet { tail: u32, speed: f32, spread: f32 },
+    /// A cluster flying at the target. Once past it the shards split into
+    /// two sheaves, turned 0.5 rad to `0.5 + spread_deg` off the travel.
+    Shatter { shards: u32, speed: f32, spread_deg: f32 },
+    /// A ring of `count` slots around the target that hangs, then closes
+    /// in through the centre. `gap` adjacent slots stay empty, on the side
+    /// facing into the field.
+    Eclipse { count: u32, radius: f32, speed: f32, gap: u32 },
     Sickle { speed: f32 },
     SeedRain { speed: f32 },
     /// Alternate straight and tracking torpedoes from the bow.
@@ -126,6 +160,40 @@ pub fn emit(p: &Pattern, origin: Vec2, target: Vec2, shot_index: u32) -> Vec<Bul
             let centre = (*count as f32 - 1.) * 0.5;
             (0..*count)
                 .map(|i| shot(origin, Vec2::from_angle((i as f32 - centre) * 0.42).rotate(away) * *speed))
+                .collect()
+        }
+        Pattern::Infall { count, speed, bow } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            let last = count.saturating_sub(1).max(1) as f32;
+            (0..*count)
+                .map(|i| {
+                    let bend = if *count == 1 { 0. } else { *bow * (2. * i as f32 / last - 1.) };
+                    shot(origin, Vec2::from_angle(bend).rotate(axis) * *speed)
+                })
+                .collect()
+        }
+        Pattern::Comet { tail, speed, .. } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            (0..=*tail).map(|k| shot(origin, axis * *speed * (1. - COMET_FALL * k as f32))).collect()
+        }
+        Pattern::Shatter { shards, speed, .. } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            (0..*shards)
+                .map(|i| {
+                    let place = Vec2::from_angle(TAU * i as f32 / (*shards).max(1) as f32) * SHATTER_CLUSTER;
+                    shot(origin + place, axis * *speed)
+                })
+                .collect()
+        }
+        Pattern::Eclipse { count, radius, speed, gap } => {
+            let open = eclipse_gap(origin, target, *radius, shot_index);
+            let n = (*count).max(1);
+            (0..n)
+                .filter(|&i| i.min(n - i) * 2 >= *gap)
+                .map(|i| {
+                    let at = target + Vec2::from_angle(open + TAU * i as f32 / n as f32) * *radius;
+                    shot(at, (target - at).normalize_or(Vec2::NEG_X) * *speed)
+                })
                 .collect()
         }
         Pattern::Sickle { speed } => {

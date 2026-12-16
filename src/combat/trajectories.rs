@@ -26,6 +26,16 @@ pub(crate) enum Motion {
     Curtain { phase: f32, amp: f32 },
     /// Pulled towards `anchor` until the pull ends, then straight on.
     Slingshot { anchor: Vec2 },
+    /// Leaves `bend` radians off the line to a point `reach` away and turns
+    /// at a steady rate to cross that point, then flies straight on.
+    Infall { bend: f32, reach: f32 },
+    /// Leans sideways by `lean` of its speed once the tail has formed.
+    Comet { lean: f32 },
+    /// Flies with the cluster until it has passed the pilot, then turns by
+    /// `turn` and speeds up by `gain`.
+    Shatter { turn: f32, gain: f32 },
+    /// Hangs as a warning, then closes in at the launch velocity.
+    Eclipse,
 }
 
 /// Seconds a lance hangs before it fires.
@@ -34,6 +44,12 @@ pub(crate) const LANCE_HANG: f32 = 0.8;
 const LANCE_DRIFT: f32 = 0.03;
 /// Angular speed of the wave along a curtain.
 const CURTAIN_WAVE: f32 = 3.1;
+/// Seconds an eclipse ring hangs before it closes.
+pub(crate) const ECLIPSE_HANG: f32 = 0.6;
+/// A shatter cluster splits after this long even if it never passes the pilot.
+const SHATTER_FUSE: f32 = 2.6;
+/// Closest an infall fan is told to meet, so a point-blank throw still bows.
+const INFALL_REACH: f32 = 3.;
 /// Seconds a slingshot is pulled and how hard.
 pub(crate) const SLING_PULL: (f32, f32) = (1.5, 27.);
 impl Motion {
@@ -43,6 +59,7 @@ impl Motion {
         origin: Vec2,
         target: Vec2,
         shot: &BulletSpawn,
+        index: usize,
     ) -> Option<Self> {
         use crate::combat::patterns::Pattern;
         Some(match *pattern {
@@ -55,6 +72,21 @@ impl Motion {
             }
             Pattern::Curtain { amp, .. } => Self::Curtain { phase: shot.pos.y * 0.9, amp },
             Pattern::Slingshot { .. } => Self::Slingshot { anchor: target },
+            Pattern::Infall { .. } => Self::Infall {
+                bend: (target - origin).normalize_or(Vec2::NEG_X).angle_to(shot.vel),
+                reach: origin.distance(target).max(INFALL_REACH),
+            },
+            Pattern::Comet { tail, spread, .. } => {
+                let side = if index % 2 == 1 { 1. } else { -1. };
+                Self::Comet { lean: side * spread * index as f32 / tail.max(1) as f32 }
+            }
+            Pattern::Shatter { shards, spread_deg, .. } => {
+                let side = if index.is_multiple_of(2) { 1. } else { -1. };
+                let rows = shards.div_ceil(2).saturating_sub(1).max(1) as f32;
+                let fan = 0.5 + spread_deg.to_radians() * (index / 2) as f32 / rows;
+                Self::Shatter { turn: side * fan, gain: 1.15 }
+            }
+            Pattern::Eclipse { .. } => Self::Eclipse,
             _ => return None,
         })
     }
@@ -63,6 +95,7 @@ impl Motion {
     pub(crate) fn initial(self, launch: Vec2) -> Vec2 {
         match self {
             Self::Lance => launch * LANCE_DRIFT,
+            Self::Eclipse => Vec2::ZERO,
             Self::Halo { radius, phase, spin, grow } => {
                 let dir = Vec2::from_angle(phase);
                 launch + dir * grow + dir.perp() * radius * spin
@@ -143,6 +176,32 @@ impl Flight {
                 current + (anchor - position).normalize_or(Vec2::NEG_X) * SLING_PULL.1 * dt
             }
             Motion::Slingshot { .. } => current,
+            Motion::Infall { bend, reach } => {
+                // A circle through both ends of the chord: it turns by twice
+                // the bend, at a rate set by the shot's actual speed.
+                if bend.abs() < 1e-4 {
+                    return v;
+                }
+                let rate = 2. * v.length() * bend.abs().sin() / reach;
+                let turned = (rate * t).min(2. * bend.abs());
+                Vec2::from_angle(-bend.signum() * turned).rotate(v)
+            }
+            Motion::Comet { lean } => {
+                let form = ((t - 0.15) / 0.45).clamp(0., 1.);
+                v + v.perp() * lean * form * form * (3. - 2. * form)
+            }
+            Motion::Shatter { turn, gain } => {
+                let split = (current - v).length_squared() > 1e-4 * v.length_squared();
+                if split {
+                    current
+                } else if t < SHATTER_FUSE && (target - position).dot(v) > 0. {
+                    v
+                } else {
+                    Vec2::from_angle(turn).rotate(v) * gain
+                }
+            }
+            Motion::Eclipse if t < ECLIPSE_HANG => Vec2::ZERO,
+            Motion::Eclipse => v,
             Motion::Whirlpool(sign) => {
                 let angle = sign * (t * 4.6).min(std::f32::consts::TAU);
                 Vec2::from_angle(angle).rotate(v) * if t < 1.37 { 0.72 } else { 1.38 }
@@ -198,14 +257,16 @@ pub(super) fn fly(
 mod tests {
     use super::*;
     use crate::combat::patterns::{CURTAIN_OFFSET, Pattern, emit};
+    use std::f32::consts::TAU;
 
     /// Flies every shot of one volley; returns each shot's track.
     fn volley(pattern: &Pattern, origin: Vec2, pilot: Vec2, index: u32, secs: f32) -> Vec<Vec<Vec2>> {
         let dt = 1. / 120.;
         emit(pattern, origin, pilot, index)
             .iter()
-            .map(|shot| {
-                let motion = Motion::for_pattern(pattern, origin, pilot, shot).unwrap();
+            .enumerate()
+            .map(|(i, shot)| {
+                let motion = Motion::for_pattern(pattern, origin, pilot, shot, i).unwrap();
                 let mut flight = Flight::new(motion, shot.vel);
                 let (mut pos, mut vel) = (shot.pos, motion.initial(shot.vel));
                 let mut track = vec![pos];
@@ -226,6 +287,113 @@ mod tests {
         Pattern::Curtain { rows: 18, gap: 0.95, speed: 5.6, amp: 1.1 },
         Pattern::Slingshot { count: 3, speed: 9. },
     ];
+
+
+    const MOON_WEAPONS: [Pattern; 4] = [
+        Pattern::Infall { count: 7, speed: 9., bow: 0.85 },
+        Pattern::Comet { tail: 7, speed: 10.5, spread: 0.32 },
+        Pattern::Shatter { shards: 10, speed: 8., spread_deg: 55. },
+        Pattern::Eclipse { count: 18, radius: 4.8, speed: 6.6, gap: 3 },
+    ];
+
+    #[test]
+    fn infall_fan_closes_on_the_marked_point() {
+        let (origin, pilot) = (Vec2::new(9., 3.), Vec2::new(-5., -2.));
+        let tracks = volley(&MOON_WEAPONS[0], origin, pilot, 0, 3.);
+        let axis = (pilot - origin).normalize();
+        for track in &tracks {
+            let closest = track.iter().map(|p| p.distance(pilot)).fold(f32::MAX, f32::min);
+            assert!(closest < 0.15, "missed the mark by {closest}");
+        }
+        // The outer shots bow well away from the straight line on the way.
+        let bulge = tracks.iter().flatten().map(|p| (*p - origin).perp_dot(axis).abs()).fold(0., f32::max);
+        assert!(bulge > 2.5, "bulge {bulge}");
+        // A pilot on top of the shooter still gives finite, sane shots.
+        for track in volley(&MOON_WEAPONS[0], origin, origin + Vec2::new(-0.2, 0.), 0, 1.) {
+            assert!(track.iter().all(|p| p.is_finite()));
+        }
+    }
+
+    #[test]
+    fn comet_tail_opens_into_a_v_behind_the_head() {
+        let (origin, pilot) = (Vec2::new(10., 0.), Vec2::new(-8., 0.));
+        let tracks = volley(&MOON_WEAPONS[1], origin, pilot, 0, 1.2);
+        let at = |k: usize| tracks[k][144];
+        assert!(at(0).y.abs() < 1e-3, "the head flies straight");
+        for k in 1..tracks.len() {
+            assert!(at(k).x > at(k - 1).x, "shot {k} is not behind the one before");
+            assert!(at(k).y.signum() != at(k - 1).y.signum() || k == 1);
+        }
+        assert!(at(7).y.abs() > at(1).y.abs() * 3., "the tail widens");
+    }
+
+    #[test]
+    fn shatter_splits_sideways_when_it_passes_the_pilot() {
+        let (origin, pilot) = (Vec2::new(10., 1.), Vec2::new(-3., -1.));
+        let tracks = volley(&MOON_WEAPONS[2], origin, pilot, 0, 3.);
+        let axis = (pilot - origin).normalize();
+        let centre = |step: usize| tracks.iter().map(|t| t[step]).sum::<Vec2>() / tracks.len() as f32;
+        // Together while closing in: every shard keeps its place in the cluster.
+        for step in [30, 120] {
+            let c = centre(step);
+            assert!((pilot - c).dot(axis) > 0.);
+            assert!(tracks.iter().all(|t| t[step].distance(c) < 0.35));
+        }
+        // Past the pilot: two sheaves, one either side of the aim line.
+        let late = tracks.iter().map(|t| (t[360] - pilot).perp_dot(axis)).collect::<Vec<_>>();
+        assert_eq!(late.iter().filter(|d| **d > 1.5).count(), 5);
+        assert_eq!(late.iter().filter(|d| **d < -1.5).count(), 5);
+    }
+
+    #[test]
+    fn eclipse_closes_on_the_pilot_and_leaves_a_gap() {
+        let (origin, pilot) = (Vec2::new(11., 2.), Vec2::new(-4., -1.));
+        let shots = emit(&MOON_WEAPONS[3], origin, pilot, 0);
+        assert_eq!(shots.len(), 15);
+        for s in &shots {
+            assert!((s.pos.distance(pilot) - 4.8).abs() < 1e-3);
+        }
+        let tracks = volley(&MOON_WEAPONS[3], origin, pilot, 0, 1.5);
+        for track in &tracks {
+            assert!(track[60].distance(track[0]) < 1e-4, "hangs as a warning");
+            assert!(track[150].distance(pilot) < 4.8 - 6.6 * 0.6, "closes in");
+        }
+    }
+
+    #[test]
+    fn eclipse_gap_stays_open_near_edges() {
+        for pilot in [Vec2::new(-15.5, 8.5), Vec2::new(-15.5, -8.5), Vec2::new(15., 0.), Vec2::new(0., -8.8)] {
+            for index in 0..3 {
+                let shots = emit(&MOON_WEAPONS[3], Vec2::new(12., 0.), pilot, index);
+                // The widest empty arc points into the field.
+                let mut angles: Vec<f32> = shots.iter().map(|s| (s.pos - pilot).to_angle()).collect();
+                angles.sort_by(f32::total_cmp);
+                let (mut widest, mut mid) = (0., 0.);
+                for (i, a) in angles.iter().enumerate() {
+                    let next = if i + 1 < angles.len() { angles[i + 1] } else { angles[0] + TAU };
+                    if next - a > widest {
+                        widest = next - a;
+                        mid = a + widest * 0.5;
+                    }
+                }
+                let exit = pilot + Vec2::from_angle(mid) * 4.8;
+                assert!(crate::core::geom::in_playfield(exit, -0.5), "gap at {exit} for {pilot}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_moon_weapon_leaves_the_field_from_any_corner() {
+        for pattern in &MOON_WEAPONS {
+            for pilot in [Vec2::new(-15.5, 8.5), Vec2::new(-15.5, -8.5), Vec2::new(15., 8.5), Vec2::new(0., -8.5)] {
+                for origin in [Vec2::new(10., 6.), Vec2::new(12., -6.), Vec2::new(15., 8.6)] {
+                    for track in volley(pattern, origin, pilot, 1, 9.) {
+                        assert!(!crate::core::geom::in_playfield(*track.last().unwrap(), 2.));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lance_beads_hang_on_the_aim_line_then_fire_along_it() {

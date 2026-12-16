@@ -101,6 +101,8 @@ fn update_sky(
     clock: Option<Res<LevelClock>>,
     fixed: Res<Time<Fixed>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
+    moon: Option<Res<crate::veyra::moon::MoonSky>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<super::scene::SceneCamera>>,
 ) {
     let distance = render_distance(clock.as_deref(), &fixed);
     let mut palette = sky_palette(sky_savanna(biome.as_deref().unwrap_or(BiomeMap::empty()), distance));
@@ -121,8 +123,34 @@ fn update_sky(
         palette.w = 1.;
     }
     let orbit = level.as_ref().is_some_and(|l| l.biome == crate::level::biome::Biome::Orbit);
-    let world = if orbit { 2. } else { caldera as u8 as f32 };
-    let clock = Vec4::new(storm.clock, world, age, 0.0);
+    let lunar = level.as_ref().is_some_and(|l| l.biome == crate::level::biome::Biome::Moon);
+    let world = if lunar { 3. } else if orbit { 2. } else { caldera as u8 as f32 };
+    let mut burst = 0.0;
+    if lunar {
+        // The sky draws the moon. In the fight it sits exactly where the
+        // play plane puts its body, so the limb carries the batteries.
+        let (mut centre, mut radius) = moon_approach(age);
+        let moon = moon.as_deref().copied().unwrap_or_default();
+        if moon.arrive > 0.
+            && let Some((target, size)) = cameras.iter().next().and_then(|(camera, at)| {
+                let view = camera.logical_viewport_size()?;
+                let screen = |p: Vec2| {
+                    camera.world_to_viewport(at, p.extend(0.)).ok().map(|px| {
+                        Vec2::new((px.x - view.x * 0.5) / view.y, (view.y * 0.5 - px.y) / view.y)
+                    })
+                };
+                let c = screen(moon.centre)?;
+                Some((c, screen(moon.centre + Vec2::Y * moon.radius)?.distance(c)))
+            })
+        {
+            let k = moon.arrive * moon.arrive * (3. - 2. * moon.arrive);
+            centre = centre.lerp(target, k);
+            radius += (size - radius) * k;
+        }
+        palette = Vec4::new(centre.x, centre.y, radius, moon.crack);
+        burst = moon.burst;
+    }
+    let clock = Vec4::new(storm.clock, world, age, burst);
     let sun_color = state.sun_color.to_linear();
     if materials
         .get(&sky.0)
@@ -136,6 +164,30 @@ fn update_sky(
         material.clock = clock;
         material.palette = palette;
     }
+}
+
+/// Where the sky puts the moon before the fight, in units of screen height
+/// from the centre: ahead and growing, then sinking below as the flight
+/// skims its surface.
+fn moon_approach(age: f32) -> (Vec2, f32) {
+    const KEYS: [(f32, Vec2, f32); 6] = [
+        (0., Vec2::new(0.5, 0.14), 0.23),
+        (55., Vec2::new(0.56, 0.12), 0.33),
+        (115., Vec2::new(0.7, 0.02), 0.6),
+        (162., Vec2::new(0.74, 0.), 0.7),
+        (192., Vec2::new(0.3, -4.6), 4.2),
+        (240., Vec2::new(0.28, -4.66), 4.25),
+    ];
+    let mut prev = KEYS[0];
+    for key in KEYS {
+        if age <= key.0 {
+            let u = ((age - prev.0) / (key.0 - prev.0).max(1e-3)).clamp(0., 1.);
+            let u = u * u * (3. - 2. * u);
+            return (prev.1.lerp(key.1, u), prev.2 + (key.2 - prev.2) * u);
+        }
+        prev = key;
+    }
+    (prev.1, prev.2)
 }
 
 pub(super) struct DesertSkyPlugin;

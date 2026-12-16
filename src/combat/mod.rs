@@ -507,7 +507,7 @@ fn setup_bullet_assets(
             glow_transform: glow_transform(kind),
         };
     }
-    for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss, Biome::Caldera, Biome::Orbit] {
+    for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss, Biome::Caldera, Biome::Orbit, Biome::Moon] {
         for kind in ALL_KINDS.into_iter().skip(1) {
             let handles = crate::render::projectiles::threats::bake(
                 biome, kind, assets.handles(kind), meshes, materials, glow_sprite.clone(),
@@ -688,6 +688,7 @@ fn threat_speed(biome: Biome, kind: BulletKind) -> f32 {
         Biome::Ocean => (1.24, 1.18, 1.31, 1.37),
         Biome::Caldera => (1.28, 1.22, 1.35, 1.41),
         Biome::Orbit => (1.31, 1.25, 1.38, 1.44),
+        Biome::Moon => (1.34, 1.28, 1.41, 1.47),
         Biome::Abyss => (1.26, 1.20, 1.33, 1.39),
     };
     match kind {
@@ -811,7 +812,7 @@ mod tests {
 
     #[test]
     fn each_world_sets_a_distinct_enemy_speed_without_changing_player_shots() {
-        let worlds = [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss, Biome::Caldera, Biome::Orbit];
+        let worlds = [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss, Biome::Caldera, Biome::Orbit, Biome::Moon];
         for (i, &world) in worlds.iter().enumerate() {
             assert_eq!(threat_speed(world, BulletKind::Player), 1.);
             for kind in crate::render::projectiles::ALL_KINDS.into_iter().skip(1) {

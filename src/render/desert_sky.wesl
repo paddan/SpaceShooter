@@ -205,6 +205,203 @@ fn orbit_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
     return mix(col,vec3<f32>(0.18,0.03,0.04)*(0.6+0.8*clouds(q*8.+t)),ash*smoothstep(-0.3,0.4,q.y+ash*0.6-0.2));
 }
 
+
+// A pitted surface: one crater per occupied cell, a dark floor and a
+// bright rim. Returns a brightness factor.
+fn crater(p: vec2<f32>, salt: f32) -> f32 {
+    let cell = floor(p);
+    let on = step(0.5, hash(cell + salt));
+    let off = vec2<f32>(hash(cell + salt + 3.), hash(cell + salt + 5.)) - 0.5;
+    let pit = length(fract(p) - 0.5 - off * 0.4);
+    let size = 0.12 + 0.18 * hash(cell + salt + 8.);
+    return 1. - on * 0.34 * (1. - smoothstep(size * 0.8, size, pit)) + on * 0.24 * exp(-abs(pit - size) * 40.);
+}
+
+// Distance to the nearest border between random cells: the seams the
+// collapsing moon cracks along.
+fn seam(p: vec2<f32>) -> f32 {
+    let g = floor(p);
+    let f = fract(p);
+    var d1 = 8.;
+    var d2 = 8.;
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let o = vec2<f32>(f32(i), f32(j));
+            let r = o + vec2<f32>(hash(g + o), hash(g + o + 17.)) - f;
+            let dd = dot(r, r);
+            if dd < d1 {
+                d2 = d1;
+                d1 = dd;
+            } else if dd < d2 {
+                d2 = dd;
+            }
+        }
+    }
+    return sqrt(d2) - sqrt(d1);
+}
+
+// The flight to the moon and its end. The home planet falls behind, the
+// moon grows ahead and sinks below as the flight skims it, then rolls into
+// place for the fight. `moon` is its disc (centre, radius in screen
+// heights) and the glow of its cracks; `burst` counts the seconds since
+// the killing blow.
+fn moon_sky(pos: vec2<f32>, t: f32, age: f32, moon: vec4<f32>, burst: f32) -> vec3<f32> {
+    let v = view_bindings::view.viewport;
+    let q = (pos-v.xy-v.zw*0.5)/v.w * vec2<f32>(1.,-1.);
+    let broken = smoothstep(3.1,3.3,burst);
+    let since = max(burst-3.2,0.);
+    // Deep space: stars and the band of the galaxy.
+    var col = vec3<f32>(0.002,0.003,0.011);
+    let grid = q*160.;
+    let seed = hash(floor(grid));
+    let twinkle = 0.65+0.35*sin(t*(2.+seed*5.)+seed*40.);
+    let star = step(0.982,seed)*(1.-smoothstep(0.03,0.2,length(fract(grid)-0.5)))*twinkle;
+    let band = exp(-abs(q.y-0.45*q.x-0.18)*9.)*clouds(q*vec2<f32>(9.,22.)+3.1);
+    col += vec3<f32>(0.75,0.82,1.)*star*1.4 + vec3<f32>(0.12,0.08,0.22)*band;
+    // The sun: a hard white star with a streak.
+    let sun = vec2<f32>(-0.66,0.3);
+    let s = q-sun;
+    let sr = length(s);
+    col += vec3<f32>(1.,0.86,0.7)*(exp(-sr*13.)*0.6 + (1.-smoothstep(0.016,0.02,sr))*3.)
+        + vec3<f32>(0.6,0.75,1.)*exp(-abs(s.y)*260.)*exp(-abs(s.x)*9.)*0.9;
+    // Home falls away behind: the limb below shrinks to a lit globe.
+    let leave = smoothstep(0.,45.,age);
+    let far = smoothstep(45.,220.,age);
+    let pc = mix(mix(vec2<f32>(0.12,-2.11),vec2<f32>(-0.58,-0.36),leave),vec2<f32>(-0.66,-0.3),far);
+    let pr = mix(mix(1.75,0.3,pow(leave,0.6)),0.13,far);
+    let pq = (q-pc)/pr;
+    let pd = length(pq);
+    if pd < 1.2 {
+        let n = vec3<f32>(pq,sqrt(max(0.,1.-pd*pd)));
+        let light = clamp(dot(n,normalize(vec3<f32>(-0.75,0.45,0.35))),0.,1.);
+        let deck = clouds(pq*3.+vec2<f32>(t*0.01,0.));
+        let ground = mix(vec3<f32>(0.02,0.04,0.11),vec3<f32>(0.42,0.5,0.75),smoothstep(0.42,0.72,deck));
+        let lot = pq*26.;
+        let cities = step(0.88,hash(floor(lot)))*(1.-smoothstep(0.1,0.25,length(fract(lot)-0.5)))*(1.-smoothstep(0.,0.12,light));
+        let caldera = exp(-length(pq-vec2<f32>(0.25,0.3))*14.);
+        var globe = ground*(light*1.5+0.02) + vec3<f32>(1.2,0.7,0.3)*cities*0.5 + vec3<f32>(2.2,0.35,0.05)*caldera*(1.-light*0.5);
+        // Lit by the blast once the moon goes.
+        globe += vec3<f32>(1.6,1.,0.6)*clamp(dot(n,normalize(vec3<f32>(1.,0.1,0.4))),0.,1.)*exp(-since*0.4)*broken*1.4;
+        col = mix(col,globe,1.-smoothstep(1.-0.006/pr,1.,pd));
+        col += mix(vec3<f32>(0.25,0.55,1.3),vec3<f32>(1.6,0.6,0.25),broken*exp(-since*0.4))
+            *exp(-abs(pd-1.)*pr*260.)*(0.35+light);
+    }
+    // The moon.
+    let mc = moon.xy;
+    let mr = moon.z;
+    let crack = moon.w;
+    let m = (q-mc)/mr;
+    let d = length(m);
+    // The light swings from full to half moon at the terminator, and back.
+    let lz = mix(mix(0.55,-0.05,smoothstep(95.,130.,age)),0.35,smoothstep(170.,200.,age));
+    let sunward = normalize(vec3<f32>(-0.85,0.3,lz));
+    if d < 1.03 && broken < 1. {
+        let z = sqrt(max(0.,1.-d*d));
+        let n = vec3<f32>(m,z);
+        let lit = clamp(dot(n,sunward),0.,1.);
+        let uv = m*(1.+0.3*(1.-z));
+        let maria = clouds(uv*2.1+vec2<f32>(5.,1.));
+        var rock = mix(vec3<f32>(0.45,0.45,0.51),vec3<f32>(0.19,0.19,0.25),smoothstep(0.45,0.7,maria));
+        rock *= crater(uv*4.,7.)*crater(uv*11.,3.)*crater(uv*27.,11.);
+        var surface = rock*(lit*1.45+0.03);
+        // Base lights on the night side once it turns towards the flight.
+        let lot = uv*34.;
+        let base = step(0.9,hash(floor(lot)+2.))*(1.-smoothstep(0.08,0.22,length(fract(lot)-0.5)))
+            *(1.-smoothstep(0.,0.08,lit))*smoothstep(100.,130.,age);
+        surface += mix(vec3<f32>(1.6,0.8,0.25),vec3<f32>(0.3,1.2,2.),hash(floor(lot)+9.))*base*0.6;
+        // Cracks open along the seams as the core collapses, then the whole
+        // crust heats up before it breaks.
+        let e = seam(m*3.2);
+        let heat = smoothstep(0.,3.2,burst);
+        let glow = crack*(1.-smoothstep(0.,0.018+0.022*crack,e))*(0.7+0.3*sin(t*9.+hash(floor(m*3.2))*20.));
+        let halo = crack*exp(-e*28.)*0.25;
+        surface = surface*(1.-0.45*heat) + vec3<f32>(3.,1.3,0.35)*(glow*(1.+3.*heat)+halo*(1.+heat));
+        surface += vec3<f32>(0.9,0.18,0.04)*heat*heat*(1.-z)*0.8;
+        col = mix(col,surface,(1.-smoothstep(1.-0.004/mr,1.,d))*(1.-broken));
+        col += vec3<f32>(0.3,0.4,0.6)*exp(-abs(d-1.)*mr*420.)*lit*0.5*(1.-broken);
+        // Domes and masts along the limb over the crater bastions.
+        let bastion = smoothstep(170.,190.,age)*(1.-smoothstep(236.,244.,age));
+        if bastion > 0. && d > 0.96 {
+            let ang = atan2(m.y,m.x);
+            let cells = 90.;
+            let cell = floor(ang*cells);
+            let along = (fract(ang*cells)-0.5)/cells*mr;
+            let up = (d-1.)*mr;
+            let kind = hash(vec2<f32>(cell,4.));
+            let dome = step(0.72,kind)*(1.-smoothstep(0.009,0.011,length(vec2<f32>(along,up))))*step(-0.001,up);
+            let mast = step(0.55,kind)*(1.-step(0.72,kind))*step(abs(along),0.0012)*step(0.,up)*step(up,0.03);
+            let beacon = step(0.55,kind)*(1.-step(0.72,kind))*exp(-length(vec2<f32>(along,up-0.03))*900.)
+                *step(0.5,fract(t*0.7+kind*5.));
+            col = mix(col,vec3<f32>(0.05,0.05,0.07),(dome+mast)*bastion);
+            col += (vec3<f32>(2.5,0.2,0.15)*beacon + vec3<f32>(1.5,0.9,0.4)*dome*step(0.004,up)*step(fract(along*900.),0.15)*0.4)*bastion;
+        }
+    }
+    // Light pours out of the cracks just before the break.
+    if burst > 0. && broken < 1. && d >= 0.99 {
+        let ang = atan2(m.y,m.x);
+        let rays = pow(clouds(vec2<f32>(ang*16.,t*0.6)),6.)*exp(-(d-1.)*4.);
+        col += vec3<f32>(3.,1.5,0.5)*rays*smoothstep(1.,3.2,burst)*1.6;
+    }
+    // The mass driver: a rail off the moon's shoulder, cargo racing along it.
+    let lane = smoothstep(50.,65.,age)*(1.-smoothstep(118.,132.,age));
+    if lane > 0. {
+        let p0 = mc+vec2<f32>(cos(2.3),sin(2.3))*mr;
+        let dir = vec2<f32>(cos(2.55),sin(2.55));
+        let along = dot(q-p0,dir);
+        let across = dot(q-p0,vec2<f32>(-dir.y,dir.x));
+        if along > 0. {
+            let fade = exp(-along*0.9)*lane;
+            let cargo = fract(along*5.-t*1.1);
+            col += vec3<f32>(0.25,0.7,1.6)*(exp(-abs(across)*1400.)*0.8+exp(-abs(across)*90.)*0.08)*fade;
+            col += vec3<f32>(3.,2.2,1.2)*exp(-abs(across)*380.)*(1.-smoothstep(0.,0.035,cargo))*fade*2.5
+                + vec3<f32>(0.8,1.,1.8)*exp(-abs(across)*600.)*smoothstep(0.,0.035,cargo)*exp(-cargo*9.)*fade*1.4;
+        }
+    }
+    // The break: a fireball, the crust flying apart, a shockwave, a flash,
+    // and at last a ring of rubble.
+    if burst > 3. {
+        let fd = length(q-mc)/mr;
+        let fire = exp(-fd*mix(4.,2.2,smoothstep(0.,2.,since)))*smoothstep(3.,3.25,burst)*exp(-since*1.1);
+        col += vec3<f32>(3.,1.6,0.6)*fire*1.1;
+        for (var i = 0; i < 40; i = i + 1) {
+            let fi = f32(i);
+            let a = hash(vec2<f32>(fi,1.))*6.2832;
+            let dir = vec2<f32>(cos(a),sin(a));
+            let start = sqrt(hash(vec2<f32>(fi,2.)))*0.85;
+            let speed = 0.12+0.5*hash(vec2<f32>(fi,3.));
+            let size = 0.04+0.1*hash(vec2<f32>(fi,4.));
+            let c = mc+dir*mr*(start+speed*since*(1.-0.03*since));
+            // An angular shard: an uneven polygon, tumbling as it goes.
+            let spin = hash(vec2<f32>(fi,5.))*6.2832+since*(hash(vec2<f32>(fi,6.))-0.5)*1.6;
+            var lq = (q-c)/(mr*size*(1.+0.1*since));
+            lq = vec2<f32>(lq.x*cos(spin)-lq.y*sin(spin),lq.x*sin(spin)+lq.y*cos(spin))
+                *vec2<f32>(1.,0.55+0.7*hash(vec2<f32>(fi,7.)));
+            let sides = 4.+floor(hash(vec2<f32>(fi,8.))*3.);
+            let sector = 6.2832/sides;
+            let la = atan2(lq.y,lq.x)+3.1416;
+            let facet = floor(la/sector);
+            let fd2 = length(lq)*cos(la-(facet+0.5)*sector)/cos(sector*0.5);
+            if fd2 < 1. && broken > 0.5 {
+                let grain = clouds(lq*2.3+fi*3.);
+                let rock = mix(vec3<f32>(0.05,0.05,0.06),vec3<f32>(0.27,0.26,0.29),grain)*crater(lq*1.6+fi,fi);
+                let lit = 0.45+0.55*hash(vec2<f32>(facet,fi));
+                let hot = exp(-since*0.45);
+                let torn = smoothstep(0.1,0.9,dot(normalize(q-c),normalize(mc-c)));
+                col = rock*lit*(1.-0.6*smoothstep(0.7,1.,fd2))
+                    + vec3<f32>(3.,1.1,0.2)*smoothstep(0.88,1.,fd2)*(0.25+torn)*hot
+                    + vec3<f32>(1.6,0.45,0.08)*torn*smoothstep(0.55,1.,fd2)*0.5*hot;
+            }
+        }
+        let wave = exp(-abs(length(q-mc)-mr*(1.+since*2.4))*mix(140.,35.,min(since/2.,1.)))*exp(-since*0.9)*broken;
+        col += vec3<f32>(1.5,1.7,2.4)*wave*2.5;
+        col += vec3<f32>(1.,0.95,0.85)*2.4*exp(-since*5.)*broken;
+        let dr = (q-mc)*vec2<f32>(1.,3.2);
+        let belt = exp(-abs(length(dr)/mr-(2.+since*0.08))*5.)*clouds(dr*9./mr+t*0.05)*smoothstep(4.,8.,since);
+        col += vec3<f32>(0.9,0.6,0.35)*belt*0.6;
+    }
+    return col;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy / 470.0;
@@ -322,6 +519,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let reflection = vec3<f32>(0.018,0.48,0.59)*(wave+0.38*shafts)
             + vec3<f32>(0.43,0.96,1.0)*(lace*0.57+sparkle*2.7);
         color = mix(color,sea+reflection*sheen,smoothstep(-0.012,0.008,depth));
+    }
+    if sky.clock.y > 2.5 {
+        return vec4<f32>(moon_sky(in.position.xy,t,sky.clock.z,sky.palette,sky.clock.w), 1.0);
     }
     if sky.clock.y > 1.5 {
         return vec4<f32>(orbit_sky(in.position.xy,t,sky.clock.z), 1.0);

@@ -5,6 +5,7 @@ pub(crate) mod ocean;
 mod abyss;
 mod caldera;
 mod orbit;
+pub(crate) mod moon;
 pub(crate) mod maze;
 mod forms;
 pub(crate) use forms::{DefenderModels, frontier};
@@ -235,9 +236,10 @@ fn contact(
     units: Query<(&PlanePos, &Collider), (With<Enemy>, With<InPlane>, Without<Scattered>)>,
     mut bosses: Query<(&PlanePos, &Collider, &mut Guardian), With<InPlane>>,
     player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
+    moon: Res<moon::MoonSky>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera | Biome::Orbit) {
+    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera | Biome::Orbit | Biome::Moon) {
         return;
     }
     let Ok((p, r)) = player.single() else { return };
@@ -252,7 +254,9 @@ fn contact(
             eye.ram_hit = true;
             true
         });
-    if ram || units.iter().any(touches) {
+    // The moon's body is as hard as any hull until it breaks.
+    let crash = level.biome == Biome::Moon && moon.solid() && p.curr.distance(moon.centre) < moon.radius + r.radius;
+    if ram || crash || units.iter().any(touches) {
         hit.write(PlayerHit { pos: p.curr });
     }
 }
@@ -270,9 +274,13 @@ struct Guardian {
     ram_hit: bool,
     memory: abyss::Memory,
     rig: orbit::Rig,
+    /// Seconds since the guardian appeared.
+    age: f32,
 }
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
-    let (name, hp) = if biome == Biome::Orbit {
+    let (name, hp) = if biome == Biome::Moon {
+        ("THE HOLLOW MOON", 1500)
+    } else if biome == Biome::Orbit {
         ("THE ORRERY", 1340)
     } else if biome == Biome::Caldera {
         ("THE WORLDSMITH", 1260)
@@ -312,7 +320,7 @@ fn guard(
     time: Res<Time<Fixed>>,
     clock: Res<LevelClock>,
     mut eyes: Query<(Entity, &mut Guardian, &Health, &mut PlanePos), Without<Player>>,
-    player: Query<&PlanePos, With<Player>>,
+    mut player: Query<&mut PlanePos, With<Player>>,
     ammo: Res<crate::combat::BulletAssets>,
     level: Res<LevelData>,
     mut hud: Option<ResMut<BossHealth>>,
@@ -328,6 +336,7 @@ fn guard(
         return;
     };
     let dt = time.delta_secs();
+    eye.age += dt;
     let frac = (hp.hp as f32 / hp.max as f32).max(0.);
     if let Some(hud) = hud.as_mut() {
         hud.frac = frac;
@@ -343,7 +352,13 @@ fn guard(
         }
         eye.dying += dt;
         eye.open = false;
-        if eye.dying >= 5. && lives.0 > 0 {
+        let finale = if level.biome == Biome::Moon { moon::FINALE } else { 5. };
+        if level.biome == Biome::Moon
+            && let Some(hud) = hud.as_mut()
+        {
+            hud.name = moon::label(&eye).into();
+        }
+        if eye.dying >= finale && lives.0 > 0 {
             c.entity(root).despawn();
             c.remove_resource::<BossHealth>();
             add_score(&mut score, 25000);
@@ -365,6 +380,21 @@ fn guard(
         eye.bonus = false;
         eye.leader = None;
         sound.write(SoundCue::BossPhase);
+    }
+    if level.biome == Biome::Moon {
+        let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
+        moon::hollow_moon(&mut c, root, &mut eye, &mut pos, pilot, dt, &mut sound, &ammo);
+        let drift = moon::pull(&eye, pilot);
+        if drift != Vec2::ZERO
+            && let Some(mut ship) = player.iter_mut().next()
+        {
+            let limit = Vec2::new(crate::core::PLAY_HALF_W - 0.6, crate::core::PLAY_HALF_H - 0.6);
+            ship.curr = (ship.curr + drift * dt).clamp(-limit, limit);
+        }
+        if let Some(hud) = hud.as_mut() {
+            hud.name = moon::label(&eye).into();
+        }
+        return;
     }
     if level.biome == Biome::Orbit {
         let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
@@ -519,6 +549,13 @@ pub(crate) fn build(app: &mut App) {
             .run_if(resource_exists::<LevelData>),
     );
     app.add_systems(FixedUpdate, ocean::coil.in_set(GameSet::Movement).after(crate::enemies::advance_enemies));
+    app.init_resource::<moon::MoonSky>().add_systems(
+        FixedUpdate,
+        moon::chart
+            .after(guard)
+            .run_if(resource_exists::<LevelData>)
+            .run_if(resource_exists::<LevelClock>),
+    );
     abyss::build(app);
     caldera::build(app);
     maze::build(app);
@@ -621,6 +658,7 @@ mod tests {
         let data = parse_level(include_str!("../../assets/levels/city.ron")).unwrap();
         world.insert_resource(data);
         world.init_resource::<Messages<PlayerHit>>();
+        world.init_resource::<moon::MoonSky>();
         let player = world
             .spawn((Player, PlanePos::new(Vec2::ZERO), Collider { radius: 0.1 }))
             .id();
@@ -651,6 +689,32 @@ mod tests {
         world.entity_mut(player).remove::<Invulnerable>();
         assert_eq!(hits(&mut world), 1);
         assert_eq!(hits(&mut world), 0);
+    }
+
+    #[test]
+    fn the_moon_is_solid_until_it_breaks() {
+        let mut world = World::new();
+        world.insert_resource(parse_level(include_str!("../../assets/levels/moon.ron")).unwrap());
+        world.init_resource::<Messages<PlayerHit>>();
+        world.insert_resource(moon::MoonSky { arrive: 1., centre: moon::CENTRE, radius: moon::RADIUS, ..default() });
+        let player = world
+            .spawn((Player, PlanePos::new(moon::limb(moon::IRIS, -0.5)), Collider { radius: 0.1 }))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(contact);
+        let mut hits = |world: &mut World| {
+            schedule.run(world);
+            world.resource_mut::<Messages<PlayerHit>>().drain().count()
+        };
+        assert_eq!(hits(&mut world), 1);
+        world.resource_mut::<moon::MoonSky>().burst = 0.5;
+        assert_eq!(hits(&mut world), 0, "a broken moon is debris, not a wall");
+        world.resource_mut::<moon::MoonSky>().burst = 0.;
+        world.resource_mut::<moon::MoonSky>().arrive = 0.6;
+        assert_eq!(hits(&mut world), 0, "the moon is still rolling in");
+        world.resource_mut::<moon::MoonSky>().arrive = 1.;
+        world.get_mut::<PlanePos>(player).unwrap().curr = moon::limb(moon::IRIS, 1.);
+        assert_eq!(hits(&mut world), 0, "above the surface");
     }
 
     #[test]
