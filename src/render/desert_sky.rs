@@ -120,7 +120,9 @@ fn update_sky(
         palette.z = 1.;
         palette.w = 1.;
     }
-    let clock = Vec4::new(storm.clock, caldera as u8 as f32, age, 0.0);
+    let orbit = level.as_ref().is_some_and(|l| l.biome == crate::level::biome::Biome::Orbit);
+    let world = if orbit { 2. } else { caldera as u8 as f32 };
+    let clock = Vec4::new(storm.clock, world, age, 0.0);
     let sun_color = state.sun_color.to_linear();
     if materials
         .get(&sky.0)

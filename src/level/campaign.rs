@@ -63,7 +63,7 @@ pub fn hand_over(world: &mut World, id: String, data: LevelData) {
     // collision ground everywhere.
     let splice = handoff_splice_x(origin);
     if let Some(mut terrain) = world.get_resource_mut::<TerrainProfile>() {
-        if matches!(data.biome, Biome::Abyss | Biome::Caldera) {
+        if matches!(data.biome, Biome::Abyss | Biome::Caldera | Biome::Orbit) {
             // Both surface crossings replace the entire ground plane.
             *terrain = TerrainProfile::from_level(&data);
         } else {
@@ -73,7 +73,7 @@ pub fn hand_over(world: &mut World, id: String, data: LevelData) {
         terrain.maze_origin = (data.biome == Biome::Maze).then_some(origin);
     }
     // The sea is flat across the exit. Breakers start just beyond the right edge.
-    world.write_message(if matches!(data.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera) {
+    world.write_message(if matches!(data.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera | Biome::Orbit) {
         TerrainRebuild::ALL
     } else {
         TerrainRebuild { from_x: splice }
@@ -656,6 +656,16 @@ mod tests {
         let world = app.world_mut();
         let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
         assert!(world.resource::<crate::boss::BossHealth>().name.contains("WORLDSMITH"));
+        world.get_mut::<Health>(core).unwrap().hp = 0;
+        tick(&mut app, 720);
+        app.update();
+        app.world_mut().run_schedule(StateTransition);
+        assert_eq!(app.world().resource::<CurrentLevel>().id, "orbit");
+        crate::level::timeline::restart_from_section(app.world_mut(), 4);
+        tick(&mut app, 120);
+        let world = app.world_mut();
+        let core = world.query_filtered::<Entity, With<crate::boss::Boss>>().single(world).unwrap();
+        assert!(world.resource::<crate::boss::BossHealth>().name.contains("ORRERY"));
         world.get_mut::<Health>(core).unwrap().hp = 0;
         tick(&mut app, 720);
         app.update();

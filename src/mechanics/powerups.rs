@@ -6,10 +6,8 @@
 //! player's ship centre (not the smaller hitbox). Their effect is applied
 //! through [`apply_powerup`].
 
-use bevy::asset::RenderAssetUsages;
-use bevy::light::NotShadowCaster;
-use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
+use super::badges::Badge;
 use bevy::time::Fixed;
 use serde::Deserialize;
 
@@ -22,7 +20,6 @@ use crate::mechanics::graze::{GRAZE_METER_MAX, GrazeMeter};
 use crate::mechanics::lives::Lives;
 use crate::mechanics::score::{Score, add_score};
 use crate::player::Player;
-use crate::render::materials::powerup_material;
 
 /// What a dropped powerup grants when collected.
 #[derive(Deserialize, Clone, Copy, Debug, Component, PartialEq, Eq)]
@@ -58,9 +55,17 @@ pub const FALLBACK_SCROLL_SPEED: f32 = 4.0;
 #[derive(Resource, Debug, Clone, Default)]
 pub struct PowerupAssets {
     plate: Handle<Mesh>,
-    rim: Handle<Mesh>,
-    backdrop: Handle<StandardMaterial>,
-    icons: [(Handle<Mesh>, Handle<StandardMaterial>); 3],
+    icons: [Badge; 3],
+}
+
+impl PowerupAssets {
+    pub(crate) fn icon(&self, kind: PowerupKind) -> &Badge {
+        &self.icons[match kind {
+            PowerupKind::Weapon => 0,
+            PowerupKind::Graze => 1,
+            PowerupKind::ExtraLife => 2,
+        }]
+    }
 }
 
 /// Spawns a powerup of `kind` at `at` with all gameplay components and visuals.
@@ -78,27 +83,7 @@ pub fn spawn_powerup(
         Visibility::default(),
     ));
     if assets.plate != Handle::default() {
-        let (icon, ink) = &assets.icons[match kind {
-            PowerupKind::Weapon => 0,
-            PowerupKind::Graze => 1,
-            PowerupKind::ExtraLife => 2,
-        }];
-        pickup.with_children(|badge| {
-            badge.spawn((
-                Mesh3d(assets.plate.clone()),
-                MeshMaterial3d(assets.backdrop.clone()),
-                Transform::from_xyz(0.0, 0.0, 0.12),
-                NotShadowCaster,
-            ));
-            for mesh in [&assets.rim, icon] {
-                badge.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(ink.clone()),
-                    Transform::from_xyz(0.0, 0.0, 0.14),
-                    NotShadowCaster,
-                ));
-            }
-        });
+        pickup.with_child(assets.icon(kind).face(&assets.plate));
     }
     pickup.id()
 }
@@ -133,65 +118,26 @@ pub fn apply_powerup(
     }
 }
 
-/// Draws thick polyline strokes in the camera-facing XY plane.
-pub(crate) fn icon_mesh(strokes: &[&[[f32; 2]]]) -> Mesh {
-    let mut vertices = Vec::new();
-    for stroke in strokes {
-        for edge in stroke.windows(2) {
-            let a = Vec2::from_array(edge[0]);
-            let b = Vec2::from_array(edge[1]);
-            let along = (b - a).normalize() * 0.043;
-            let half = along.perp();
-            let start = a - along;
-            let end = b + along;
-            vertices.extend(
-                [start - half, end - half, end + half, start - half, end + half, start + half]
-                    .map(|point| point.extend(0.0).to_array()),
-            );
-        }
-    }
-    let normals = vec![Vec3::Z.to_array(); vertices.len()];
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-}
-
 fn setup_powerup_assets(
     mut commands: Commands,
+    mut images: Option<ResMut<Assets<Image>>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
-    let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_mut()) else {
+    let (Some(images), Some(meshes), Some(materials)) =
+        (images.as_mut(), meshes.as_mut(), materials.as_mut())
+    else {
         return;
     };
 
-    let designs: [(PowerupKind, &[&[[f32; 2]]]); 3] = [
-        (PowerupKind::Weapon, &[
-            &[[-0.29, -0.11], [0.0, 0.14], [0.29, -0.11]],
-            &[[-0.29, 0.11], [0.0, 0.36], [0.29, 0.11]],
-        ]),
-        (PowerupKind::Graze, &[&[[0.11, 0.34], [-0.19, 0.02], [0.16, 0.02], [-0.12, -0.33]]]),
-        (PowerupKind::ExtraLife, &[&[[-0.28, 0.0], [0.28, 0.0]], &[[0.0, -0.28], [0.0, 0.28]]]),
-    ];
-    let icons = designs.map(|(kind, strokes)| {
-        let mut ink = powerup_material(kind);
-        ink.emissive *= 0.17; // Bloom leaves the symbols' edges distinct.
-        (meshes.add(icon_mesh(strokes)), materials.add(ink))
-    });
+    use super::perks::Perk;
     commands.insert_resource(PowerupAssets {
-        plate: meshes.add(Circle::new(0.58)),
-        rim: meshes.add(Annulus::new(0.51, 0.58)),
-        backdrop: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.07, 0.065, 0.09),
-            unlit: true,
-            fog_enabled: false,
-            ..default()
-        }),
-        icons,
+        plate: meshes.add(Rectangle::new(1.10, 1.10)),
+        icons: [Perk::Arsenal, Perk::Surge, Perk::Repair]
+            .map(|perk| Badge::bake(perk, images, materials)),
     });
 }
 
-/// Drifts every powerup left with the level scroll.
 fn drift_powerups(
     terrain: Option<Res<crate::level::terrain::TerrainProfile>>,
     time: Res<Time<Fixed>>,

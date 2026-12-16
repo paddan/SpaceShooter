@@ -119,6 +119,92 @@ fn caldera_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
     return skycol + fire*0.36*exp(-abs(q.y+0.24)*12.);
 }
 
+// The climb to the moon. The horizon sinks and curves into the planet's
+// limb, the atmosphere thins to a glowing rim and the moon grows ahead.
+fn orbit_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
+    let v = view_bindings::view.viewport;
+    let q = (pos-v.xy-v.zw*0.5)/v.w * vec2<f32>(1.,-1.);
+    let climb = smoothstep(0.,178.,age);
+    let space = smoothstep(0.42,0.82,climb);
+    // The planet: a circle whose top sinks and tightens as the ship climbs.
+    let radius = mix(14.,1.75,pow(climb,1.25));
+    let top = mix(-0.06,-0.36,climb);
+    let centre = vec2<f32>(0.12,top-radius);
+    let above = length(q-centre)-radius;
+    let sun = vec2<f32>(-0.62,mix(0.02,0.19,climb));
+    let toward = smoothstep(0.9,-0.4,q.x-sun.x);
+    // Sky: dawn air below, deep blue above, thinning to black.
+    let air = exp(-max(above,0.)*mix(4.5,26.,climb));
+    let dawn = mix(vec3<f32>(0.32,0.42,0.9),vec3<f32>(1.,0.58,0.36),toward*0.7);
+    var col = mix(vec3<f32>(0.05,0.1,0.36)*(1.-space)+vec3<f32>(0.002,0.003,0.012),dawn,air*(1.-0.35*space));
+    // Stars and a faint band of the galaxy once the air is gone.
+    let grid = q*vec2<f32>(160.,160.);
+    let seed = hash(floor(grid));
+    let twinkle = 0.65+0.35*sin(t*(2.+seed*5.)+seed*40.);
+    let star = step(0.982,seed)*(1.-smoothstep(0.03,0.2,length(fract(grid)-0.5)))*twinkle;
+    let band = exp(-abs(q.y-0.45*q.x-0.18)*9.)*clouds(q*vec2<f32>(9.,22.)+3.1);
+    col += (vec3<f32>(0.75,0.82,1.)*star*1.4+vec3<f32>(0.12,0.08,0.22)*band)*space*step(0.,above);
+    // Aurora curtains hang over the limb on the way up.
+    let aurora = smoothstep(48.,70.,age)*(1.-smoothstep(132.,160.,age));
+    if aurora > 0. {
+        let base = top+0.36-0.12*climb+0.05*sin(q.x*5.+t*0.21)+0.03*clouds(vec2<f32>(q.x*7.,t*0.1));
+        let rise = q.y-base;
+        let rays = 0.45+0.55*pow(clouds(vec2<f32>(q.x*38.+sin(q.x*3.+t*0.4)*2.,t*0.35)),1.6);
+        let curtain = smoothstep(-0.07,0.02,rise)*exp(-max(rise,0.)*6.)*rays;
+        let hue = mix(vec3<f32>(0.1,1.5,0.55),vec3<f32>(0.85,0.18,1.3),smoothstep(0.03,0.24,rise));
+        let fold = 0.6+0.4*sin(q.x*21.+t*0.9+3.*clouds(vec2<f32>(q.x*4.,t*0.2)));
+        col += hue*curtain*fold*aurora*1.3;
+    }
+    // The sun: a glare in the air, a hard white star with a streak in space.
+    let s = q-sun;
+    let r = length(s);
+    col += vec3<f32>(1.,0.86,0.7)*(exp(-r*mix(5.,13.,space))*mix(0.9,0.6,space)
+        + (1.-smoothstep(0.018,0.022,r))*3.)
+        + vec3<f32>(0.6,0.75,1.)*exp(-abs(s.y)*260.)*exp(-abs(s.x)*9.)*space*0.9;
+    // The moon, growing ahead in the last minutes.
+    let near = smoothstep(140.,255.,age);
+    if near > 0. {
+        let m = (q-vec2<f32>(0.5,mix(0.25,0.14,near)))/mix(0.035,0.23,near);
+        let d = length(m);
+        if d < 1.04 {
+            let z = sqrt(max(0.,1.-d*d));
+            let lit = clamp(dot(vec3<f32>(m,z),normalize(vec3<f32>(-0.85,0.25,0.45))),0.,1.);
+            let maria = clouds(m*2.3+vec2<f32>(5.,1.));
+            let cell = m*5.;
+            let pit = length(fract(cell)-0.5-0.25*(vec2<f32>(hash(floor(cell)),hash(floor(cell)+3.))-0.5));
+            let crater = 1.-0.3*step(0.55,hash(floor(cell)+7.))*(1.-smoothstep(0.16,0.2,pit))
+                + 0.18*step(0.55,hash(floor(cell)+7.))*exp(-abs(pit-0.2)*40.);
+            let rock = mix(vec3<f32>(0.42,0.43,0.5),vec3<f32>(0.2,0.2,0.27),smoothstep(0.45,0.7,maria))*crater;
+            let moon = rock*(lit*1.5+0.035) + vec3<f32>(0.02,0.04,0.09);
+            col = mix(col,moon,(1.-smoothstep(0.98,1.02,d))*near) + vec3<f32>(0.3,0.4,0.6)*exp(-abs(d-1.)*30.)*lit*near*0.3;
+        }
+    }
+    // Below the limb: a cloud deck seen from above, then the night side with
+    // cities and the caldera still burning.
+    if above < 0.02 {
+        let depth = max(-above,0.0005);
+        let fore = vec2<f32>(q.x*mix(2.2,6.,climb)/(0.12+depth*3.),1./(depth+0.02)*0.18);
+        let deck = clouds(fore*vec2<f32>(1.,1.)+vec2<f32>(t*mix(0.9,0.12,climb),0.));
+        let cloud = smoothstep(0.42,0.75,deck);
+        let day = toward*(0.35+0.65*(1.-climb))+0.08;
+        var ground = mix(vec3<f32>(0.01,0.018,0.05),vec3<f32>(0.04,0.06,0.13),day);
+        let lot = fore*vec2<f32>(9.,4.);
+        let cities = step(0.86,hash(floor(lot)))*(1.-smoothstep(0.08,0.2,length(fract(lot)-0.5)))
+            *smoothstep(0.45,0.9,climb)*(1.-cloud);
+        ground += vec3<f32>(1.2,0.7,0.3)*cities*0.5;
+        let caldera = exp(-length((q-vec2<f32>(0.3,top-0.05-0.06*climb))*vec2<f32>(1.,4.))*mix(30.,18.,climb));
+        ground += vec3<f32>(2.2,0.35,0.05)*caldera*(1.-cloud*0.7);
+        let tops = mix(vec3<f32>(0.18,0.22,0.42),vec3<f32>(1.05,0.78,0.6),day)*(0.55+0.45*deck);
+        col = mix(col,mix(ground,tops,cloud*mix(1.,0.6,climb)),smoothstep(0.02,-0.004,above));
+    }
+    // A thin rim of atmosphere glows along the limb.
+    let rim = exp(-abs(above-0.004)*mix(60.,280.,climb));
+    col += mix(vec3<f32>(0.25,0.55,1.3),vec3<f32>(1.6,0.6,0.25),toward*0.8)*rim*mix(0.4,1.6,climb);
+    // Out of the ash of the caldera in the first seconds.
+    let ash = 1.-smoothstep(0.,3.2,age);
+    return mix(col,vec3<f32>(0.18,0.03,0.04)*(0.6+0.8*clouds(q*8.+t)),ash*smoothstep(-0.3,0.4,q.y+ash*0.6-0.2));
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy / 470.0;
@@ -236,6 +322,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let reflection = vec3<f32>(0.018,0.48,0.59)*(wave+0.38*shafts)
             + vec3<f32>(0.43,0.96,1.0)*(lace*0.57+sparkle*2.7);
         color = mix(color,sea+reflection*sheen,smoothstep(-0.012,0.008,depth));
+    }
+    if sky.clock.y > 1.5 {
+        return vec4<f32>(orbit_sky(in.position.xy,t,sky.clock.z), 1.0);
     }
     if sky.clock.y > 0.5 {
         let v = view_bindings::view.viewport;

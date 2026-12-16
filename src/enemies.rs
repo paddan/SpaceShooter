@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::combat::patterns::{self, Pattern};
 use crate::combat::{
-    BulletAssets, BulletKind, CaptiveKind, DropKind, Health, Homing, Hostile, ScoreValue,
+    BulletAssets, BulletKind, BulletSpawn, CaptiveKind, DropKind, Health, Homing, Hostile, ScoreValue,
     spawn_bullet,
 };
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
@@ -745,13 +745,10 @@ pub(crate) fn fire_pattern(
         shot.damage = kind.damage();
         shot.vel *= kind.speed_multiplier();
 
-        let entity = spawn_bullet(commands, &shot, assets);
         use crate::combat::trajectories::Motion;
-        let motion = match fire.pattern {
-            Pattern::Sickle { .. } => Some(Motion::sickle(origin, target, shot.vel)),
-            Pattern::SeedRain { .. } => Some(Motion::Seed),
-            _ => None,
-        };
+        let motion = Motion::for_pattern(&fire.pattern, origin, target, &shot);
+        let launch = BulletSpawn { vel: motion.map_or(shot.vel, |m| m.initial(shot.vel)), ..shot };
+        let entity = spawn_bullet(commands, &launch, assets);
         if let Some(motion) = motion {
             commands.entity(entity).insert(assets.flight(motion, &shot));
         }

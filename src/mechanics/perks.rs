@@ -8,13 +8,14 @@
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use super::badges::Badge;
 use bevy::time::Fixed;
 
 use crate::combat::{Faction, Invulnerable};
 use crate::core::{Depth, GameSet, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
-use crate::mechanics::powerups::{FALLBACK_SCROLL_SPEED, icon_mesh};
+use crate::mechanics::powerups::FALLBACK_SCROLL_SPEED;
 use crate::player::Player;
 
 /// One upgrade the player can pick at a gate.
@@ -77,7 +78,7 @@ impl Perk {
             Perk::Magnet => "pulls in powerups",
             Perk::Overcharge => "parry costs 35%",
             Perk::GrazeAmp => "graze charges 50% faster",
-            Perk::Plating => "shield absorbs a hit, recharges",
+            Perk::Plating => "recharging 1-hit shield",
             Perk::Seekers => "homing missiles",
             Perk::HeavyRounds => "+1 damage per shot",
             Perk::Repair => "+1 life",
@@ -89,62 +90,6 @@ impl Perk {
     /// Whether the perk is spent the moment it is taken.
     pub fn is_instant(self) -> bool {
         Self::FILLERS.contains(&self)
-    }
-
-    /// Badge colour (linear, used as emissive).
-    fn colour(self) -> LinearRgba {
-        match self {
-            Perk::Coolant => LinearRgba::rgb(0.2, 0.9, 2.4),
-            Perk::Magnet => LinearRgba::rgb(2.4, 0.5, 1.6),
-            Perk::Overcharge => LinearRgba::rgb(0.4, 2.4, 2.4),
-            Perk::GrazeAmp => LinearRgba::rgb(0.5, 2.2, 2.6),
-            Perk::Plating => LinearRgba::rgb(1.4, 1.6, 2.6),
-            Perk::Seekers => LinearRgba::rgb(2.6, 1.2, 0.3),
-            Perk::HeavyRounds => LinearRgba::rgb(2.6, 0.6, 0.4),
-            Perk::Repair => LinearRgba::rgb(0.6, 2.6, 0.8),
-            Perk::Arsenal => LinearRgba::rgb(2.6, 2.0, 0.4),
-            Perk::Surge => LinearRgba::rgb(0.3, 2.4, 2.0),
-        }
-    }
-
-    /// Line strokes of the badge icon, in a unit badge.
-    fn strokes(self) -> &'static [&'static [[f32; 2]]] {
-        match self {
-            // A snowflake.
-            Perk::Coolant => &[
-                &[[0.0, -0.32], [0.0, 0.32]],
-                &[[-0.28, -0.16], [0.28, 0.16]],
-                &[[-0.28, 0.16], [0.28, -0.16]],
-            ],
-            // A horseshoe magnet.
-            Perk::Magnet => &[&[[-0.22, 0.3], [-0.22, -0.08], [-0.12, -0.26], [0.12, -0.26], [0.22, -0.08], [0.22, 0.3]]],
-            // A double chevron outwards.
-            Perk::Overcharge => &[
-                &[[-0.3, 0.2], [-0.1, 0.0], [-0.3, -0.2]],
-                &[[0.3, 0.2], [0.1, 0.0], [0.3, -0.2]],
-            ],
-            // A zigzag wave.
-            Perk::GrazeAmp => &[&[[-0.32, 0.0], [-0.16, 0.22], [0.0, -0.22], [0.16, 0.22], [0.32, 0.0]]],
-            // A shield.
-            Perk::Plating => &[&[[-0.24, 0.26], [0.24, 0.26], [0.24, 0.0], [0.0, -0.3], [-0.24, 0.0], [-0.24, 0.26]]],
-            // Two arrows curving up and down.
-            Perk::Seekers => &[
-                &[[-0.3, -0.05], [0.0, 0.1], [0.28, 0.3]],
-                &[[-0.3, 0.05], [0.0, -0.1], [0.28, -0.3]],
-            ],
-            // A thick bar.
-            Perk::HeavyRounds => &[
-                &[[-0.3, 0.08], [0.3, 0.08]],
-                &[[-0.3, -0.08], [0.3, -0.08]],
-                &[[0.3, 0.08], [0.3, -0.08]],
-            ],
-            // A plus.
-            Perk::Repair => &[&[[-0.28, 0.0], [0.28, 0.0]], &[[0.0, -0.28], [0.0, 0.28]]],
-            // A chevron up.
-            Perk::Arsenal => &[&[[-0.28, -0.12], [0.0, 0.16], [0.28, -0.12]]],
-            // A lightning bolt.
-            Perk::Surge => &[&[[0.11, 0.34], [-0.19, 0.02], [0.16, 0.02], [-0.12, -0.33]]],
-        }
     }
 }
 
@@ -360,44 +305,35 @@ pub fn gate_heights(floor: f32, roof: f32) -> [f32; 3] {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct PerkAssets {
     plate: Handle<Mesh>,
-    rim: Handle<Mesh>,
-    backdrop: Handle<StandardMaterial>,
     shield: Handle<Mesh>,
     shield_material: Handle<StandardMaterial>,
-    icons: Vec<(Perk, Handle<Mesh>, Handle<StandardMaterial>)>,
+    icons: Vec<(Perk, Badge)>,
+}
+
+impl PerkAssets {
+    pub(crate) fn icon(&self, perk: Perk) -> Option<&Badge> {
+        self.icons.iter().find(|(kind, _)| *kind == perk).map(|(_, icon)| icon)
+    }
 }
 
 fn setup_perk_assets(
     mut commands: Commands,
+    mut images: Option<ResMut<Assets<Image>>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
 ) {
-    let (Some(meshes), Some(materials)) = (meshes.as_mut(), materials.as_mut()) else {
+    let (Some(images), Some(meshes), Some(materials)) =
+        (images.as_mut(), meshes.as_mut(), materials.as_mut())
+    else {
         return;
     };
     let icons = Perk::LASTING
         .into_iter()
         .chain(Perk::FILLERS)
-        .map(|perk| {
-            let ink = StandardMaterial {
-                base_color: Color::LinearRgba(perk.colour() * 0.4),
-                emissive: perk.colour() * 1.6,
-                unlit: true,
-                fog_enabled: false,
-                ..default()
-            };
-            (perk, meshes.add(icon_mesh(perk.strokes())), materials.add(ink))
-        })
+        .map(|perk| (perk, Badge::bake(perk, images, materials)))
         .collect();
     commands.insert_resource(PerkAssets {
-        plate: meshes.add(RegularPolygon::new(0.72, 6)),
-        rim: meshes.add(Annulus::new(0.64, 0.74).mesh().resolution(6)),
-        backdrop: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.05, 0.05, 0.08),
-            unlit: true,
-            fog_enabled: false,
-            ..default()
-        }),
+        plate: meshes.add(Rectangle::new(1.28, 1.28)),
         shield: meshes.add(Sphere::new(1.0).mesh().ico(3).expect("valid sphere")),
         shield_material: materials.add(StandardMaterial {
             base_color: Color::srgba(0.4, 0.7, 1.0, 0.12),
@@ -420,27 +356,8 @@ pub fn spawn_perk_pickup(commands: &mut Commands, perk: Perk, gate: u32, at: Vec
         Transform::from_xyz(at.x, at.y, 0.0),
         Visibility::default(),
     ));
-    if let Some((_, icon, ink)) = assets.icons.iter().find(|(kind, ..)| *kind == perk) {
-        badge.with_children(|badge| {
-            badge.spawn((
-                Mesh3d(assets.plate.clone()),
-                MeshMaterial3d(assets.backdrop.clone()),
-                Transform::from_xyz(0.0, 0.0, 0.12).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_6)),
-                NotShadowCaster,
-            ));
-            badge.spawn((
-                Mesh3d(assets.rim.clone()),
-                MeshMaterial3d(ink.clone()),
-                Transform::from_xyz(0.0, 0.0, 0.14).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_6)),
-                NotShadowCaster,
-            ));
-            badge.spawn((
-                Mesh3d(icon.clone()),
-                MeshMaterial3d(ink.clone()),
-                Transform::from_xyz(0.0, 0.0, 0.15).with_scale(Vec3::splat(1.2)),
-                NotShadowCaster,
-            ));
-        });
+    if let Some(icon) = assets.icon(perk) {
+        badge.with_child(icon.face(&assets.plate));
     }
     badge.id()
 }

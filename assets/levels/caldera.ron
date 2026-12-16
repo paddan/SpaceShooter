@@ -1,6 +1,7 @@
 (
     name: "Crown of Ash",
     biome: Caldera,
+    next: Some("orbit"),
     scroll_speed: 6.7,
     speed_ramp: Some((from: 5.2, secs: 9.0)),
     sections: [

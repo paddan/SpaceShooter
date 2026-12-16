@@ -68,6 +68,14 @@ The Archivist remembers your last 2.4 seconds of flight. Draw a short path along
 
 ![Manta threading the moving presses of the Worldsmith](docs/screenshots/worldsmith.jpg)
 
+**Escape Velocity** (level 9) leaves the planet for its moon. Climb above the cloud deck, through curtains of aurora and past the Kármán line until the planet curves away below. Seven new defenders hold the way up. Lance beads hang on their aim line before they fire along it. Halos spin towards you as one ring. A curtain's opening switches between above and below your altitude. Slingshot fire is thrown away from you and then pulled back to where you were.
+
+![Phoenix dodging spinning halos beneath the aurora in Escape Velocity](docs/screenshots/orbit.jpg)
+
+**The Orrery** guards the moon with three rings of mirror nodes. When the nodes line up, a turquoise sightline marks the bearing of the next lance. Leave the line and fire into the core while its petals are open. In the last phase the outer ring breaks away and sweeps across the arena. Fly through an opening at one of its nodes.
+
+![The Orrery's outer ring sweeping across the arena](docs/screenshots/orrery.jpg)
+
 Each step through the campaign shortens the interval between regular enemy volleys by 1.5% on every difficulty setting. The initial warning time stays the same.
 
 The main mechanics are graze, parry, rescuable wingmen and terrain you can crash into.
@@ -331,9 +339,9 @@ The pointer is captured during play. Escape pauses and releases it, and pressing
 
 **Weapon sets.** Your ship keeps its primary weapon when you switch modules. Double chevrons unlock five modules in order. Trident adds a narrow spread, Fan a wider spread, Twin Lance two parallel heavy shots, Crossfire crossing shots and Storm wide heavy shots. Two modules can fire at once. Each unlock equips the two newest modules. Use the wheel to cycle through all unlocked pairs, up to ten. Heavy modules slow the fire rate. Changing the pair keeps your heat and firing cooldown.
 
-**Pickups.** At maximum level a weapon pickup refreshes two seconds of faster, heat-free fire and protects against one module loss. Extra pickups cannot stack damage or duration. An unprotected hit removes the most recently unlocked module. Each new level starts with your ship’s primary weapon. A lightning bolt charges graze and a plus sign grants an extra life.
+**Pickups.** The gold three-shot badge unlocks the weapon shown beside NEXT. The cyan lightning shield adds 25% parry charge. The white mark on the cyan bar shows the current parry cost. The green cross grants one life. At maximum level a weapon pickup refreshes two seconds of faster, heat-free fire and protects against one module loss. Extra pickups cannot stack damage or duration. An unprotected hit removes the most recently unlocked module. Each new level starts with your ship’s primary weapon.
 
-**Upgrade gates.** Three times a level, three hexagonal badges drift in, top, middle and bottom, and the HUD lists what each one gives. Fly into one to keep it for the rest of the run; the other two dissolve. One lasting perk is active at a time. New perks equip immediately. Ctrl + wheel cycles through collected perks across levels. The shield only recharges while equipped. The upgrades are Coolant (guns heat 40% slower), Magnet (powerups are pulled in), Overcharge (parry costs 35%), Graze Amp (graze charges 50% faster), Plating (a shield that absorbs one hit and recharges in 20 s), Seekers (homing missiles every fourth volley fired with Seekers equipped) and Heavy Rounds (+1 damage per shot). Once all are taken, gates offer an extra life, a weapon level or a full graze meter instead.
+**Upgrade gates.** Three badges drift in at each gate. Match their symbols to the top, middle and bottom rows in the upper-right panel to see what each one grants. Fly into one to keep it for the rest of the run; the other two dissolve. One lasting perk is active at a time. New perks equip immediately. Ctrl + wheel cycles through collected perks across levels. The shield only recharges while equipped. The upgrades are Coolant (guns heat 40% slower), Magnet (powerups are pulled in), Overcharge (parry costs 35%), Graze Amp (graze charges 50% faster), Plating (a shield that absorbs one hit and recharges in 20 s), Seekers (homing missiles every fourth volley fired with Seekers equipped) and Heavy Rounds (+1 damage per shot). Once all are taken, gates offer an extra life, a weapon level or a full graze meter instead.
 
 **Enemy tactics.** Besides weaving and diving in from the background, enemies park and fire, loop the loop, zigzag, swoop down through the playfield, shudder and then dash straight at you, lay mines, or burst into a brood when killed. Variants of one model wear their own colours.
 

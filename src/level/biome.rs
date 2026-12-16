@@ -23,6 +23,7 @@ pub enum Biome {
     Ocean,
     Abyss,
     Caldera,
+    Orbit,
 }
 
 impl Biome {

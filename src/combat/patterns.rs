@@ -16,9 +16,23 @@ pub const ENEMY_BULLET_RADIUS: f32 = 0.25;
 /// Damage dealt by one enemy bullet.
 pub const ENEMY_BULLET_DAMAGE: i32 = 1;
 
+/// Distance between a [`Pattern::Curtain`] opening and the target's height.
+pub const CURTAIN_OFFSET: f32 = 2.6;
+
 /// A data-driven enemy bullet pattern.
 #[derive(Deserialize, Clone, Debug)]
 pub enum Pattern {
+    /// Beads along the aim line hang still as a warning, then all snap
+    /// forward along it.
+    Lance { beads: u32, speed: f32, length: f32 },
+    /// A spinning circle of shots that travels towards the target as one body.
+    Halo { count: u32, radius: f32, speed: f32, spin: f32 },
+    /// A full-height sheet with a travelling wave and one opening, which
+    /// alternates above and below the target.
+    Curtain { rows: u32, gap: f32, speed: f32, amp: f32 },
+    /// A fan thrown away from the target, pulled back towards the point the
+    /// target held at the throw.
+    Slingshot { count: u32, speed: f32 },
     Sickle { speed: f32 },
     SeedRain { speed: f32 },
     /// Alternate straight and tracking torpedoes from the bow.
@@ -78,6 +92,42 @@ fn shot(pos: Vec2, vel: Vec2) -> BulletSpawn {
 /// [`ENEMY_BULLET_DAMAGE`] and [`Faction::Enemy`].
 pub fn emit(p: &Pattern, origin: Vec2, target: Vec2, shot_index: u32) -> Vec<BulletSpawn> {
     match p {
+        Pattern::Lance { beads, speed, length } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            let last = beads.saturating_sub(1).max(1) as f32;
+            (0..*beads)
+                .map(|i| shot(origin + axis * (*length * i as f32 / last), axis * *speed))
+                .collect()
+        }
+        Pattern::Halo { count, radius, speed, .. } => {
+            let axis = (target - origin).normalize_or(Vec2::NEG_X);
+            let turn = shot_index as f32 * 0.37;
+            (0..*count)
+                .map(|i| {
+                    let a = turn + TAU * i as f32 / (*count).max(1) as f32;
+                    shot(origin + Vec2::from_angle(a) * *radius, axis * *speed)
+                })
+                .collect()
+        }
+        Pattern::Curtain { rows, gap, speed, .. } => {
+            let side = if shot_index.is_multiple_of(2) { 1. } else { -1. };
+            let opening = (target.y + side * CURTAIN_OFFSET).clamp(-7.4, 7.4);
+            let centre = (*rows as f32 - 1.) * 0.5;
+            let mut rows: Vec<f32> = (0..*rows).map(|i| (i as f32 - centre) * *gap).collect();
+            // Leave out the two rows that straddle the opening.
+            rows.sort_by(|a, b| (a - opening).abs().total_cmp(&(b - opening).abs()));
+            rows.into_iter()
+                .skip(2)
+                .map(|y| shot(Vec2::new(origin.x, y), Vec2::new(-*speed, 0.)))
+                .collect()
+        }
+        Pattern::Slingshot { count, speed } => {
+            let away = (origin - target).normalize_or(Vec2::X);
+            let centre = (*count as f32 - 1.) * 0.5;
+            (0..*count)
+                .map(|i| shot(origin, Vec2::from_angle((i as f32 - centre) * 0.42).rotate(away) * *speed))
+                .collect()
+        }
         Pattern::Sickle { speed } => {
             let axis = (target - origin).normalize_or(Vec2::NEG_X);
             (-2..=2).map(|i| shot(origin, Vec2::from_angle(i as f32 * 0.23).rotate(axis) * *speed)).collect()

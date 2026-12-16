@@ -1,12 +1,6 @@
-//! TEMPORARY HUD, pause, game-over and victory overlays.
-//!
-//! Task 16 replaces the HUD and overlays with the real presentation; the title
-//! screen already lives in [`super::menu`]. Until then these plain text
-//! overlays give playtesting readable feedback: lives, score, weapon level,
-//! graze, parry readiness and a short event toast while playing, plus Paused,
-//! GameOver and Victory screens. Entering an overlay state also logs a line,
-//! so a future "the game hung" report can be diagnosed from the terminal even
-//! when the window is not visible.
+//! In-flight instruments, pause, game-over and victory overlays.
+mod cockpit;
+use cockpit::{gate_legend, instruments, spawn_hud};
 
 use bevy::prelude::*;
 
@@ -53,7 +47,7 @@ struct HudPerks;
 /// The upgrade gate legend.
 #[derive(Component)]
 struct HudGate;
-/// Lives/score/weapon/graze/multiplier line.
+/// Run score.
 #[derive(Component)]
 struct HudStatus;
 /// The parry readout, coloured by readiness.
@@ -120,133 +114,26 @@ fn text_font(size: f32) -> TextFont {
     }
 }
 
-/// Spawns the playing HUD: a status row plus a toast line below it.
-fn spawn_hud(mut commands: Commands) {
-    commands
-        .spawn((
-            HudRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                top: Val::Px(14.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(4.0),
-                width: Val::Px(585.0),
-                max_width: Val::Percent(94.0),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.024, 0.035, 0.055, 0.82)),
-        ))
-        .with_children(|root| {
-            root.spawn((HudStatus, Text::new(""), text_font(18.0), TextColor(SAND)));
-            root.spawn((HudParry, Text::new(""), text_font(15.0), TextColor(DIM)));
-            root.spawn((
-                Node { width: Val::Percent(100.0), max_width: Val::Px(320.0), height: Val::Px(6.0), ..default() },
-                BackgroundColor(Color::srgb(0.15, 0.20, 0.25)),
-            )).with_children(|track| {
-                track.spawn((
-                    HudGrazeFill,
-                    Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
-                    BackgroundColor(GRAZE_CYAN),
-                ));
-                track.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Percent(100.0 * PARRY_COST / GRAZE_METER_MAX),
-                        width: Val::Px(2.0),
-                        height: Val::Percent(100.0),
-                        ..default()
-                    },
-                    BackgroundColor(Color::WHITE),
-                ));
-            });
-            root.spawn((HudHeat, Text::new(""), text_font(15.0), TextColor(DIM)));
-            root.spawn((
-                Node { width: Val::Percent(100.0), max_width: Val::Px(320.0), height: Val::Px(6.0), ..default() },
-                BackgroundColor(Color::srgb(0.15, 0.20, 0.25)),
-            )).with_child((
-                HudHeatFill,
-                Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
-                BackgroundColor(HEAT_WARM),
-            ));
-            root.spawn((
-                HudBossMeter,
-                Node {
-                    display: Display::None,
-                    width: Val::Px(320.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    ..default()
-                },
-            ))
-            .with_children(|meter| {
-                meter.spawn((Text::new(""), text_font(16.0), TextColor(SAND), HudBossName));
-                meter
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(7.0),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.05, 0.02, 0.01, 0.8)),
-                    ))
-                    .with_children(|track| {
-                        track.spawn((
-                            HudBossFill,
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            BackgroundColor(SAND),
-                        ));
-                    });
-            });
-            root.spawn((HudPerks, Text::new(""), text_font(14.0), TextColor(PERK_GOLD)));
-            root.spawn((
-                HudToast,
-                Text::new(""),
-                text_font(16.0),
-                TextColor(Color::WHITE),
-            ));
-        });
-
-    // The upgrade gate legend, centred at the top while a gate is on screen.
-    commands.spawn((
-        HudRoot,
-        HudGate,
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(14.0),
-            right: Val::Px(18.0),
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-            display: Display::None,
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.024, 0.035, 0.055, 0.82)),
-        Text::new(""),
-        text_font(17.0),
-        TextColor(PERK_GOLD),
-    ));
-}
-
-/// Show equipped modules, active perk and the gate on screen.
 fn update_perk_hud(
     ship: Res<crate::fleet::Ship>,
     weapon: Res<WeaponLevel>,
     perks: Res<Perks>,
-    badges: Query<(&PerkPickup, &PlanePos)>,
-    mut owned: Query<&mut Text, (With<HudPerks>, Without<HudGate>)>,
-    mut gate: Query<(&mut Text, &mut Node), With<HudGate>>,
+    surplus: Res<WeaponSurplus>,
+    mut owned: Query<&mut Text, With<HudPerks>>,
 ) {
     if let Ok(mut text) = owned.single_mut() {
         let tier = crate::fleet::Ship::tier(weapon.clamped_level());
         let rank = ["", " I", " II"][tier as usize];
-        let mut line = format!("{}{}   {}", ship.name(), rank, ship.weapon());
-        if weapon.clamped_level() > 1 {
-            line.push_str(&format!("   {}", weapon.loadout_name()));
+        let level = weapon.clamped_level();
+        let next = if level < crate::combat::weapons::MAX_WEAPON_LEVEL {
+            WeaponLevel::new(level + 1).name()
+        } else {
+            "OVERDRIVE"
+        };
+        let guard = if surplus.stacks > 0 { "   GUARD" } else { "" };
+        let mut line = format!("LV {level}   {}{rank}   /   NEXT  {next}{guard}", ship.weapon());
+        if level > 1 {
+            line.push_str(&format!("\n{}", weapon.loadout_name()));
         }
         if weapon.pair_count() > 1 {
             line.push_str(&format!("   {}/{}  [WHEEL]", weapon.pair_number(), weapon.pair_count()));
@@ -265,24 +152,6 @@ fn update_perk_hud(
             };
             line.push_str(&shield);
         }
-        if text.0 != line {
-            text.0 = line;
-        }
-    }
-    if let Ok((mut text, mut node)) = gate.single_mut() {
-        let mut offered: Vec<_> = badges.iter().collect();
-        offered.sort_by(|a, b| b.1.curr.y.total_cmp(&a.1.curr.y));
-        let display = if offered.is_empty() { Display::None } else { Display::Flex };
-        if node.display != display {
-            node.display = display;
-        }
-        let rows = ["TOP", "MID", "LOW"];
-        let line = std::iter::once("UPGRADE - fly into one".to_string())
-            .chain(offered.iter().enumerate().map(|(i, (badge, _))| {
-                format!("{:<4}{}  - {}", rows.get(i).unwrap_or(&""), badge.perk.name(), badge.perk.blurb())
-            }))
-            .collect::<Vec<_>>()
-            .join("\n");
         if text.0 != line {
             text.0 = line;
         }
@@ -328,9 +197,7 @@ fn despawn_hud(mut commands: Commands, hud: Query<Entity, With<HudRoot>>) {
 fn update_hud(
     time: Res<Time>,
     mut hints: ResMut<HudHints>,
-    lives: Res<Lives>,
     score: Res<Score>,
-    weapon: Res<WeaponLevel>,
     surplus: Res<WeaponSurplus>,
     graze: Res<GrazeMeter>,
     parry_state: Res<ParryState>,
@@ -350,11 +217,11 @@ fn update_hud(
 ) {
     if let Ok((mut text, mut color)) = heat_text.single_mut() {
         let (line, wanted) = if surplus.overdrive_active() {
-            (format!("OVERDRIVE {:.1}s - no heat", surplus.overdrive), GRAZE_CYAN)
+            (format!("DRIVE  {:.1}s", surplus.overdrive), GRAZE_CYAN)
         } else if heat.overheated {
-            ("HEAT  OVERHEATED - release fire to cool down".to_string(), HEAT_HOT)
+            ("RELEASE FIRE".to_string(), HEAT_HOT)
         } else {
-            ("HEAT".to_string(), DIM)
+            (format!("HEAT  {:.0}%", heat.value * 100.), DIM)
         };
         if text.0 != line {
             text.0 = line;
@@ -378,50 +245,29 @@ fn update_hud(
     let ready = graze.value >= cost && parry_state.cooldown <= 0.0;
 
     if let Ok(mut text) = status.single_mut() {
-        let surplus_tag = if surplus.stacks > 0 {
-            "  GUARD".to_string()
-        } else {
-            String::new()
-        };
-        let line = format!(
-            "LIVES {}   SCORE {}   LV {}{}   x{:.2}",
-            lives.0,
-            score.points,
-            weapon.clamped_level(),
-            surplus_tag,
-            score.multiplier
-        );
+        let line = format!("{:08}", score.points);
         if text.0 != line {
             text.0 = line;
         }
     }
 
     if let Ok((mut text, mut color)) = parry.single_mut() {
-        let wanted = if ready { GRAZE_CYAN } else { DIM };
+        let wanted = if ready || parry_state.active > 0. { GRAZE_CYAN } else { DIM };
         if color.0 != wanted {
             color.0 = wanted;
         }
-        // Each hint shows for a few seconds of the run, then the line
-        // collapses to a short status so the HUD stays out of the way.
-        let dt = time.delta_secs();
-        let help = if ready {
-            hints.ready = (hints.ready - dt).max(0.0);
-            if hints.ready > 0.0 {
-                "Parry ready. Right-click near bullets to reflect them.\nKeyboard K / Gamepad B or Circle."
-            } else {
-                "PARRY READY"
-            }
-        } else if parry_state.cooldown > 0.0 {
-            "Parry cooling down."
+        let state = if parry_state.active > 0. {
+            "ACTIVE".to_string()
+        } else if ready {
+            hints.ready = (hints.ready - time.delta_secs()).max(0.);
+            "READY".into()
+        } else if parry_state.cooldown > 0. {
+            "COOLING".into()
         } else {
-            hints.charge = (hints.charge - dt).max(0.0);
-            if hints.charge > 0.0 {
-                "Fly close to bullets to charge. A parry costs part of the meter.\nHold Left Shift or LB to see the graze ring."
-            } else {
-                ""
-            }
+            hints.charge = (hints.charge - time.delta_secs()).max(0.);
+            format!("COST {cost:.0}%")
         };
-        let line = format!("GRAZE {:.0}%   {help}", graze.value.floor());
+        let line = format!("PARRY  {:.0}%   {state}",graze.value.floor());
         if text.0 != line {
             text.0 = line;
         }
@@ -743,7 +589,7 @@ impl Plugin for TempUiPlugin {
             .add_systems(OnExit(AppState::Playing), despawn_hud)
             .add_systems(
                 Update,
-                (update_hud, update_perk_hud, update_boss_meter, (toast_events, tick_toast).chain())
+                (update_hud, instruments.after(update_hud), gate_legend, update_perk_hud, update_boss_meter, (toast_events, tick_toast).chain())
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(OnEnter(AppState::Paused), spawn_pause_overlay)
@@ -783,6 +629,24 @@ mod tests {
         app.update();
         app.update();
         (app, path)
+    }
+
+    #[test]
+    fn cockpit_tracks_weapon_unlocks_and_discounted_parries() {
+        let (mut app, _) = app_with_score_file("cockpit");
+        enter(&mut app, AppState::Playing);
+        for (level, next, cost) in [(1, "TRIDENT", 50.), (6, "OVERDRIVE", 35.)] {
+            app.insert_resource(WeaponLevel::new(level));
+            if level == 6 {
+                app.world_mut().resource_mut::<Perks>().take(Perk::Overcharge);
+            }
+            app.update();
+            let world = app.world_mut();
+            let marker = world.query_filtered::<&Node, With<cockpit::CostMark>>().single(world).unwrap();
+            assert_eq!(marker.left, Val::Percent(cost));
+            let loadout = world.query_filtered::<&Text, With<HudPerks>>().single(world).unwrap();
+            assert!(loadout.0.contains(next));
+        }
     }
 
     #[test]

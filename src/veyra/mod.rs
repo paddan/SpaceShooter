@@ -4,6 +4,7 @@ mod bastion;
 pub(crate) mod ocean;
 mod abyss;
 mod caldera;
+mod orbit;
 pub(crate) mod maze;
 mod forms;
 pub(crate) use forms::{DefenderModels, frontier};
@@ -236,7 +237,7 @@ fn contact(
     player: Query<(&PlanePos, &Collider), (With<Player>, Without<Invulnerable>)>,
     mut hit: MessageWriter<PlayerHit>,
 ) {
-    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera) {
+    if !level.biome.is_veyra() && !matches!(level.biome, Biome::Ocean | Biome::Abyss | Biome::Caldera | Biome::Orbit) {
         return;
     }
     let Ok((p, r)) = player.single() else { return };
@@ -268,9 +269,12 @@ struct Guardian {
     bonus: bool,
     ram_hit: bool,
     memory: abyss::Memory,
+    rig: orbit::Rig,
 }
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
-    let (name, hp) = if biome == Biome::Caldera {
+    let (name, hp) = if biome == Biome::Orbit {
+        ("THE ORRERY", 1340)
+    } else if biome == Biome::Caldera {
         ("THE WORLDSMITH", 1260)
     } else if biome == Biome::Abyss {
         ("THE ARCHIVIST", 1030)
@@ -361,6 +365,14 @@ fn guard(
         eye.bonus = false;
         eye.leader = None;
         sound.write(SoundCue::BossPhase);
+    }
+    if level.biome == Biome::Orbit {
+        let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
+        orbit::orrery(&mut c, root, &mut eye, &mut pos, pilot, clock.t, dt, &mut sound, &ammo);
+        if let Some(hud) = hud.as_mut() {
+            hud.name = orbit::label(&eye, clock.t).into();
+        }
+        return;
     }
     if level.biome == Biome::Caldera {
         caldera::forge(&mut c, root, &mut eye, &mut pos, dt, &mut sound);

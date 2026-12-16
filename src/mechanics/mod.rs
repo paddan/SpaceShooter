@@ -3,6 +3,7 @@
 //! Task 4 defines the data types; lives, score and the graze meter arrive in
 //! Task 7.
 
+pub(crate) mod badges;
 pub mod difficulty;
 pub mod graze;
 pub mod leaderboard;
