@@ -705,15 +705,27 @@ fn enemy_fire(
     level: Option<Res<crate::level::timeline::CurrentLevel>>,
     assets: Res<BulletAssets>,
     mut commands: Commands,
-    mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos), With<InPlane>>,
+    mut enemies: Query<(&mut Enemy, &EnemyBehaviour, &PlanePos, Option<&Leash>), With<InPlane>>,
     players: Query<&PlanePos, With<Player>>,
+    wingmen: Query<&PlanePos, With<crate::mechanics::wingmen::Wingman>>,
     difficulty: Option<Res<crate::mechanics::difficulty::Difficulty>>,
+    orders: Option<Res<crate::enemy_ai::EnemyOrders>>,
+    clock: Option<Res<crate::enemy_ai::fire::VolleyClock>>,
+    time: Res<Time<Fixed>>,
 ) {
-    let player = players.iter().next().map(|pos| pos.curr);
+    let ship = players.iter().next();
+    let player = ship.map(|pos| pos.curr);
+    let ship_vel = ship.map_or(Vec2::ZERO, |pos| (pos.curr - pos.prev) / time.delta_secs().max(1e-4));
+    let wingmen: Vec<(Vec2, Vec2)> = wingmen
+        .iter()
+        .map(|pos| (pos.curr, (pos.curr - pos.prev) / time.delta_secs().max(1e-4)))
+        .collect();
+    let wingman_pos: Vec<Vec2> = wingmen.iter().map(|w| w.0).collect();
+    let beat = clock.is_some_and(|c| c.beat);
     let pace = difficulty.map_or(1.0, |d| d.fire_interval());
     let repeat = pace * level.map_or(1., |l| l.repeat_interval());
 
-    for (mut enemy, behaviour, pos) in &mut enemies {
+    for (mut enemy, behaviour, pos, leash) in &mut enemies {
         let Some(fire) = &behaviour.fire else {
             continue;
         };
@@ -722,13 +734,31 @@ fn enemy_fire(
         if enemy.age + 1e-4 < due {
             continue;
         }
+        // Commanded enemies may wait for the volley beat, never fire earlier.
+        let commanded = leash.and(orders.as_deref()).map(|o| &o.0);
+        if let Some(o) = commanded
+            && crate::enemy_ai::fire::hold_shot(enemy.age, due, o.volley, beat)
+        {
+            continue;
+        }
         // On time the cadence is kept exactly; a late shot (e.g. an enemy
         // arriving from depth after its start delay) restarts the interval
         // from now instead of firing the missed shots back to back.
         enemy.next_fire = Some(due.max(enemy.age) + fire.interval * repeat);
 
         // Aim at the player; without one, fire straight ahead.
-        let target = player.unwrap_or(pos.curr + Vec2::X * 10.0);
+        let mut target = player.unwrap_or(pos.curr + Vec2::X * 10.0);
+        if let Some(o) = commanded
+            && let Some(picked) = crate::enemy_ai::steer::pick_target(o.target, pos.curr, player, &wingman_pos)
+        {
+            let vel = if picked == player.unwrap_or(Vec2::NAN) {
+                ship_vel
+            } else {
+                wingmen.iter().find(|w| w.0 == picked).map_or(Vec2::ZERO, |w| w.1)
+            };
+            let speed = fire.pattern.speed() * fire.bullet.speed_multiplier();
+            target = crate::enemy_ai::fire::aim_point(pos.curr, picked, vel, speed, o.lead);
+        }
         fire_pattern(&mut commands, &assets, fire, pos.curr, target, enemy.shots);
         enemy.shots += 1;
     }

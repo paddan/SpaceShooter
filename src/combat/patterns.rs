@@ -108,6 +108,32 @@ pub enum Pattern {
     },
 }
 
+impl Pattern {
+    /// The base speed of the pattern's shots (before the bullet kind's multiplier).
+    pub fn speed(&self) -> f32 {
+        match self {
+            Pattern::Lance { speed, .. }
+            | Pattern::Halo { speed, .. }
+            | Pattern::Curtain { speed, .. }
+            | Pattern::Slingshot { speed, .. }
+            | Pattern::Infall { speed, .. }
+            | Pattern::Comet { speed, .. }
+            | Pattern::Shatter { speed, .. }
+            | Pattern::Eclipse { speed, .. }
+            | Pattern::Sickle { speed }
+            | Pattern::SeedRain { speed }
+            | Pattern::Torpedo { speed, .. }
+            | Pattern::BreachPair { speed, .. }
+            | Pattern::Scissors { speed, .. }
+            | Pattern::EchoFan { speed, .. }
+            | Pattern::Aimed { speed, .. }
+            | Pattern::Ring { speed, .. }
+            | Pattern::Spiral { speed, .. }
+            | Pattern::Wall { speed, .. } => *speed,
+        }
+    }
+}
+
 fn shot(pos: Vec2, vel: Vec2) -> BulletSpawn {
     BulletSpawn {
         pos,

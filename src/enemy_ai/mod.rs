@@ -6,6 +6,7 @@ use crate::core::GameSet;
 use crate::enemies::advance_enemies;
 use bevy::prelude::*;
 
+pub(crate) mod fire;
 pub(crate) mod steer;
 
 /// Longest distance an enemy may stray from its path, at aggression 1.
@@ -67,6 +68,14 @@ impl Plugin for EnemyAiPlugin {
             )
                 .in_set(GameSet::Movement)
                 .before(advance_enemies),
+        )
+        .add_systems(
+            FixedUpdate,
+            (
+                fire::tick_clock.run_if(resource_exists::<EnemyOrders>),
+                fire::drop_clock.run_if(not(resource_exists::<EnemyOrders>)),
+            )
+                .in_set(GameSet::Input),
         );
     }
 }
