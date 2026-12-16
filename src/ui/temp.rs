@@ -699,6 +699,25 @@ mod tests {
     }
 
     #[test]
+    fn a_commander_run_is_marked_on_the_leaderboard() {
+        use crate::mechanics::leaderboard::{leaderboard_path, load};
+        let (mut app, path) = app_with_score_file("leaderboard-vs");
+        let board_path = leaderboard_path(&path);
+        enter(&mut app, AppState::Playing);
+        let mut profile = crate::ai::Provider::Compatible.preset();
+        profile.name = "Foe".into();
+        app.world_mut().insert_resource(crate::ui::enemy_ai::Commander::new(profile));
+        app.world_mut().resource_mut::<Score>().points = 300;
+        enter(&mut app, AppState::GameOver);
+        app.update();
+        let saved = load(&board_path);
+        assert_eq!(saved.entries[0].enemy_ai.as_deref(), Some("Foe"));
+        assert_eq!(saved.entries[0].pilot_label(), "Player vs Foe");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(board_path).ok();
+    }
+
+    #[test]
     fn ended_runs_join_the_leaderboard_and_show_their_rank() {
         use crate::mechanics::leaderboard::{leaderboard_path, load};
         let (mut app, path) = app_with_score_file("leaderboard");

@@ -32,6 +32,9 @@ pub struct Entry {
     /// "Player" or the AI profile name.
     pub pilot: String,
     pub ai: bool,
+    /// Profile that commanded the enemies, when one did.
+    #[serde(default)]
+    pub enemy_ai: Option<String>,
     pub score: u64,
     /// Level display name.
     pub level: String,
@@ -44,6 +47,16 @@ pub struct Entry {
     pub time_s: f32,
     /// Seconds since the Unix epoch.
     pub when: u64,
+}
+
+impl Entry {
+    /// The pilot, and the enemy commander when there was one: "Player vs B".
+    pub fn pilot_label(&self) -> String {
+        match &self.enemy_ai {
+            Some(profile) => format!("{} vs {profile}", self.pilot),
+            None => self.pilot.clone(),
+        }
+    }
 }
 
 fn normal() -> String {
@@ -112,6 +125,7 @@ fn load_at_startup(path: Res<HighScorePath>, mut board: ResMut<Leaderboard>) {
 /// Records the run as it ends. The capture harness flies an invincible pilot and is left out.
 pub(crate) fn record_run(
     ai: Option<Res<crate::ui::ai::Flight>>,
+    commander: Option<Res<crate::ui::enemy_ai::Commander>>,
     session: Option<Res<crate::playtest::Session>>,
     state: Res<State<AppState>>,
     score: Res<Score>,
@@ -136,6 +150,7 @@ pub(crate) fn record_run(
     let entry = Entry {
         ai: ai.is_some() || session.is_some(),
         pilot,
+        enemy_ai: commander.map(|c| c.name().to_owned()),
         score: score.points,
         level: level
             .map(|l| l.name.clone())
@@ -175,6 +190,7 @@ mod tests {
         Entry {
             pilot: pilot.into(),
             ai: pilot != MANUAL_PILOT,
+            enemy_ai: None,
             score,
             level: "Savanna".into(),
             victory: false,
@@ -220,6 +236,27 @@ mod tests {
         assert_eq!(load(&path).entries[0].difficulty, "NORMAL");
         std::fs::write(&path, "not ron").unwrap();
         assert!(load(&path).entries.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn vs_runs_round_trip_and_old_boards_load() {
+        let path = std::env::temp_dir().join(format!("ss-leaderboard-vs-{}.ron", std::process::id()));
+        let mut board = Leaderboard::default();
+        let mut versus = entry("Player", 70);
+        versus.enemy_ai = Some("B".into());
+        assert_eq!(versus.pilot_label(), "Player vs B");
+        assert_eq!(entry("Player", 1).pilot_label(), "Player");
+        board.insert(versus);
+        save(&path, &board).unwrap();
+        assert_eq!(load(&path), board);
+        assert_eq!(load(&path).entries[0].enemy_ai.as_deref(), Some("B"));
+        std::fs::write(
+            &path,
+            r#"[(pilot:"Player",ai:false,score:5,level:"Savanna",victory:false,lives:1,time_s:2.0,when:3)]"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path).entries[0].enemy_ai, None);
         std::fs::remove_file(path).unwrap();
     }
 }

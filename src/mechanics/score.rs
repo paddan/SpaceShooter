@@ -144,12 +144,13 @@ pub struct NewHighScore(pub bool);
 /// a continue resets the score, so game overs count as well as victories.
 pub(crate) fn record_high_score(
     ai: Option<Res<crate::ui::ai::Flight>>,
+    commander: Option<Res<crate::ui::enemy_ai::Commander>>,
     score: Res<Score>,
     path: Res<HighScorePath>,
     mut high: ResMut<HighScore>,
     mut new_record: ResMut<NewHighScore>,
 ) {
-    new_record.0 = ai.is_none() && score.points > high.0;
+    new_record.0 = ai.is_none() && commander.is_none() && score.points > high.0;
     if new_record.0 {
         high.0 = score.points;
         if let Err(error) = save_high_score(&path.0, high.0) {
@@ -265,5 +266,28 @@ mod tests {
         assert_eq!(load_high_score(&path), 0);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_commander_run_never_sets_the_manual_high_score() {
+        use crate::ui::enemy_ai::Commander;
+        let path = std::env::temp_dir().join(format!("ss-commander-high-{}.ron", std::process::id()));
+        save_high_score(&path, 100).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Score { points: 500, ..default() })
+            .insert_resource(HighScorePath(path.clone()))
+            .insert_resource(HighScore(100))
+            .init_resource::<NewHighScore>()
+            .insert_resource(Commander::new(crate::ai::Provider::Compatible.preset()))
+            .add_systems(Update, record_high_score);
+        app.update();
+        assert!(!app.world().resource::<NewHighScore>().0);
+        assert_eq!(app.world().resource::<HighScore>().0, 100);
+        assert_eq!(load_high_score(&path), 100);
+        app.world_mut().remove_resource::<Commander>();
+        app.update();
+        assert!(app.world().resource::<NewHighScore>().0);
+        assert_eq!(load_high_score(&path), 500);
+        std::fs::remove_file(path).unwrap();
     }
 }

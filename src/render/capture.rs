@@ -146,6 +146,14 @@ fn capture_menu(
     }
 }
 
+/// `SPACESHOOTER_CAPTURE_ENEMY_AI=<profile name>` starts the run with that
+/// commander; a name with no saved profile is dropped when the title opens.
+fn choose_enemy_ai(mut choice: ResMut<crate::ui::enemy_ai::EnemyAiChoice>) {
+    if let Ok(name) = std::env::var("SPACESHOOTER_CAPTURE_ENEMY_AI") {
+        choice.selected = Some(name);
+    }
+}
+
 fn auto_start(world: &mut World) {
     if let Ok(name) = std::env::var("SPACESHOOTER_CAPTURE_SHIP")
         && let Some(ship) = crate::fleet::Ship::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(&name))
@@ -379,6 +387,7 @@ impl Plugin for CapturePlugin {
             boss_hp: std::env::var("SPACESHOOTER_CAPTURE_BOSS_HP").ok().and_then(|t| t.parse().ok()),
             ..default()
         })
+            .add_systems(Startup, choose_enemy_ai)
             .add_systems(
                 Update,
                 (auto_start.run_if(in_state(AppState::Menu)), capture_menu.run_if(in_state(AppState::Menu)), force_playing),

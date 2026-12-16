@@ -195,11 +195,35 @@ five seconds; press **R** to retry sooner or **Esc** to stop and return to
 the menu. A request already in flight may finish after you stop. AI scores
 are excluded from manual high scores.
 
+### Enemy AI
+
+Open the title screen and use **Enemy AI** to pick one of your saved
+profiles, or leave it on OFF. The profile is the same kind the AI pilot uses.
+You can fly yourself, let the AI pilot fly, or both. If you have no profile
+yet, create one under **AI pilot** first.
+
+About once a second the model gives the enemies orders: follow their path,
+press the attack, flank high or low, pincer, hold or evade your bullets. It can
+also set how aggressive they are, whether they target you or your wingman, how
+far ahead they aim and whether they fire in volleys, and it can add rules the
+game checks every few ticks. A local controller carries the orders out. It
+moves each enemy at most three units away from its scripted path, at a limited
+speed, and never further out of the playfield than the script itself. It can
+delay a shot by at most one second, never fire one earlier than scheduled, and
+aim it ahead of a moving target. Bosses and set pieces stay scripted.
+
+After an invalid reply or a 30-second timeout the enemies fall back to their
+scripts, and the game retries after five seconds. Press **R** to retry
+sooner. The line `ENEMY AI  <profile>   /   N orders   /   <status>` at the
+bottom right shows what the commander is doing. Runs against a commander
+appear on the leaderboard as `Player vs <profile>` and never set the manual
+high score.
+
 ### Leaderboard and saved data
 
 Every run that ends in game over or victory joins one leaderboard, ranked by
 score. Manual runs are listed as `Player`, AI runs by profile name and MCP
-sessions as `MCP pilot`. The title screen shows the top five, and the end
+sessions as `MCP pilot`. Runs against an enemy commander add `vs <profile>`. The title screen shows the top five, and the end
 screen shows the run's rank with the top five. The game keeps the best 100
 runs.
 
@@ -374,7 +398,7 @@ cargo clippy --all-targets
 ```
 
 - **Level data:** each level is one file in `assets/levels/` (`desert.ron`, `savanna.ron`, `suburbs.ron`, `city.ron`, `maze.ron`, `ocean.ron`, `abyss.ron`, `caldera.ron`) holding the timeline, enemy definitions, terrain profile and lighting per section. A level names the one that follows with `next`, and ends when its boss dies or its timeline reaches an `End` event. A `Flock` event spawns an optional leader and its members in a `Line`, `Vee` or `Cluster` formation; ground enemies can carry a `leap`. Enemy paths are `Straight`, `Sine`, `Weave`, `FromDepth`, `Ground`, `Submerge`, `Hold`, `Loop`, `Zigzag` and `Arc`; an enemy can also `dash`, `split` into another enemy, fire mines with a `fuse`, fly as a `locust` in its spawn wave's swarm (`cloud` sets how spread out it arrives, `lurk` hides the swarm in the grass until the ship is that close), `stoop` like a vulture, `snipe` from the grass with a laser like a poacher (`aim`, `beam`), and set its model `scale` and `tint`. A `PerkGate` event opens an upgrade gate, each section can set a `camera` framing (`pitch_deg`, `yaw_deg`, `zoom`), and a `Camera` event reframes it in between. The Sun Eater uses `boss`. The Chorus uses `herd_leader` with `name` for the health bar and a per-phase `trunk_laser` for the tendril beam. In Nightfall each `Defence` event schedules a warning and its attack together. The `Suburbs` biome uses the Watcher for its `Boss` event and `City` uses the Pulse. In `Maze`, the Cartographer guards the exit. The tunnel profile in `src/veyra/maze.rs` controls collision, enemy paths and the moving ribs drawn by `src/veyra/forms/labyrinth.rs`. In a `Portcullis` wave, `height` marks the centre of the gap. In `Ocean`, defeating the Leviathan starts the dive into `Abyss`, where the Archivist guards the trench. Defeating the Archivist leads to `Caldera`, where the Worldsmith guards the forge. Each handoff resets the level clock to zero. The new biome starts at the first terrain chunk boundary at least 96 units ahead. Terrain usually changes at that boundary too. After the dive, the seabed replaces the entire wave field immediately so the ship starts underwater at the same depth as a direct start in The Undertow. Checkpoints and Continue stay in the current level; the title screen starts a run in the level picked there (the desert by default). **F5** (debug builds only) reloads the current level's file and restarts from the current section, without recompiling. **F6** or **N** (debug builds only) ends the current level at once, to try the handoff; on a Mac keyboard the F-keys need **fn** held.
-- **Automated screenshots** (debug builds or `--release --features capture`): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times. Use `SPACESHOOTER_CAPTURE_SHIP=manta` to select a ship by name. `SPACESHOOTER_CAPTURE_LEVEL=suburbs` starts directly in Nightfall. Use `SPACESHOOTER_CAPTURE_LEVEL=city` for Veyra, `SPACESHOOTER_CAPTURE_LEVEL=maze` for Labyrinth, `SPACESHOOTER_CAPTURE_LEVEL=ocean` for Open Sea, `SPACESHOOTER_CAPTURE_LEVEL=abyss` for The Undertow, `SPACESHOOTER_CAPTURE_LEVEL=caldera` for Crown of Ash, `SPACESHOOTER_CAPTURE_LEVEL=orbit` for Escape Velocity or `SPACESHOOTER_CAPTURE_LEVEL=moon` for Moon Attack. `SPACESHOOTER_MUTE=1` silences the game, in any build. Alternatively, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, `SPACESHOOTER_CAPTURE_SECTION=4` then jumps to that section of the next level, `SPACESHOOTER_CAPTURE_BOSS_HP=0.3` sets the boss to that share of its health to show later phases, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate without vsync (capture runs open unfocused and leave the pointer free). With it, `SPACESHOOTER_CAPTURE_GRAPHICS=balanced,75` picks the graphics settings and `SPACESHOOTER_PERF_OFF=bloom,atmos` turns off render features (`msaa`, `bloom`, `atmos`, `shadow`, `haze`, `fog`) to measure their cost. `SPACESHOOTER_CAPTURE_MENU=4` photographs the title screen after four seconds instead of starting a level.
+- **Automated screenshots** (debug builds or `--release --features capture`): `SPACESHOOTER_CAPTURE=1 cargo run` plays through the start of the level, saves three screenshots as `spaceshooter_capture_<n>.png` in the system temp folder, then exits. `SPACESHOOTER_CAPTURE_TIMES=10,45` sets the level times. Use `SPACESHOOTER_CAPTURE_SHIP=manta` to select a ship by name. `SPACESHOOTER_CAPTURE_LEVEL=suburbs` starts directly in Nightfall. Use `SPACESHOOTER_CAPTURE_LEVEL=city` for Veyra, `SPACESHOOTER_CAPTURE_LEVEL=maze` for Labyrinth, `SPACESHOOTER_CAPTURE_LEVEL=ocean` for Open Sea, `SPACESHOOTER_CAPTURE_LEVEL=abyss` for The Undertow, `SPACESHOOTER_CAPTURE_LEVEL=caldera` for Crown of Ash, `SPACESHOOTER_CAPTURE_LEVEL=orbit` for Escape Velocity or `SPACESHOOTER_CAPTURE_LEVEL=moon` for Moon Attack. `SPACESHOOTER_CAPTURE_ENEMY_AI=<profile name>` starts the run with that saved profile commanding the enemies. `SPACESHOOTER_MUTE=1` silences the game, in any build. Alternatively, `SPACESHOOTER_CAPTURE_HANDOFF=20` ends the desert at t=20 so the times count in the savanna, `SPACESHOOTER_CAPTURE_SECTION=4` then jumps to that section of the next level, `SPACESHOOTER_CAPTURE_BOSS_HP=0.3` sets the boss to that share of its health to show later phases, and `SPACESHOOTER_CAPTURE_FPS=1` logs the frame rate without vsync (capture runs open unfocused and leave the pointer free). With it, `SPACESHOOTER_CAPTURE_GRAPHICS=balanced,75` picks the graphics settings and `SPACESHOOTER_PERF_OFF=bloom,atmos` turns off render features (`msaa`, `bloom`, `atmos`, `shadow`, `haze`, `fog`) to measure their cost. `SPACESHOOTER_CAPTURE_MENU=4` photographs the title screen after four seconds instead of starting a level.
 - **Graphics:** ship portraits and in-flight cutouts share the transparent images in `assets/fleet/`. The outer rings use procedural models in `src/veyra/forms/frontier.rs`. Nightfall and Veyra use `src/veyra/forms.rs`. For imported models the source files are in `art/blender/` and the exported GLB models in `assets/models/`. A model is replaced by exporting a new `assets/models/<name>.glb`, with no code changes needed. Third-party assets are credited in [assets/CREDITS.md](assets/CREDITS.md).
 
 ## Releases

@@ -49,7 +49,7 @@ fn spawn_row(parent: &mut ChildSpawnerCommands, rank: usize, entry: &Entry, colo
         .with_children(|row| {
             row.spawn(cell(format!("{}.", rank + 1), 2.4, true, size, color));
             row.spawn(cell(entry.score.to_string(), 5.0, true, size, color));
-            row.spawn(cell(entry.pilot.clone(), 15.0, false, size, color));
+            row.spawn(cell(entry.pilot_label(), 15.0, false, size, color));
             row.spawn(cell(entry.difficulty.clone(), 5.0, false, size, color));
             row.spawn(cell(
                 format!("{}{}", entry.level, if entry.victory { "  WIN" } else { "" }),
@@ -112,6 +112,7 @@ mod tests {
             .map(|i| Entry {
                 pilot: format!("p{i}"),
                 ai: false,
+                enemy_ai: None,
                 score: 100 - i,
                 level: "Savanna".into(),
                 victory: false,

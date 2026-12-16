@@ -95,7 +95,7 @@ pub(crate) struct Commander {
 }
 
 impl Commander {
-    fn new(profile: Profile) -> Self {
+    pub(crate) fn new(profile: Profile) -> Self {
         Self {
             profile,
             orders: Orders::default(),
@@ -112,7 +112,6 @@ impl Commander {
     }
 
     /// Name shown on the leaderboard.
-    #[allow(dead_code)] // read by the leaderboard once runs are marked
     pub(crate) fn name(&self) -> &str {
         &self.profile.name
     }
