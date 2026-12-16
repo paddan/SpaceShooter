@@ -21,6 +21,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
+use std::sync::LazyLock;
 
 use crate::level::biome::{Biome, BiomeMap};
 use super::terrain_blend::{TerrainBlend, TerrainMaterial};
@@ -55,6 +56,12 @@ pub const TERRAIN_DEPTH: f32 = 80.0;
 
 const X_STEP: f32 = 1.0;
 const TERRAIN_SEED: u32 = 7;
+const CAVE_SEED: u32 = 19;
+/// Dune noise, built once: `Fbm::new` fills six permutation tables, which
+/// cost more than sampling. Props, grass and wildlife ask for heights often.
+static DUNE_NOISE: LazyLock<Fbm<Perlin>> = LazyLock::new(|| Fbm::new(TERRAIN_SEED));
+/// Rock noise of the cave walls, built once like [`DUNE_NOISE`].
+static CAVE_NOISE: LazyLock<Fbm<Perlin>> = LazyLock::new(|| Fbm::new(CAVE_SEED));
 const DUNE_AMPLITUDE: f32 = 2.6;
 const DUNE_FREQUENCY: f64 = 0.045;
 const UV_SCALE: f32 = 8.0;
@@ -99,8 +106,7 @@ pub struct TerrainChunk {
 /// of on the flat gameplay-plane height, which would leave them floating where
 /// the sand dips.
 pub fn terrain_height(profile: &TerrainProfile, biome: &BiomeMap, level_x: f32, z: f32) -> f32 {
-    let noise = Fbm::<Perlin>::new(TERRAIN_SEED);
-    profile.ground_y(level_x) + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x)
+    profile.ground_y(level_x) + dune_offset(&DUNE_NOISE, level_x, z) * dune_scale(biome, level_x)
 }
 
 /// Tint of the savanna grass texture: a cool blue-green under the violet blades.
@@ -136,7 +142,6 @@ fn ground_colors(
 /// Local x runs from 0 to [`CHUNK_WIDTH`]; level x is `start_x + local x`.
 /// Vertices with `|z| <= 1` equal `ground_y(level_x)` exactly.
 pub fn terrain_vertices(profile: &TerrainProfile, biome: &BiomeMap, start_x: f32) -> Vec<[f32; 3]> {
-    let noise = Fbm::<Perlin>::new(TERRAIN_SEED);
     let cols = column_count(CHUNK_WIDTH, X_STEP);
     let mut vertices = Vec::with_capacity(cols * Z_ROWS.len());
 
@@ -150,7 +155,7 @@ pub fn terrain_vertices(profile: &TerrainProfile, biome: &BiomeMap, start_x: f32
                 let front = profile.ground_y(level_x + depth * 0.47);
                 -5.5 + (front + 5.5) / (1. + 0.072 * depth)
             } else {
-                profile.ground_y(level_x) + dune_offset(&noise, level_x, z) * dune_scale(biome, level_x)
+                profile.ground_y(level_x) + dune_offset(&DUNE_NOISE, level_x, z) * dune_scale(biome, level_x)
             };
             vertices.push([local_x, y, z]);
         }
@@ -160,7 +165,7 @@ pub fn terrain_vertices(profile: &TerrainProfile, biome: &BiomeMap, start_x: f32
 }
 
 fn cave_vertices(profile: &TerrainProfile, start: f32, end: f32, cols: usize) -> Vec<[f32; 3]> {
-    let noise = Fbm::<Perlin>::new(19);
+    let noise = &*CAVE_NOISE;
     let mut vertices = Vec::with_capacity(cols * 9);
     for row in 0..9 {
         for col in 0..cols {
@@ -897,6 +902,16 @@ mod tests {
             assert!((y - profile.ceiling_y(start + x).unwrap()).abs() < 1e-4);
             let [_, bottom, depth] = vertices[8 * cols + c];
             assert!(bottom < profile.ground_y(start + x) && depth < -10.0);
+        }
+    }
+
+    #[test]
+    fn shared_noise_samples_like_a_fresh_one() {
+        let dunes = Fbm::<Perlin>::new(TERRAIN_SEED);
+        let caves = Fbm::<Perlin>::new(CAVE_SEED);
+        for point in [[0.0, 0.0], [12.5, -3.0], [480.0 * DUNE_FREQUENCY, -1.6], [-60.0, 9.0]] {
+            assert_eq!(DUNE_NOISE.get(point), dunes.get(point));
+            assert_eq!(CAVE_NOISE.get(point), caves.get(point));
         }
     }
 }

@@ -233,7 +233,8 @@ pub(crate) fn finish(world: &mut World) {
             return;
         }
         world.resource_mut::<Time<Virtual>>().pause();
-    } else {
+    } else if state != AppState::Paused {
+        // The pause owns the clock until it is left (`state::thaw_time`).
         world.resource_mut::<Time<Virtual>>().unpause();
     }
     if world.resource::<Session>().active.is_none()
@@ -498,5 +499,30 @@ mod tests {
         assert_eq!(idle["collected"], json!([]));
         assert_eq!(moved["ship"], idle["ship"]);
         assert!(idle["heat"].as_f64().unwrap() < moved["heat"].as_f64().unwrap());
+    }
+
+    #[test]
+    fn a_session_leaves_the_pause_frozen() {
+        // Keep the sender alive: a closed channel ends the session.
+        let (_send, incoming) = mpsc::channel();
+        let (outgoing, _recv) = mpsc::channel();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin))
+            .init_resource::<TerrainProfile>()
+            .init_resource::<CurrentLevel>()
+            .init_resource::<CurrentSection>()
+            .init_resource::<LevelClock>();
+        app.insert_resource(Session::new(incoming, outgoing));
+        app.update();
+        app.update();
+        for state in [AppState::Playing, AppState::Paused] {
+            app.world_mut().resource_mut::<NextState<AppState>>().set(state);
+            app.update();
+        }
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), AppState::Paused);
+        for _ in 0..3 {
+            app.update();
+            assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        }
     }
 }

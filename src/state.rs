@@ -62,6 +62,17 @@ pub fn release_cursor(mut windows: Query<&mut CursorOptions, With<PrimaryWindow>
     }
 }
 
+/// Stops virtual time behind the pause overlay, so grass, wildlife, effects
+/// and animation stand still with the simulation.
+pub(crate) fn freeze_time(mut time: ResMut<Time<Virtual>>) {
+    time.pause();
+}
+
+/// Lets virtual time run again whichever state the pause is left for.
+pub(crate) fn thaw_time(mut time: ResMut<Time<Virtual>>) {
+    time.unpause();
+}
+
 /// Resolves pause input and automatic pauses before the fixed simulation.
 pub(crate) fn update_pause(
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -324,5 +335,31 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(current(&app), AppState::Playing);
+    }
+
+    fn time_paused(app: &App) -> bool {
+        app.world().resource::<Time<Virtual>>().is_paused()
+    }
+
+    #[test]
+    fn pausing_freezes_virtual_time_until_play_resumes() {
+        let mut app = test_app();
+        enter(&mut app, AppState::Playing);
+        assert!(!time_paused(&app));
+
+        enter(&mut app, AppState::Paused);
+        assert!(time_paused(&app), "the world must stand still behind the pause overlay");
+
+        enter(&mut app, AppState::Playing);
+        assert!(!time_paused(&app));
+    }
+
+    #[test]
+    fn quitting_from_the_pause_unfreezes_time() {
+        let mut app = test_app();
+        enter(&mut app, AppState::Playing);
+        enter(&mut app, AppState::Paused);
+        enter(&mut app, AppState::Menu);
+        assert!(!time_paused(&app), "the menu backdrop keeps moving");
     }
 }

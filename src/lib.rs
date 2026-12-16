@@ -100,6 +100,8 @@ impl Plugin for GamePlugin {
             .add_systems(OnEnter(AppState::Loading), state::loading_to_menu)
             .add_systems(OnEnter(AppState::Playing), state::capture_cursor)
             .add_systems(OnExit(AppState::Playing), state::release_cursor)
+            .add_systems(OnEnter(AppState::Paused), state::freeze_time)
+            .add_systems(OnExit(AppState::Paused), state::thaw_time)
             .add_systems(
                 PreUpdate,
                 state::update_pause.after(leafwing_input_manager::plugin::InputManagerSystem::Update),
