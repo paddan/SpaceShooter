@@ -117,6 +117,15 @@ pub(crate) fn release_leashes(mut commands: Commands, leashed: Query<Entity, Wit
     }
 }
 
+/// The group an enemy moves with: its flock, its swarm wave or itself alone.
+pub(crate) fn group_of(entity: Entity, flock: Option<&FlockMember>, swarm: Option<&SwarmMember>) -> Group {
+    match (flock, swarm) {
+        (Some(member), _) => Group::Flock(member.flock),
+        (None, Some(SwarmMember(id))) => Group::Swarm(*id),
+        _ => Group::Solo(entity),
+    }
+}
+
 #[derive(Default)]
 struct Crowd {
     sum: Vec2,
@@ -152,12 +161,6 @@ pub(crate) fn steer(
         .filter(|(bullet, _)| bullet.faction == Faction::Player)
         .map(|(bullet, pos)| (pos.curr, bullet.vel))
         .collect();
-    let group_of = |entity, flock: Option<&FlockMember>, swarm: Option<&SwarmMember>| match (flock, swarm) {
-        (Some(member), _) => Group::Flock(member.flock),
-        (None, Some(SwarmMember(id))) => Group::Swarm(*id),
-        _ => Group::Solo(entity),
-    };
-
     let mut crowds: HashMap<Group, Crowd> = HashMap::new();
     for (entity, enemy, behaviour, collider, _, flock, swarm) in &enemies {
         let crowd = crowds.entry(group_of(entity, flock, swarm)).or_default();

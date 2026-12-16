@@ -27,11 +27,12 @@ const MUTED: Color = Color::srgb_u8(189, 188, 185);
 struct MenuRoot;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Default, Debug)]
-enum MenuChoice {
+pub(super) enum MenuChoice {
     #[default]
     Start,
     Level,
     Difficulty,
+    EnemyAi,
     Ship,
     Graphics,
     Resolution,
@@ -40,10 +41,11 @@ enum MenuChoice {
 }
 
 impl MenuChoice {
-    const ORDER: [MenuChoice; 8] = [
+    const ORDER: [MenuChoice; 9] = [
         MenuChoice::Start,
         MenuChoice::Level,
         MenuChoice::Difficulty,
+        MenuChoice::EnemyAi,
         MenuChoice::Ship,
         MenuChoice::Graphics,
         MenuChoice::Resolution,
@@ -154,6 +156,7 @@ fn spawn_menu(
     level: Res<ChosenLevel>,
     difficulty: Res<Difficulty>,
     graphics: Res<GraphicsSettings>,
+    foe: Res<super::enemy_ai::EnemyAiChoice>,
 ) {
     let level = *level;
     *selection = MenuSelection::default();
@@ -228,6 +231,7 @@ fn spawn_menu(
                             (MenuChoice::Start, "Start game".to_string()),
                             (MenuChoice::Level, level_text(level, true)),
                             (MenuChoice::Difficulty, difficulty_text(*difficulty, true)),
+                            (MenuChoice::EnemyAi, super::enemy_ai::row_text(&foe)),
                             (MenuChoice::Ship, hangar::Caption::Button.line(*ship)),
                             (MenuChoice::Graphics, GraphicsName::Quality.text(*graphics)),
                             (MenuChoice::Resolution, GraphicsName::Resolution.text(*graphics)),
@@ -256,6 +260,8 @@ fn spawn_menu(
                                 button.with_child((label(title, 19.0, TEXT), LevelName { button: true }));
                             } else if choice == MenuChoice::Difficulty {
                                 button.with_child((label(title, 19.0, TEXT), DifficultyName { button: true }));
+                            } else if choice == MenuChoice::EnemyAi {
+                                button.with_child((label(title, 19.0, TEXT), super::enemy_ai::EnemyAiName));
                             } else if choice == MenuChoice::Graphics {
                                 button.with_child((label(title, 19.0, TEXT), GraphicsName::Quality));
                             } else if choice == MenuChoice::Resolution {
@@ -314,6 +320,7 @@ fn menu_input(
     mut level: ResMut<ChosenLevel>,
     mut ship: ResMut<Ship>,
     mut difficulty: ResMut<Difficulty>,
+    mut foe: ResMut<super::enemy_ai::EnemyAiChoice>,
     mut graphics: ResMut<GraphicsSettings>,
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
@@ -349,6 +356,7 @@ fn menu_input(
     let mut step = if selection.active == MenuChoice::Level { horizontal } else { 0 };
     let mut harder = if selection.active == MenuChoice::Difficulty { horizontal } else { 0 };
 
+    let mut rival = if selection.active == MenuChoice::EnemyAi { horizontal } else { 0 };
     let mut cycle = if selection.active == MenuChoice::Ship { horizontal } else { 0 };
     let mut quality = if selection.active == MenuChoice::Graphics { horizontal } else { 0 };
     let mut scale = if selection.active == MenuChoice::Resolution { horizontal } else { 0 };
@@ -369,6 +377,7 @@ fn menu_input(
             MenuChoice::Level => step += 1,
             MenuChoice::Ship => cycle += 1,
             MenuChoice::Difficulty => harder += 1,
+            MenuChoice::EnemyAi => rival += 1,
             MenuChoice::Graphics => quality += 1,
             MenuChoice::Resolution => scale += 1,
             MenuChoice::Ai => ai.show(session.is_some()),
@@ -378,6 +387,12 @@ fn menu_input(
         }
     }
 
+    if rival != 0 {
+        if !selected {
+            sound.write(SoundCue::Menu);
+        }
+        foe.moved(rival);
+    }
     if cycle != 0 {
         if !selected { sound.write(SoundCue::Menu); }
         *ship = ship.moved(cycle);
@@ -480,6 +495,7 @@ pub(super) struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         super::ai::register(app, menu_input);
+        super::enemy_ai::register(app);
         app.init_resource::<MenuSelection>()
             .init_resource::<ChosenLevel>()
             .add_systems(

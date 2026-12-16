@@ -28,16 +28,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-const GOLD: Color = Color::srgb(0.98, 0.75, 0.39);
+pub(super) const GOLD: Color = Color::srgb(0.98, 0.75, 0.39);
 const LIGHT: Color = Color::srgb(0.96, 0.94, 0.87);
 const MUTED: Color = Color::srgb(0.69, 0.77, 0.86);
 const INK: Color = Color::srgb(0.06, 0.075, 0.12);
-const LIMIT: Duration = Duration::from_secs(30);
+pub(super) const LIMIT: Duration = Duration::from_secs(30);
 
 const PAGE: usize = 6;
 
-struct Job<T = Intent> {
-    started: Instant,
+pub(super) struct Job<T = Intent> {
+    pub(super) started: Instant,
     answer: Mutex<mpsc::Receiver<Result<T, String>>>,
 }
 
@@ -48,7 +48,7 @@ impl Job {
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn spawn(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+    pub(super) fn spawn(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(work());
@@ -58,7 +58,7 @@ impl<T: Send + 'static> Job<T> {
             answer: Mutex::new(rx),
         }
     }
-    fn poll(&mut self) -> Option<Result<T, String>> {
+    pub(super) fn poll(&mut self) -> Option<Result<T, String>> {
         match self.answer.get_mut().unwrap().try_recv() {
             Ok(reply) => Some(reply),
             Err(mpsc::TryRecvError::Disconnected) => Some(Err("Model worker stopped.".into())),
@@ -144,7 +144,7 @@ impl Editor {
     }
 }
 
-fn label(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+pub(super) fn label(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(value),
         TextColor(color),
@@ -493,10 +493,10 @@ fn edit(
 }
 
 /// Seconds between tactical requests. The pilot flies on the last intent meanwhile.
-const PLAN_GAP: Duration = Duration::from_secs(1);
-const RETRY_GAP: Duration = Duration::from_secs(5);
+pub(super) const PLAN_GAP: Duration = Duration::from_secs(1);
+pub(super) const RETRY_GAP: Duration = Duration::from_secs(5);
 /// Fixed ticks between pilot decisions (40 per second at 120 Hz).
-const PILOT_TICKS: u32 = 3;
+pub(super) const PILOT_TICKS: u32 = 3;
 
 #[derive(Resource)]
 pub(crate) struct Flight {
@@ -521,7 +521,7 @@ impl Flight {
         &self.profile.name
     }
 
-    fn launch(commands: &mut Commands, profile: Profile) {
+    pub(super) fn launch(commands: &mut Commands, profile: Profile) {
         commands.insert_resource(Self {
             profile,
             intent: Intent::default(),
