@@ -16,6 +16,7 @@ use crate::combat::{
     BulletAssets, BulletKind, BulletSpawn, CaptiveKind, DropKind, Health, Homing, Hostile, ScoreValue,
     spawn_bullet,
 };
+use crate::enemy_ai::{Leash, steer::keep_in_field};
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::{LevelClock, PendingSpawns};
@@ -630,14 +631,20 @@ pub(crate) fn advance_enemies(
         &Collider,
         Option<&InPlane>,
         &mut Transform,
+        Option<&Leash>,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform) in
+    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform, leash) in
         &mut enemies
     {
         enemy.age += dt;
         let (mut next, z) = path_pos(&behaviour.path, enemy.spawn, enemy.age);
+        // The commander's leash comes before the terrain clamp below, so no
+        // order can push an enemy into rock.
+        if let Some(leash) = leash {
+            next = keep_in_field(next, next + leash.offset, collider.radius);
+        }
 
         // Ground enemies ride the terrain height (level x is
         // `distance + screen_x`). Without a level clock and profile, e.g. in

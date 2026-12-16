@@ -213,7 +213,7 @@ fn release(
                 }
             }
             let unit = spawn_enemy(&mut c, id, &def, pos);
-            c.entity(unit).insert(SwarmMember(swarm));
+            c.entity(unit).insert((SwarmMember(swarm), crate::enemy_ai::Scripted));
             if w.attack == Attack::Wings {
                 if i == 0 {
                     c.entity(unit).insert(FlockLeader(flock));

@@ -10,6 +10,7 @@ pub mod boss;
 pub mod combat;
 pub mod core;
 pub mod enemies;
+pub mod enemy_ai;
 pub mod flock;
 pub mod hunters;
 pub mod input;
@@ -64,7 +65,7 @@ impl Plugin for GamePlugin {
             combat::CombatPlugin,
             boss::BossPlugin,
             enemies::EnemyPlugin,
-            (tactics::TacticsPlugin, hunters::HuntersPlugin),
+            (tactics::TacticsPlugin, hunters::HuntersPlugin, enemy_ai::EnemyAiPlugin),
             flock::FlockPlugin,
             level::terrain::TerrainPlugin,
             mechanics::MechanicsPlugin,
