@@ -67,6 +67,7 @@ pub enum Pattern {
     /// in through the centre. `gap` adjacent slots stay empty, on the side
     /// facing into the field.
     Eclipse { count: u32, radius: f32, speed: f32, gap: u32 },
+    /// Five shots in a straight fan centred on the target.
     Sickle { speed: f32 },
     SeedRain { speed: f32 },
     /// Alternate straight and tracking torpedoes from the bow.

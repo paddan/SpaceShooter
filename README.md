@@ -22,7 +22,7 @@ Click a ship or gameplay image for a closer look. All five weapons are shown at 
 
 ## Campaign
 
-**Desert** opens under a ringed planet. Suspended mineral wheels turn above violet dunes and glowing crystal seams. Sun motes weave between the outcrops, shard nests release their young and glass barges carry captive wingmen. Break the armour of the Sun Eater as it tunnels through the dunes. Its sickles fly past you, hook around and aim again from behind. Change altitude as they finish turning to dodge the return volley.
+**Desert** opens under a ringed planet. Suspended mineral wheels turn above violet dunes and glowing crystal seams. Sun motes weave between the outcrops, shard nests release their young and glass barges carry captive wingmen. Break the armour of the Sun Eater as it tunnels through the dunes. Its sickles come in a fan aimed at your ship; slip between the blades.
 
 ![Phoenix firing across the pyramids beneath a ringed planet in Desert](docs/screenshots/v0.1.3/desert.jpg)
 
