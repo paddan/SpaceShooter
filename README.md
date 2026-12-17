@@ -187,8 +187,8 @@ which pickups to detour for, whether to fire or parry, and which loadout, perk
 and gate badge to take. Its goal is the top of the leaderboard. The plan can
 carry up to eight rules such as
 `{"if":"lives <= 1 and bullets_near > 3","then":{"x":-1,"risk":0.1}}`, which
-the pilot checks every tick, so the ship reacts at once while the model is
-still thinking. A slow model only updates tactics less often.
+the pilot checks 40 times a second, so the ship reacts at once while the
+model is still thinking. A slow model only updates tactics less often.
 Remote providers may charge for each request. After an invalid reply or a
 30-second timeout the pilot keeps flying on the last plan and retries after
 five seconds; press **R** to retry sooner or **Esc** to stop and return to
@@ -206,7 +206,7 @@ About once a second the model gives the enemies orders: follow their path,
 press the attack, flank high or low, pincer, hold or evade your bullets. It can
 also set how aggressive they are, whether they target you or your wingman, how
 far ahead they aim and whether they fire in volleys, and it can add rules the
-game checks every few ticks. A local controller carries the orders out. It
+game checks 40 times a second. A local controller carries the orders out. It
 moves each enemy at most three units away from its scripted path, at a limited
 speed, and never further out of the playfield than the script itself. It can
 delay a shot by at most one second, never fire one earlier than scheduled, and

@@ -504,8 +504,8 @@ fn edit(
 /// Seconds between tactical requests. The pilot flies on the last intent meanwhile.
 pub(super) const PLAN_GAP: Duration = Duration::from_secs(1);
 pub(super) const RETRY_GAP: Duration = Duration::from_secs(5);
-/// Fixed ticks between pilot decisions (40 per second at 120 Hz).
-pub(super) const PILOT_TICKS: u32 = 3;
+/// Fixed ticks between pilot decisions and rule checks.
+pub(super) const PILOT_TICKS: u32 = crate::ai::conditions::RULE_TICKS;
 
 #[derive(Resource)]
 pub(crate) struct Flight {

@@ -36,7 +36,7 @@ pub(crate) struct Intent {
     pub heat_limit: f32,
     /// Pickup kinds worth a detour; none means all.
     pub pickup_kinds: Option<Vec<String>>,
-    /// Conditional overrides the pilot checks every tick, in order.
+    /// Conditional overrides the pilot checks 40 times a second, in order.
     pub rules: Vec<super::conditions::Rule>,
 }
 

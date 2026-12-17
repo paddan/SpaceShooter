@@ -16,6 +16,10 @@ use super::Intent;
 /// Most rules a plan may carry.
 pub const MAX_RULES: usize = 8;
 
+/// Fixed ticks between rule checks, for the pilot and the commander alike
+/// (40 a second at 120 Hz).
+pub(crate) const RULE_TICKS: u32 = 3;
+
 /// Distance from the ship within which a bullet counts as near.
 const NEAR: f32 = 4.;
 

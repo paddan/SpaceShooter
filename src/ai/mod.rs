@@ -260,7 +260,7 @@ impl Profiles {
 const PROMPT: &str = r#"Your goal is to finish this run at the top of the leaderboard: the highest final score wins. leaderboard shows best (the score to beat), rank_now (where your current score would place) and runs. Score comes from kills times the multiplier and the difficulty's score factor; grazing raises the multiplier and a hit resets it. The run ends when the last life is lost, so lives are only worth keeping because they let you keep scoring; take risks when the payoff is worth it.
 You are the tactician for a side-scrolling arcade shooter. A local autopilot flies the ship in real time: it dodges bullets, beams, enemies and terrain, aims, fires and collects pickups. It follows your plan until your next answer, about once a second, so put anything that must react faster into rules. Return only one JSON object, no other text, like {"x":0,"y":0,"hunt":0.8,"risk":0.5,"fire":true,"rules":[{"if":"lives <= 1","then":{"x":-1,"risk":0.2}}]}. Omitted fields keep their defaults.
 Fields: x -1..1 is the preferred horizontal line: -1 far back (safest, most time to react), 1 forward (kills faster, riskier). y -1..1 is the altitude to hold when not hunting, down to up. waypoint [x,y] flies to that field position instead of x and y; null drops it. hunt 0..1 is how strongly to line up with an enemy instead of holding the altitude. target is an enemy id or kind from enemies to hunt first (e.g. "boss"); null hunts the nearest. risk 0..1 is how close the pilot may pass bullets and enemies: low is safe, high grazes for meter and multiplier but gets hit more (default 0.5). fire false lets weapon heat cool; heat_limit 0.2..1 is the heat at which the pilot pauses firing (default 0.82). pickups: detour for safe pickups; pickup_kinds limits detours to those kinds, null takes all. parry allows a parry when a bullet is about to hit and the meter allows it. loadout: exact name from loadouts to equip. perk: exact name from perks_owned to equip. gate: perk name to take from the badges in pickups; the pilot steers into it and around the other two. null keeps the current loadout, perk or gate choice.
-rules: up to 8 {"if": condition, "then": {fields}} checked every tick in order; while a condition holds its fields override the plan and later rules win. A condition is clauses joined by and/or; a clause is fact op value with op < <= > >= == !=, or a bare fact (true when not 0) or not fact. Use rules to dodge, retreat, switch loadout or perk, or go all in the moment the situation changes. rules_firing lists the rules that hold now.
+rules: up to 8 {"if": condition, "then": {fields}} checked 40 times a second in order; while a condition holds its fields override the plan and later rules win. A condition is clauses joined by and/or; a clause is fact op value with op < <= > >= == !=, or a bare fact (true when not 0) or not fact. Use rules to dodge, retreat, switch loadout or perk, or go all in the moment the situation changes. rules_firing lists the rules that hold now.
 The field is +/-16 by +/-9, enemies come from the right, terrain rows are [x,ground,ceiling] plus [island bottom,island top] where a maze tunnel splits, lasers are sight lines and beams, and intent is your current plan. history lists your recent plans, oldest first, with how long each ran and how score, lives, weapon level, graze meter, multiplier and perks changed meanwhile; learn from it and change what is not working. Hold back and lower hunt when bullets are dense or lives are low; push forward and hunt when the screen is quiet or a boss is weak; pick loadouts that suit the enemy formation."#;
 
 fn system_prompt() -> &'static str {
@@ -468,6 +468,16 @@ pub(crate) mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn prompts_state_how_often_rules_are_checked() {
+        let rate = crate::core::FIXED_HZ as u32 / conditions::RULE_TICKS;
+        let said = format!("checked {rate} times a second");
+        for prompt in [system_prompt(), commander::system_prompt()] {
+            assert!(prompt.contains(&said), "the prompt should say: {said}");
+            assert!(!prompt.contains("every tick"));
+        }
+    }
 
     fn fixture(provider: Provider) -> Profile {
         let mut p = provider.preset();
