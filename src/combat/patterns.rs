@@ -372,7 +372,7 @@ mod tests {
         let echo = Pattern::EchoFan { rays: 3, speed: 12., step_deg: 20. };
         let shots = emit(&echo, Vec2::ZERO, Vec2::NEG_X, 0);
         assert_eq!(shots.len(), 6);
-        for pair in shots.chunks_exact(2) {
+        for pair in shots.as_chunks::<2>().0 {
             assert!(pair[0].vel.length() > pair[1].vel.length());
             assert!((pair[0].vel.angle_to(pair[1].vel).to_degrees() - 10.).abs() < 1e-4);
         }

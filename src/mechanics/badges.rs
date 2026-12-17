@@ -60,7 +60,7 @@ impl Canvas {
                 a = b;
             }
             cuts.sort_unstable();
-            for pair in cuts.chunks_exact(2) {
+            for pair in cuts.as_chunks::<2>().0 {
                 for x in pair[0]..pair[1] {
                     self.0.put_pixel(x, y, Rgba([ink[0], ink[1], ink[2], 255]));
                 }

@@ -667,7 +667,7 @@ mod tests {
             include_str!("../../../assets/levels/desert.ron"),
             include_str!("../../../assets/levels/savanna.ron"),
         ];
-        for (text, models) in levels.into_iter().zip(NAMES.chunks_exact(8)) {
+        for (text, models) in levels.into_iter().zip(NAMES.as_chunks::<8>().0) {
             let data = parse_level(text).unwrap();
             for enemy in data.enemies.values() {
                 assert!(models.contains(&enemy.model.as_str()), "{}", enemy.model);

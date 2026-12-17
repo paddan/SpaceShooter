@@ -47,7 +47,7 @@ pub(super) fn passage(i: usize, t: f32, boss: Option<&Guardian>) -> Passage {
         let half = 2.3 - 0.19 * eye.phase as f32;
         gap.bottom += (y - half - FLOOR) * force;
         gap.top -= (ROOF - y - half) * force;
-        if age >= -1.6 && age < 0.42 {
+        if (-1.6..0.42).contains(&age) {
             gap.warning = Some(y);
         }
     } else if (0.0..236.).contains(&t) {
@@ -69,7 +69,7 @@ pub(super) fn passage(i: usize, t: f32, boss: Option<&Guardian>) -> Passage {
             } + order as f32 * 0.51);
         let peak = 0.6 + section * 0.52 + 1.6 * (beat * 1.6 + i as f32 * 1.3).sin();
         gap.bottom += (peak - FLOOR) * stroke(age);
-        if age >= -1.42 && age < 0.4 {
+        if (-1.42..0.4).contains(&age) {
             gap.warning = Some(peak);
         }
     }
