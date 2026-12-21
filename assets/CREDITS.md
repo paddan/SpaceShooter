@@ -4,6 +4,17 @@ All third-party assets are listed here. Only CC0 or attribution licenses are all
 
 ## Audio
 - The sound effects in `assets/audio/` were synthesized for SpaceShooter from oscillators and filtered noise.
+- `audio/flare_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/rail_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/wave_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/slug_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/firefly_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/ricochet_ping.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/arc_crackle.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/bloom_pop.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/well_hum.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/well_collapse.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
+- `audio/beam_hum.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
 
 ## Models
 - `assets/models/alien_reed.glb`, `alien_glider.glb`, `alien_skitterer.glb`, `spore_pod.glb` and `stinger_glider.glb`: modelled for the project in Blender by `art/blender/build_alien_life.py` from primitives. No third-party geometry or textures.

@@ -13,8 +13,10 @@ use serde::Deserialize;
 use crate::combat::weapons::{BULLET_DAMAGE, BULLET_RADIUS, BULLET_SPEED};
 use crate::combat::{
     Bullet, BulletAssets, BulletKind, BulletSpawn, EnemyKilled, Faction, Health, Homing, Hostile,
-    spawn_bullet,
+    spawn_player_shot,
 };
+use crate::combat::hits::ShotLook;
+use crate::render::projectiles::ShotStyle;
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PlanePos, geom};
 use crate::input::Action;
 use crate::level::terrain::TerrainProfile;
@@ -205,6 +207,9 @@ fn fly_wingmen(
 }
 
 /// Fire independently at targets ahead, or join the player's volley.
+/// Spread wingmen fire their ship's shots at this scale.
+const WINGMAN_SHOT_SCALE: f32 = 0.7;
+
 fn wingman_fire(
     time: Res<Time<Fixed>>,
     assets: Res<BulletAssets>,
@@ -213,8 +218,11 @@ fn wingman_fire(
     triggers: Res<crate::input::TriggerState>,
     enemies: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
     weapon: Res<crate::combat::weapons::WeaponLevel>,
+    ship: Option<Res<crate::fleet::Ship>>,
     mut wingmen: Query<(&mut Wingman, &PlanePos)>,
 ) {
+    // Spread wingmen fly smaller copies of the ship and fire its look.
+    let style = ShotStyle::for_ship(ship.as_deref().copied().unwrap_or_default());
     let player_firing = triggers.fire_held || players.iter().any(|a| a.pressed(&Action::Fire));
     let rate = 1. + 0.1 * (weapon.clamped_level() - 1) as f32;
     let dt = time.delta_secs();
@@ -234,23 +242,25 @@ fn wingman_fire(
                 wingman.fire_timer = SPREAD_INTERVAL / rate;
                 for deg in [0.0_f32, 10.0, -10.0] {
                     let angle = deg.to_radians();
-                    spawn_bullet(
+                    let shot = spawn_player_shot(
                         &mut commands,
                         &BulletSpawn {
                             pos: origin,
                             vel: Vec2::from_angle(angle) * BULLET_SPEED,
-                            radius: BULLET_RADIUS,
+                            radius: BULLET_RADIUS * WINGMAN_SHOT_SCALE,
                             damage: BULLET_DAMAGE,
                             faction: Faction::Player,
                             kind: BulletKind::Player,
                         },
                         &assets,
+                        style,
                     );
+                    commands.entity(shot).insert(ShotLook(style));
                 }
             }
             WingmanKind::Missile => {
                 wingman.fire_timer = MISSILE_INTERVAL / rate;
-                let entity = spawn_bullet(
+                let entity = spawn_player_shot(
                     &mut commands,
                     &BulletSpawn {
                         pos: origin,
@@ -261,10 +271,14 @@ fn wingman_fire(
                         kind: BulletKind::Player,
                     },
                     &assets,
+                    ShotStyle::Seeker,
                 );
-                commands.entity(entity).insert(Homing {
-                    turn_rate: MISSILE_TURN_RATE,
-                });
+                commands.entity(entity).insert((
+                    Homing {
+                        turn_rate: MISSILE_TURN_RATE,
+                    },
+                    ShotLook(ShotStyle::Seeker),
+                ));
             }
         }
     }
@@ -784,5 +798,45 @@ mod tests {
             vec![-10, 0, 10],
             "a spread wingman fires a three-way volley"
         );
+    }
+
+    fn wingman_shots(app: &mut App) -> Vec<(crate::render::projectiles::ShotStyle, f32, i32, bool)> {
+        let world = app.world_mut();
+        world
+            .query::<(&Bullet, &PlanePos, &Collider, Option<&crate::combat::hits::ShotLook>, Has<crate::combat::hits::OnHit>)>()
+            .iter(world)
+            .filter(|(bullet, pos, ..)| bullet.faction == Faction::Player && pos.curr.y > 1.0)
+            .map(|(bullet, _, collider, look, on_hit)| (look.expect("styled").0, collider.radius, bullet.damage, on_hit))
+            .collect()
+    }
+
+    #[test]
+    fn wingman_spread_wears_the_ship_style() {
+        use crate::render::projectiles::ShotStyle;
+        let mut app = test_app();
+        app.insert_resource(crate::fleet::Ship::Manta);
+        spawn_wingman_at(&mut app, WingmanKind::Spread, 0, Vec2::new(-11.6, 1.8));
+        press_fire(&mut app);
+        tick(&mut app);
+        let shots = wingman_shots(&mut app);
+        assert_eq!(shots.len(), 3);
+        for (style, radius, _, on_hit) in shots {
+            assert_eq!(style, ShotStyle::Crescent);
+            assert!((radius - 0.7 * BULLET_RADIUS).abs() < 1e-5);
+            assert!(!on_hit, "looks only, no effects");
+        }
+    }
+
+    #[test]
+    fn wingman_missile_wears_the_seeker_style() {
+        use crate::render::projectiles::ShotStyle;
+        let mut app = test_app();
+        spawn_wingman_at(&mut app, WingmanKind::Missile, 0, Vec2::new(-11.6, 1.8));
+        press_fire(&mut app);
+        tick(&mut app);
+        let shots = wingman_shots(&mut app);
+        assert_eq!(shots.len(), 1);
+        assert_eq!((shots[0].0, shots[0].2), (ShotStyle::Seeker, MISSILE_DAMAGE));
+        assert_eq!(MISSILE_DAMAGE, 3);
     }
 }

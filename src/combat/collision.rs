@@ -2,128 +2,129 @@
 
 use bevy::prelude::*;
 
-use super::{
-    Bullet, CaptiveKind, Damaged, DropKind, EnemyKilled, Faction, Health, Hostile, Invulnerable,
-    PlayerHit, ScoreValue, ScriptedDeath, Shootable, ShotBlocker,
-};
+use super::{Bullet, EnemyKilled, Faction, Hostile, Invulnerable, PlayerHit, Shootable, ShotBlocker};
+use super::damage::{Dealt, Harm, Target};
+use super::hits::{Bounced, Fate, HitMemory, OnHit, ShotHit, ShotLook, fate};
 use crate::core::{Collider, InPlane, PlanePos, geom};
-use crate::enemies::{EnemyBehaviour, LEAP_WINDUP, Leaper, Rams, SwarmMember};
+use crate::enemies::{LEAP_WINDUP, Leaper, Rams};
 use crate::player::Player;
 
 /// Player bullets damage in-plane hostiles and are absorbed by blockers or
 /// invulnerable hostiles.
 ///
-/// A bullet is removed on its first hit, and a target dies at most once per
-/// tick: several bullets landing in the same step only produce one
-/// [`EnemyKilled`].
+/// Each shot meets what lies along its sweep in order: a blocker stops (or
+/// bounces) it, a hostile takes damage and the shot's [`OnHit`] decides
+/// whether it stops, flies on, carries its overkill or bounces. A shot never
+/// hits the same target twice, and a target dies at most once per tick:
+/// several bullets landing in the same step only produce one
+/// [`EnemyKilled`]. Shots without [`OnHit`] stop at their first hit.
+#[allow(clippy::type_complexity)]
 pub fn player_bullets_hit_hostiles(
     mut commands: Commands,
-    bullets: Query<(Entity, &Bullet, &PlanePos, &Collider)>,
-    mut targets: Query<
+    mut bullets: Query<
         (
             Entity,
-            &PlanePos,
-            &Collider,
-            &mut Health,
-            Option<&DropKind>,
-            Option<&CaptiveKind>,
-            Option<&SwarmMember>,
-            Option<&EnemyBehaviour>,
-            Has<Invulnerable>,
-            Has<ScriptedDeath>,
+            &mut Bullet,
+            &mut PlanePos,
+            &mut Collider,
+            Option<&mut Transform>,
+            Option<&mut OnHit>,
+            Option<&mut HitMemory>,
+            Option<&ShotLook>,
         ),
-        (With<Hostile>, With<InPlane>),
+        (Without<Hostile>, Without<ShotBlocker>),
     >,
-    blockers: Query<(&PlanePos, &Collider), (With<ShotBlocker>, With<InPlane>)>,
-    scores: Query<&ScoreValue>,
-    mut damaged: MessageWriter<Damaged>,
-    mut killed: MessageWriter<EnemyKilled>,
+    mut harm: Harm,
+    lit: Query<(), (With<super::status::Lit>, With<Hostile>)>,
+    mut hits: MessageWriter<ShotHit>,
+    mut bounced: MessageWriter<Bounced>,
 ) {
-    'shots: for (bullet_entity, bullet, pos, collider) in &bullets {
+    let targets = harm.targets();
+    for (entity, mut bullet, mut pos, mut collider, mut transform, mut on_hit, mut memory, look) in &mut bullets {
         if bullet.faction != Faction::Player {
             continue;
         }
+        let (from, to, radius) = (pos.prev, pos.curr, collider.radius);
+        let remembered = |target: Entity| memory.as_ref().is_some_and(|memory| memory.0.contains(&target));
 
-        let first_block = blockers
+        // Everything along the sweep, nearest first; `None` is the blocker.
+        let block = harm.first_block(from, to, radius);
+        let mut contacts: Vec<(f32, Option<&Target>, Vec2)> = targets
             .iter()
-            .filter_map(|(block_pos, block_collider)| {
-                geom::swept_contact(
-                    pos.prev,
-                    pos.curr,
-                    collider.radius,
-                    block_pos.curr,
-                    block_collider.radius,
-                )
+            .filter(|target| !remembered(target.entity))
+            .filter_map(|target| {
+                geom::swept_contact(from, to, radius, target.pos, target.radius)
+                    .map(|t| (t, Some(target), target.pos))
             })
-            .min_by(f32::total_cmp);
-
-        for (
-            target_entity,
-            target_pos,
-            target_collider,
-            mut health,
-            drop,
-            captive,
-            swarm,
-            behaviour,
-            invulnerable,
-            scripted,
-        ) in &mut targets
-        {
-            // Already killed by an earlier bullet in this same tick.
-            if health.hp <= 0 {
-                continue;
-            }
-
-            if geom::swept_hit(
-                pos.prev,
-                pos.curr,
-                collider.radius,
-                target_pos.curr,
-                target_collider.radius,
-            ) {
-                if let Some(block) = first_block
-                    && !geom::swept_contact(
-                        pos.prev,
-                        pos.curr,
-                        collider.radius,
-                        target_pos.curr,
-                        target_collider.radius,
-                    )
-                    .is_some_and(|hit| hit <= block)
-                {
-                    continue;
-                }
-                commands.entity(bullet_entity).despawn();
-                if invulnerable {
-                    continue 'shots;
-                }
-                health.hp -= bullet.damage;
-                damaged.write(Damaged {
-                    entity: target_entity,
-                    amount: bullet.damage,
-                });
-                if health.hp <= 0 && !scripted {
-                    let score = scores.get(target_entity).map_or(0, |value| value.0);
-                    killed.write(EnemyKilled {
-                        entity: target_entity,
-                        pos: target_pos.curr,
-                        score,
-                        drop: drop.and_then(|drop| drop.0),
-                        captive: captive.and_then(|captive| captive.0),
-                        swarm: swarm.map(|member| member.0),
-                        organic: behaviour.is_some_and(EnemyBehaviour::is_organic),
-                        radius: target_collider.radius,
-                    });
-                    commands.entity(target_entity).despawn();
-                }
-
-                // A bullet only ever hits one target.
-                continue 'shots;
-            }
+            .collect();
+        if let Some((t, centre)) = block {
+            contacts.push((t, None, centre));
         }
-        if first_block.is_some() {
-            commands.entity(bullet_entity).despawn();
+        contacts.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut effects = on_hit.as_deref().copied().unwrap_or_default();
+        let mut damage = bullet.damage;
+        let dir = bullet.vel.normalize_or_zero();
+        for (t, target, centre) in contacts {
+            let at = from + (to - from) * t;
+            let fate = match target {
+                None if effects.bounces > 0 => {
+                    effects.bounces -= 1;
+                    Fate::Reflect
+                }
+                None => Fate::Despawn,
+                Some(target) => {
+                    // FIREFLIES hit marked enemies harder.
+                    let bonus = if lit.contains(target.entity) { effects.lit_bonus } else { 0 };
+                    let dealt = harm.deal(target.entity, damage + bonus);
+                    if dealt == Dealt::Ignored {
+                        // Already killed by an earlier bullet in this same tick.
+                        continue;
+                    }
+                    if let Some(memory) = memory.as_mut() {
+                        memory.0.push(target.entity);
+                    }
+                    hits.write(ShotHit {
+                        pos: at,
+                        dir,
+                        target: target.entity,
+                        style: look.map(|look| look.0),
+                        dealt,
+                        damage,
+                        on_hit: effects,
+                        radius,
+                    });
+                    let carried = effects.carry && matches!(dealt, Dealt::Killed { overkill } if overkill > 0);
+                    let fate = fate(&mut effects, dealt, &mut damage);
+                    if carried && fate == Fate::Continue {
+                        // A slug that punches through comes out smaller.
+                        collider.radius *= super::fleet::SLUG_CARRY_SCALE;
+                        if let Some(transform) = transform.as_mut() {
+                            transform.scale *= super::fleet::SLUG_CARRY_SCALE;
+                        }
+                    }
+                    fate
+                }
+            };
+            match fate {
+                Fate::Continue => continue,
+                Fate::Despawn => commands.entity(entity).despawn(),
+                Fate::Reflect => {
+                    let normal = (at - centre).normalize_or(-dir);
+                    let vel = bullet.vel;
+                    bullet.vel = vel - 2.0 * vel.dot(normal) * normal;
+                    // Just off the surface, so the next sweep starts clear of it.
+                    pos.curr = at + normal * 1e-3;
+                    if let Some(look) = look {
+                        bounced.write(Bounced { pos: at, normal, style: look.0 });
+                    }
+                }
+            }
+            break;
+        }
+        bullet.damage = damage;
+        if let Some(on_hit) = on_hit.as_mut() {
+            **on_hit = effects;
         }
     }
 }
@@ -248,6 +249,7 @@ pub fn despawn_offscreen_bullets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::Health;
     use crate::state::AppState;
     use bevy::state::app::StatesPlugin;
     use bevy::time::Fixed;

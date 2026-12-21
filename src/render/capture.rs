@@ -4,6 +4,11 @@
 //! game, keeps the player alive, holds fire and saves three window screenshots
 //! (approach, ravine and convoy) to the system temp directory before exiting.
 //!
+//! `SPACESHOOTER_CAPTURE_SHIP=<ship name>` picks the ship,
+//! `SPACESHOOTER_CAPTURE_WEAPON=<1..=6>` the weapon level and
+//! `SPACESHOOTER_CAPTURE_LOADOUT=<pair index or loadout name>` the module pair
+//! (default: the newest pair at that level).
+//!
 //! This is not part of the game. Remove it when the visual pass is done.
 
 use std::path::PathBuf;
@@ -195,6 +200,13 @@ fn prepare_player(
     };
 
     lives.0 = 99;
+    // `start_level` strips the weapon, so the chosen one goes on afterwards.
+    if let Some(weapon) = crate::combat::weapons::WeaponLevel::from_capture(
+        std::env::var("SPACESHOOTER_CAPTURE_WEAPON").ok().as_deref(),
+        std::env::var("SPACESHOOTER_CAPTURE_LOADOUT").ok().as_deref(),
+    ) {
+        commands.insert_resource(weapon);
+    }
     // Leafwing derives `Action::Fire` from the mouse button; pressing it once
     // keeps the action held because nothing ever releases it.
     mouse.press(MouseButton::Left);

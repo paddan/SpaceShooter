@@ -635,7 +635,7 @@ mod tests {
     fn cockpit_tracks_weapon_unlocks_and_discounted_parries() {
         let (mut app, _) = app_with_score_file("cockpit");
         enter(&mut app, AppState::Playing);
-        for (level, next, cost) in [(1, "TRIDENT", 50.), (6, "OVERDRIVE", 35.)] {
+        for (level, next, cost) in [(1, "RICOCHET", 50.), (6, "OVERDRIVE", 35.)] {
             app.insert_resource(WeaponLevel::new(level));
             if level == 6 {
                 app.world_mut().resource_mut::<Perks>().take(Perk::Overcharge);

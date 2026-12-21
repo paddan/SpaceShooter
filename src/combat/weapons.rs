@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+use super::modules::ModuleId;
 use super::{BulletKind, BulletSpawn, Faction};
 
 /// Seconds between player volleys while fire is held.
@@ -48,6 +49,27 @@ impl WeaponLevel {
         let mut weapon = Self { unlocked, pair: 0 };
         weapon.pair = weapon.pair_count() - 1;
         weapon
+    }
+
+    /// The weapon a capture run starts with: `level` is `1..=6`; `loadout` is
+    /// a 0-based pair index or a name from [`Self::loadouts`] (any case). A
+    /// missing or unknown loadout keeps the newest pair, as [`Self::new`] does.
+    pub fn from_capture(level: Option<&str>, loadout: Option<&str>) -> Option<WeaponLevel> {
+        let level: u8 = level?.trim().parse().ok()?;
+        if !(1..=MAX_WEAPON_LEVEL).contains(&level) {
+            return None;
+        }
+        let mut weapon = Self::new(level);
+        if let Some(loadout) = loadout.map(str::trim) {
+            let index = loadout
+                .parse::<usize>()
+                .ok()
+                .or_else(|| weapon.loadouts().iter().position(|name| name.eq_ignore_ascii_case(loadout)));
+            if let Some(index) = index {
+                weapon.select(index);
+            }
+        }
+        Some(weapon)
     }
 
     pub fn clamped_level(&self) -> u8 {
@@ -99,51 +121,39 @@ impl WeaponLevel {
         }
     }
 
+    /// The equipped modules, by slot.
+    pub fn module_ids(&self) -> [Option<ModuleId>; 2] {
+        self.modules().map(ModuleId::from_id)
+    }
+
+    /// The name of the newest module unlocked, or PULSE at level 1.
     pub fn name(&self) -> &'static str {
-        module_name(self.unlocked)
+        ModuleId::from_id(self.unlocked).map_or(PRIMARY_NAME, ModuleId::name)
     }
 
     pub fn loadout_name(&self) -> String {
-        match self.modules() {
-            [0, 0] => "PULSE".into(),
-            [a, 0] => module_name(a).into(),
-            [a, b] => format!("{} + {}", module_name(a), module_name(b)),
+        match self.module_ids() {
+            [Some(a), Some(b)] => format!("{} + {}", a.name(), b.name()),
+            [Some(a), None] | [None, Some(a)] => a.name().into(),
+            [None, None] => PRIMARY_NAME.into(),
         }
     }
 
     pub fn fire_interval(&self) -> f32 {
         // Heavy modules trade fire rate for damage.
-        FIRE_INTERVAL + 0.016 * self.modules().iter().filter(|&&m| m >= 4).count() as f32
+        FIRE_INTERVAL + 0.016 * self.module_ids().iter().flatten().filter(|m| m.heavy()).count() as f32
     }
 }
+
+/// The name of the ship's own gun at level 1.
+const PRIMARY_NAME: &str = "PULSE";
 
 /// One line per weapon module, for players and AI tacticians.
 pub fn module_notes() -> String {
-    // Keep in step with the shot table in `player_volley`.
-    [
-        (1, "ship-specific primary, upgraded at levels 3 and 5"),
-        (2, "narrow pair at +/-5 degrees"),
-        (3, "wide pair at +/-12 degrees"),
-        (4, "heavy parallel pair"),
-        (5, "heavy pair from the wings angled inwards"),
-        (6, "heavy very wide pair at +/-21 degrees"),
-    ]
-    .iter()
-    .map(|(id, note)| format!("{} {note}", module_name(*id)))
-    .collect::<Vec<_>>()
-    .join("; ")
-}
-
-fn module_name(id: u8) -> &'static str {
-    match id {
-        1 => "PULSE",
-        2 => "TRIDENT",
-        3 => "FAN",
-        4 => "TWIN LANCE",
-        5 => "CROSSFIRE",
-        6 => "STORM",
-        _ => unreachable!(),
-    }
+    std::iter::once(format!("{PRIMARY_NAME} ship-specific primary, upgraded at levels 3 and 5"))
+        .chain(ModuleId::ALL.map(|module| format!("{} {}", module.name(), module.note())))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A surplus pickup protects one module loss and refreshes a short burst.
@@ -272,50 +282,31 @@ pub fn seeker_salvo(origin: Vec2, damage: i32) -> [BulletSpawn; 2] {
     })
 }
 
-/// Each shot keeps the style of its source module, even in a mixed pair.
-pub fn player_volley(weapon: &WeaponLevel, origin: Vec2) -> Vec<(u8, BulletSpawn)> {
-    let shot = |offset_y: f32, angle_deg: f32, heavy: bool| {
-        let angle = angle_deg.to_radians();
-        BulletSpawn {
-            pos: origin + Vec2::Y * offset_y,
-            vel: Vec2::from_angle(angle)
-                * if heavy {
-                    BULLET_SPEED * 1.3
-                } else {
-                    BULLET_SPEED
-                },
-            radius: if heavy {
-                BULLET_RADIUS * 1.6
-            } else {
-                BULLET_RADIUS
-            },
-            damage: if heavy { 2 } else { BULLET_DAMAGE },
-            faction: Faction::Player,
-            kind: BulletKind::Player,
-        }
-    };
-    let mut volley = Vec::with_capacity(5);
-    volley.push((1, shot(0., 0., false)));
-    for module in weapon.modules() {
-        let (offset, angle, heavy) = match module {
-            0 => continue,
-            2 => (0., 5., false),
-            3 => (0., 12., false),
-            4 => (0.32, 0., true),
-            5 => (0.73, -7., true),
-            6 => (0.18, 21., true),
-            _ => unreachable!(),
-        };
-        for sign in [1., -1.] {
-            volley.push((module, shot(offset * sign, angle * sign, heavy)));
-        }
+/// The ship's primary shot, straight ahead from `origin`.
+pub fn primary_shot(origin: Vec2) -> BulletSpawn {
+    BulletSpawn {
+        pos: origin,
+        vel: Vec2::X * BULLET_SPEED,
+        radius: BULLET_RADIUS,
+        damage: BULLET_DAMAGE,
+        faction: Faction::Player,
+        kind: BulletKind::Player,
     }
-    volley
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_picks_level_and_loadout() {
+        assert_eq!(WeaponLevel::from_capture(Some("6"), Some("9")).unwrap().pair_number(), 10);
+        let name = WeaponLevel::new(6).loadouts()[3].to_lowercase();
+        assert_eq!(WeaponLevel::from_capture(Some("6"), Some(&name)).unwrap().pair_number(), 4);
+        assert_eq!(WeaponLevel::from_capture(Some("6"), Some("nonsense")).unwrap(), WeaponLevel::new(6));
+        assert!(WeaponLevel::from_capture(Some("7"), None).is_none());
+        assert!(WeaponLevel::from_capture(None, Some("1")).is_none());
+    }
 
     #[test]
     fn heat_slows_fire_then_locks_until_cool() {
@@ -379,39 +370,14 @@ mod tests {
     }
 
     #[test]
-    fn volley_counts() {
-        assert_eq!(
-            [1, 2, 3].map(|level| player_volley(&WeaponLevel::new(level), Vec2::ZERO).len()),
-            [1, 3, 5]
-        );
-    }
-
-    #[test]
-    fn volley_level3_angles() {
-        let volley = player_volley(&WeaponLevel::new(3), Vec2::ZERO);
-        let mut angles: Vec<i32> = volley
-            .iter()
-            .map(|(_, bullet)| bullet.vel.to_angle().to_degrees().round() as i32)
-            .collect();
-        angles.sort();
-        assert_eq!(angles, vec![-12, -5, 0, 5, 12]);
-    }
-
-    #[test]
-    fn all_pairs_are_reachable_in_both_directions_and_limit_firepower() {
+    fn all_pairs_are_reachable_in_both_directions() {
         let mut weapon = WeaponLevel::new(MAX_WEAPON_LEVEL);
         let mut pairs = std::collections::HashSet::new();
         for _ in 0..10 {
             let [a, b] = weapon.modules();
             assert!(a >= 2 && a < b && b <= MAX_WEAPON_LEVEL);
             assert!(pairs.insert([a, b]));
-            let volley = player_volley(&weapon, Vec2::ZERO);
-            assert_eq!(volley.len(), 5);
-            assert_eq!(
-                volley.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-                [1, a, a, b, b]
-            );
-            assert!(volley.iter().map(|(_, shot)| shot.damage).sum::<i32>() <= 9);
+            assert!(weapon.module_ids().iter().all(Option::is_some));
             weapon.cycle(1);
         }
         assert_eq!(weapon.modules(), [5, 6]);
@@ -423,18 +389,5 @@ mod tests {
         assert_eq!(weapon.modules(), [4, 5]);
         weapon.downgrade();
         assert_eq!(weapon.modules(), [3, 4]);
-    }
-
-    #[test]
-    fn advanced_modules_have_distinct_patterns() {
-        let mut weapon = WeaponLevel::new(6);
-        weapon.cycle(-1);
-        let volley = player_volley(&weapon, Vec2::ZERO);
-        assert!(volley[1].1.pos.y > 0. && volley[1].1.vel.y == 0. && volley[1].1.damage == 2);
-        assert!(volley[3].1.vel.y > 0. && volley[4].1.vel.y < 0.);
-        weapon.cycle(1);
-        let volley = player_volley(&weapon, Vec2::ZERO);
-        assert!(volley[1].1.pos.y > 0. && volley[1].1.vel.y < 0.);
-        assert!(volley[2].1.pos.y < 0. && volley[2].1.vel.y > 0.);
     }
 }

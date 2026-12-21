@@ -1,8 +1,16 @@
 //! Bullets, factions, health and hit detection.
 
 pub mod collision;
-mod fleet;
+pub mod damage;
+pub mod hits;
+pub mod modules;
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod bench;
+pub(crate) mod fleet;
 pub mod patterns;
+pub mod status;
 pub(crate) mod trajectories;
 pub mod weapons;
 
@@ -180,6 +188,10 @@ pub struct ProjectileHandles {
     /// Soft additive glow around the core, drawn as a child entity.
     pub glow_material: Handle<StandardMaterial>,
     pub glow_transform: Transform,
+    /// Player styles: the hotter core of shots fired in Overdrive.
+    pub overdrive_material: Handle<StandardMaterial>,
+    /// Player styles: the nose, in collider radii, where a tungsten tip sits.
+    pub nose: f32,
 }
 
 /// Shared meshes and materials for every bullet kind.
@@ -210,6 +222,8 @@ pub struct BulletAssets {
     /// [`ShotStyle::index`](crate::render::projectiles::ShotStyle::index).
     /// Empty in headless tests, which fall back to [`Self::player`].
     pub player_styles: Vec<ProjectileHandles>,
+    /// HEAVY ROUNDS: a dark tungsten tip with a bright edge on the nose.
+    pub tungsten_tip: (Handle<Mesh>, Handle<StandardMaterial>),
     /// Quad shared by every glow.
     pub glow_mesh: Handle<Mesh>,
 }
@@ -490,11 +504,27 @@ fn setup_bullet_assets(
         .map(|style| ProjectileHandles {
             core_mesh: meshes.add(style.mesh()),
             core_material: materials.add(style.core_material()),
+            body_mesh: style.body_mesh().map(|mesh| meshes.add(mesh)),
+            body_material: materials.add(style.body_material()),
             glow_material: materials.add(style.glow_material(glow_sprite.clone())),
             glow_transform: style.glow_transform(),
-            ..default()
+            accent_mesh: style.accent_mesh().map(|mesh| meshes.add(mesh)),
+            accent_material: materials.add(style.accent_material()),
+            overdrive_material: materials.add(style.overdrive_core_material()),
+            nose: style.nose(),
         })
         .to_vec();
+    assets.tungsten_tip = (
+        meshes.add(Mesh::from(Cone { radius: 0.62, height: 1.1 }).rotated_by(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2))),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.16, 0.17, 0.19),
+            emissive: LinearRgba::rgb(0.5, 0.55, 0.6),
+            metallic: 0.95,
+            perceptual_roughness: 0.25,
+            fog_enabled: false,
+            ..default()
+        }),
+    );
     for kind in ALL_KINDS {
         *assets.handles_mut(kind) = ProjectileHandles {
             core_mesh: meshes.add(core_mesh(kind)),
@@ -505,6 +535,7 @@ fn setup_bullet_assets(
             accent_material: materials.add(accent_material(kind)),
             glow_material: materials.add(glow_material(kind, glow_sprite.clone())),
             glow_transform: glow_transform(kind),
+            ..default()
         };
     }
     for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss, Biome::Caldera, Biome::Orbit, Biome::Moon] {
@@ -553,16 +584,20 @@ pub(crate) fn move_bullets(time: Res<Time<Fixed>>, mut bullets: Query<(&Bullet, 
 /// hostile, enemy missiles towards the player.
 fn steer_homing(
     time: Res<Time<Fixed>>,
-    mut bullets: Query<(&Homing, &mut Bullet, &PlanePos)>,
+    mut bullets: Query<(&Homing, &mut Bullet, &PlanePos, Has<fleet::Flit>)>,
     players: Query<&PlanePos, With<Player>>,
-    hostiles: Query<&PlanePos, (With<Hostile>, With<InPlane>)>,
+    hostiles: Query<(&PlanePos, Has<status::Lit>), (With<Hostile>, With<InPlane>)>,
 ) {
     let dt = time.delta_secs();
     let player = players.iter().next().map(|pos| pos.curr);
 
-    for (homing, mut bullet, pos) in &mut bullets {
+    for (homing, mut bullet, pos, firefly) in &mut bullets {
         let target = match bullet.faction {
-            Faction::Player => nearest_hostile(pos.curr, hostiles.iter().map(|pos| pos.curr)),
+            // The swarm goes for marked enemies first.
+            Faction::Player if firefly => {
+                fleet::swarm_target(pos.curr, hostiles.iter().map(|(pos, lit)| (pos.curr, lit)))
+            }
+            Faction::Player => nearest_hostile(pos.curr, hostiles.iter().map(|(pos, _)| pos.curr)),
             Faction::Enemy => player,
         };
         let Some(target) = target else {
@@ -600,6 +635,9 @@ fn player_fire(
     mut cooldown: Local<f32>,
     mut lower_rail: Local<bool>,
     mut sound: MessageWriter<crate::audio::SoundCue>,
+    mut fired: MessageWriter<hits::ShotFired>,
+    mut clock: ResMut<modules::WeaponClock>,
+    mut volleys: MessageWriter<modules::Volley>,
     players: Query<(&ActionState<Action>, &PlanePos), With<Player>>,
     mut perks: Option<ResMut<crate::mechanics::perks::Perks>>,
 ) {
@@ -638,7 +676,7 @@ fn player_fire(
     if !overdrive {
         heat.add_scaled_volley(guns.heat * perks.as_ref().map_or(1.0, |perks| perks.heat_factor()));
     }
-    sound.write(crate::audio::SoundCue::Shot);
+    sound.write(crate::audio::SoundCue::for_ship(ship));
     let bonus = perks.as_ref().map_or(0, |perks| perks.bonus_damage());
 
     // Just past the ship's nose, so the first shot is visible on the very
@@ -647,10 +685,29 @@ fn player_fire(
     use crate::render::projectiles::ShotStyle;
     *lower_rail = !*lower_rail;
     let side = if *lower_rail { -1. } else { 1. };
-    fleet::emit(&mut commands, &assets, ship, &level, origin, &guns, bonus, side);
+    let trigger = fleet::Trigger {
+        bonus,
+        side,
+        tier: crate::fleet::Ship::tier(level.clamped_level()),
+        number: clock.volleys + 1,
+        overdrive,
+        focused,
+        ..fleet::Trigger::at(origin)
+    };
+    let strong = fleet::emit(&mut commands, &assets, ship, &guns, &trigger);
+    clock.volleys += 1;
+    volleys.write(modules::Volley {
+        number: clock.volleys,
+        origin,
+        modules: level.module_ids(),
+        bonus,
+        ship,
+        overdrive,
+    });
+    fired.write(hits::ShotFired { style: ShotStyle::for_ship(ship), pos: origin, dir: Vec2::X, strong });
     if perks.is_some_and(|perks| perks.launch_seekers()) {
         for shot in weapons::seeker_salvo(pos.curr, 1 + bonus) {
-            let entity = spawn_player_shot(&mut commands, &shot, &assets, ShotStyle::Seeker);
+            let entity = hits::spawn_styled_shot(&mut commands, &shot, &assets, ShotStyle::Seeker, hits::OnHit::default());
             commands.entity(entity).insert(Homing { turn_rate: weapons::SEEKER_TURN_RATE });
         }
     }
@@ -711,28 +768,52 @@ impl Plugin for CombatPlugin {
             .add_message::<weapons::WeaponStripped>()
 
             .init_resource::<BulletAssets>()
+            .add_plugins(modules::ModulesPlugin)
             .add_message::<EnemyKilled>()
             .add_message::<PlayerHit>()
             .add_message::<Damaged>()
+            .add_message::<hits::ShotHit>()
+            .add_message::<hits::ShotFired>()
+            .add_message::<hits::Bounced>()
+            .add_message::<status::Smoldered>()
+            .add_message::<fleet::Crested>()
             .add_systems(Startup, setup_bullet_assets)
             .add_systems(
                 FixedUpdate,
                 (
                     select_threats.before(GameSet::Input),
                     // Before bullet movement, so a homing shot turns then moves.
-                    (steer_homing, lock_comets, trajectories::fly, fleet::oscillate).in_set(GameSet::Input),
-                    (move_bullets, orient_shots.after(move_bullets)).in_set(GameSet::Movement),
-                    player_fire.in_set(GameSet::Spawn),
+                    (steer_homing, fleet::flit.after(steer_homing), lock_comets, trajectories::fly, fleet::oscillate)
+                        .in_set(GameSet::Input),
                     (
+                        move_bullets,
+                        orient_shots.after(move_bullets),
+                        modules::ricochet::spin_discs.after(orient_shots),
+                        modules::bloom::grow_seeds.after(move_bullets),
+                        fleet::corona.after(move_bullets),
+                        fleet::crests.after(move_bullets),
+                    )
+                        .in_set(GameSet::Movement),
+                    (player_fire, fleet::brood).in_set(GameSet::Spawn),
+                    (
+                        modules::ricochet::bounce_off_world,
                         collision::player_bullets_hit_missiles,
                         collision::player_bullets_hit_hostiles,
+                        modules::arc::chain_arcs,
+                        fleet::shrapnel,
+                        fleet::stagger,
+                        modules::bloom::pop_blooms,
+                        status::apply_statuses,
+                        status::burn,
+                        status::fade_marks,
                         collision::enemy_bullets_hit_player,
                         collision::rams_hit_player,
                     )
                         .chain()
                         .in_set(GameSet::Collision),
-                    tick_invulnerable.in_set(GameSet::Resolve),
-                    collision::despawn_offscreen_bullets.in_set(GameSet::Cleanup),
+                    (tick_invulnerable, fleet::rebirth).in_set(GameSet::Resolve),
+                    // After collision, so a shot still hits within its last step.
+                    (collision::despawn_offscreen_bullets, hits::expire_ranges).in_set(GameSet::Cleanup),
                 ),
             );
     }
@@ -741,6 +822,33 @@ impl Plugin for CombatPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_volley_reports_its_modules() {
+        use modules::{ModuleId, Volley};
+        let mut app = testkit::app();
+        let mut level = weapons::WeaponLevel::new(6);
+        assert!(level.select(0));
+        app.insert_resource(level);
+        let mut volleys = Vec::new();
+        for _ in 0..240 {
+            let world = app.world_mut();
+            world
+                .query_filtered::<&mut ActionState<Action>, With<Player>>()
+                .single_mut(world)
+                .unwrap()
+                .press(&Action::Fire);
+            testkit::step(&mut app, 1);
+            volleys.extend(app.world_mut().resource_mut::<Messages<Volley>>().drain());
+            if volleys.len() >= 2 {
+                break;
+            }
+        }
+        assert_eq!(volleys.iter().map(|v| v.number).collect::<Vec<_>>(), [1, 2]);
+        for volley in &volleys {
+            assert_eq!(volley.modules, [Some(ModuleId::Ricochet), Some(ModuleId::Arc)]);
+        }
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4

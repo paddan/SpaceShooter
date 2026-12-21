@@ -5,6 +5,9 @@
 //! systems that no-op when the window, asset server or render assets are
 //! missing, which is the case in the `MinimalPlugins` test apps.
 
+pub mod aurora_beam;
+pub mod shot_trails;
+pub mod status_fx;
 pub mod capture;
 pub mod enemy_motion;
 pub mod graphics;
@@ -21,6 +24,7 @@ pub mod tall_grass;
 pub mod terrain_blend;
 pub mod terrain_mesh;
 pub mod vfx;
+pub mod weapon_fx;
 pub mod wildlife;
 pub mod weather;
 

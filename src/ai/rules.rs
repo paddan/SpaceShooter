@@ -29,9 +29,9 @@ pub(crate) fn rules() -> String {
 Lives: start {STARTING_LIVES}, max {MAX_LIVES}. A hit costs a life, resets the score multiplier to 1 \
 and drops one weapon level unless surplus absorbs the loss; then {RESPAWN_INVULN_SECS} s of immunity (ship.immune_s). \
 Weapon: levels 1-{MAX_WEAPON_LEVEL} (weapon_level). A Weapon pickup or ARSENAL adds a level; at the top it banks surplus \
-and {OVERDRIVE_SECS} s of overdrive instead. Level 1 fires PULSE, level 2 adds TRIDENT, from level 3 you equip a pair of \
-modules: loadouts lists the choices, loadout is the equipped one. Modules: {modules}. Heavy shots deal 2 damage and fly \
-faster, but each heavy module slows the {FIRE_INTERVAL} s fire interval. \
+and {OVERDRIVE_SECS} s of overdrive instead. Level 1 fires PULSE, level 2 adds RICOCHET, from level 3 you equip a pair of \
+modules: loadouts lists the choices, loadout is the equipped one. Modules: {modules}. Each heavy module slows \
+the {FIRE_INTERVAL} s fire interval. \
 Heat: each volley adds {HEAT_PER_VOLLEY} ({coolant} with COOLANT). Hot guns fire up to {slow}x slower. At 1 they lock \
 (overheated) until cooled to {OVERHEAT_RECOVER}; heat drains {HEAT_COOL_RATE}/s only while not firing. \
 Graze: an enemy bullet passing within {GRAZE_RADIUS} of the ship without hitting adds {GRAZE_GAIN} meter \
@@ -65,8 +65,9 @@ mod tests {
             "COOLANT",
             "HEAVY ROUNDS",
             "SURGE",
-            "STORM",
-            "CROSSFIRE",
+            "RICOCHET",
+            "SINGULARITY",
+            "AURORA",
             "overheated",
         ] {
             assert!(rules.contains(word), "{word}");

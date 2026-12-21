@@ -8,17 +8,17 @@ A horizontally scrolling 2.5D shoot'em'up for macOS, Windows and Linux, written 
 
 Click a thumbnail in the start menu or highlight **Ship** and use Left and Right on the keyboard or D-pad. Your choice stays with you across lives, levels and menu visits during the session. Hold Focus to see the central hitbox, which is the same size for every ship.
 
-Weapon pickups unlock ship upgrades at **level 3** and **level 5**. The HUD marks them with I and II. Dropping below a threshold removes its bonus until you regain that level.
+Weapon pickups unlock ship upgrades at **level 3** and **level 5**. Each upgrade adds a new trick to the primary weapon. The HUD marks them with I and II. Dropping below a threshold removes the upgrade until you regain that level.
 
 Click a ship or gameplay image for a closer look. All five weapons are shown at level 1 in The Undertow.
 
 | Ship | Weapon in flight | Equipment and upgrades |
 |:---:|:---:|:---|
-| [<img src="assets/fleet/phoenix.png" width="175" alt="Phoenix in ivory with copper-edged mechanical feathers">](assets/fleet/phoenix.png)<br>**Phoenix** | [<img src="docs/screenshots/v0.1.3/phoenix.jpg" width="315" alt="Solar Flare in The Undertow. Two golden shots cross in flight.">](docs/screenshots/v0.1.3/phoenix.jpg)<br>**Solar Flare** | Two golden shots cross in flight.<br>20% faster cooling<br>**LV 3 / 5** · 10% / 20% less heat per volley |
-| [<img src="assets/fleet/peregrine.png" width="175" alt="Peregrine with white swept wings and twin turquoise engines">](assets/fleet/peregrine.png)<br>**Peregrine** | [<img src="docs/screenshots/v0.1.3/peregrine.jpg" width="315" alt="Twin Rails in The Undertow. Turquoise bolts alternate between two barrels.">](docs/screenshots/v0.1.3/peregrine.jpg)<br>**Twin Rails** | Turquoise bolts alternate between two barrels.<br>15% faster flight outside Focus<br>**LV 3 / 5** · 20% / 40% faster projectiles |
-| [<img src="assets/fleet/manta.png" width="175" alt="Manta with blue crescent wings and glowing cyan edges">](assets/fleet/manta.png)<br>**Manta** | [<img src="docs/screenshots/v0.1.3/manta.jpg" width="315" alt="Tidal Wave in The Undertow. Two pale crescents follow opposite waves.">](docs/screenshots/v0.1.3/manta.jpg)<br>**Tidal Wave** | Two pale crescents follow opposite waves.<br>25% more charge from grazing<br>**LV 3 / 5** · 10% / 20% faster fire in Focus |
-| [<img src="assets/fleet/valkyrie.png" width="175" alt="Valkyrie in white and orange armour with two large engines">](assets/fleet/valkyrie.png)<br>**Valkyrie** | [<img src="docs/screenshots/v0.1.3/valkyrie.jpg" width="315" alt="Heavy Slug in The Undertow. Slow red rounds deal 2 damage each.">](docs/screenshots/v0.1.3/valkyrie.jpg)<br>**Heavy Slug** | Slow red rounds deal 2 damage each.<br>10% slower flight outside Focus<br>**LV 3 / 5** · 3 / 4 base damage per slug |
-| [<img src="assets/fleet/dragonfly.png" width="175" alt="Dragonfly with four transparent green wings and a segmented tail">](assets/fleet/dragonfly.png)<br>**Dragonfly** | [<img src="docs/screenshots/v0.1.3/dragonfly.jpg" width="315" alt="Fireflies in The Undertow. Green darts turn towards nearby enemies.">](docs/screenshots/v0.1.3/dragonfly.jpg)<br>**Fireflies** | Green darts turn towards nearby enemies.<br>35% wider pickup radius<br>**LV 3 / 5** · 50% / 100% faster steering for darts |
+| [<img src="assets/fleet/phoenix.png" width="175" alt="Phoenix in ivory with copper-edged mechanical feathers">](assets/fleet/phoenix.png)<br>**Phoenix** | [<img src="docs/screenshots/v0.1.3/phoenix.jpg" width="315" alt="Solar Flare in The Undertow. Two flame plumes braid around each other.">](docs/screenshots/v0.1.3/phoenix.jpg)<br>**Solar Flare** | Two flame plumes braid around each other and set enemies on fire.<br>20% faster cooling<br>**LV 3** · a burning enemy that dies sends a homing spark on<br>**LV 5** · every third pair flares where the plumes cross |
+| [<img src="assets/fleet/peregrine.png" width="175" alt="Peregrine with white swept wings and twin turquoise engines">](assets/fleet/peregrine.png)<br>**Peregrine** | [<img src="docs/screenshots/v0.1.3/peregrine.jpg" width="315" alt="Twin Rails in The Undertow. Turquoise needles alternate between two barrels.">](docs/screenshots/v0.1.3/peregrine.jpg)<br>**Twin Rails** | Turquoise needles alternate between two barrels and pierce one enemy.<br>15% faster flight outside Focus<br>**LV 3** · 20% faster rails that pierce two<br>**LV 5** · every fourth rail cracks the sound barrier and goes through everything |
+| [<img src="assets/fleet/manta.png" width="175" alt="Manta with blue crescent wings and glowing cyan edges">](assets/fleet/manta.png)<br>**Manta** | [<img src="docs/screenshots/v0.1.3/manta.jpg" width="315" alt="Tidal Wave in The Undertow. Two foam crescents follow opposite waves.">](docs/screenshots/v0.1.3/manta.jpg)<br>**Tidal Wave** | Two foam crescents follow opposite waves. Where they cross, a crest breaks over nearby enemies.<br>25% more charge from grazing<br>**LV 3** · wider crests<br>**LV 5** · Focus presses the waves into a fast, straight jet |
+| [<img src="assets/fleet/valkyrie.png" width="175" alt="Valkyrie in white and orange armour with two large engines">](assets/fleet/valkyrie.png)<br>**Valkyrie** | [<img src="docs/screenshots/v0.1.3/valkyrie.jpg" width="315" alt="Heavy Slug in The Undertow. White-hot copper-banded slugs.">](docs/screenshots/v0.1.3/valkyrie.jpg)<br>**Heavy Slug** | White-hot slugs deal 2 damage and punch through what they kill.<br>10% slower flight outside Focus<br>**LV 3** · 3 damage and three splinters<br>**LV 5** · 4 damage, and light enemies are knocked back |
+| [<img src="assets/fleet/dragonfly.png" width="175" alt="Dragonfly with four transparent green wings and a segmented tail">](assets/fleet/dragonfly.png)<br>**Dragonfly** | [<img src="docs/screenshots/v0.1.3/dragonfly.jpg" width="315" alt="Fireflies in The Undertow. Green fireflies zigzag towards nearby enemies.">](docs/screenshots/v0.1.3/dragonfly.jpg)<br>**Fireflies** | Glowing fireflies zigzag towards enemies and mark what they hit. The swarm prefers marked enemies.<br>35% wider pickup radius<br>**LV 3** · +1 damage on marked enemies<br>**LV 5** · each firefly splits in two |
 
 ## Campaign
 
@@ -270,7 +270,7 @@ uv run tools/playtest.py
 
 In a verified Desert run the pilot finished 60.26 seconds with 5,080 points
 and all three lives. The game reported ten Graze pickups and one weapon
-upgrade from Pulse to Trident at 42.18 seconds. Scores and timing vary by run.
+upgrade to level 2 at 42.18 seconds. Scores and timing vary by run.
 
 The pilot in `tools/pilot.py` compares candidate paths every 150 or 275 ms.
 It projects hostile shots from their positions and velocities, estimates enemy
@@ -369,7 +369,15 @@ The pointer is captured during play. Escape pauses and releases it, and pressing
 
 **Rockets and mines.** Shoot down homing missiles and unguided rockets for a small score bonus. Their colours and shapes vary by level. In Open Sea, gold missiles track you and pink rockets fly straight up. You can also shoot down mines. They slow to a stop, blink faster and faster and burst into a ring. A parried mine is defused.
 
-**Weapon sets.** Your ship keeps its primary weapon when you switch modules. Double chevrons unlock five modules in order. Trident adds a narrow spread, Fan a wider spread, Twin Lance two parallel heavy shots, Crossfire crossing shots and Storm wide heavy shots. Two modules can fire at once. Each unlock equips the two newest modules. Use the wheel to cycle through all unlocked pairs, up to ten. Heavy modules slow the fire rate. Changing the pair keeps your heat and firing cooldown.
+**Weapon sets.** Your ship keeps its primary weapon when you switch modules. Double chevrons unlock five modules in order. Each one fires in its own rhythm and suits a different fight. Two modules can fire at once. Each unlock equips the two newest modules. Use the wheel to cycle through all unlocked pairs, up to ten. Heavy modules slow the fire rate. Changing the pair keeps your heat and firing cooldown.
+
+| Level | Module | What it does | Best against |
+|:---:|:---|:---|:---|
+| 2 | **RICOCHET** | Two bronze star discs fly out at an angle and bounce up to three times off terrain, the screen edge and hulls. | Enemies above and below you |
+| 3 | **ARC** | A lime bolt flies straight ahead. On a hit it jumps to up to three nearby enemies. | Tight swarms |
+| 4 | **BLOOM** (heavy) | A coral seed grows as it flies. The further it gets, the harder it hits. It bursts in a ring that damages its neighbours. | Distant targets |
+| 5 | **SINGULARITY** (heavy) | A black well flies a short way and holds. It pulls light enemies in, burns what crosses its edge and collapses. One well at a time. | Scattered enemies |
+| 6 | **AURORA** (heavy) | A wavering green and gold beam burns the first enemy in line while you hold fire. | A single tough target |
 
 **Pickups.** The gold three-shot badge unlocks the weapon shown beside NEXT. The cyan lightning shield adds 25% parry charge. The white mark on the cyan bar shows the current parry cost. The green cross grants one life. At maximum level a weapon pickup refreshes two seconds of faster, heat-free fire and protects against one module loss. Extra pickups cannot stack damage or duration. An unprotected hit removes the most recently unlocked module. Each new level starts with your ship’s primary weapon.
 

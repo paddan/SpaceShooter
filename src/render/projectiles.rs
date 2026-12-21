@@ -11,7 +11,7 @@
 
 pub(crate) mod threats;
 
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
@@ -26,6 +26,30 @@ fn along_x() -> Quat {
 /// A capsule pointing along `+x`, `length` long overall.
 fn bolt(radius: f32, length: f32) -> Mesh {
     Mesh::from(Capsule3d::new(radius, (length - 2.0 * radius).max(0.0))).rotated_by(along_x())
+}
+
+/// A capsule of `radius` from `a` to `b` in the xy plane.
+fn segment(a: Vec2, b: Vec2, radius: f32) -> Mesh {
+    let d = b - a;
+    bolt(radius, d.length() + 2.0 * radius)
+        .rotated_by(Quat::from_rotation_z(d.to_angle()))
+        .translated_by(((a + b) / 2.0).extend(0.0))
+}
+
+/// TIDAL WAVE's crescent: a sliver bowed up along its flight, thick in the
+/// belly and thin at the horns, with a foam rim on its crest.
+fn crescent() -> Mesh {
+    const HALF: f32 = 2.0;
+    const SAG: f32 = 0.55;
+    const PIECES: usize = 6;
+    let arc = |x: f32, lift: f32| Vec2::new(x, SAG * (1.0 - (x / HALF).powi(2)) + lift);
+    merged((0..PIECES).flat_map(|i| {
+        let x0 = -HALF + 2.0 * HALF * i as f32 / PIECES as f32;
+        let x1 = -HALF + 2.0 * HALF * (i + 1) as f32 / PIECES as f32;
+        let mid = ((x0 + x1) / 2.0 / HALF).abs();
+        let body = 0.24 * (1.0 - 0.6 * mid);
+        [segment(arc(x0, 0.0), arc(x1, 0.0), body), segment(arc(x0, 0.2), arc(x1, 0.2), body * 0.4)]
+    }))
 }
 
 fn merged(parts: impl IntoIterator<Item = Mesh>) -> Mesh {
@@ -327,39 +351,40 @@ pub enum ShotStyle {
     Crescent,
     Slug,
     Firefly,
-    /// Level 1: a thin amber tracer.
-    AmberTracer,
-    /// Level 2: lime plasma bolts with a streak.
-    LimeBolt,
-    /// Level 3: short golden arrowheads.
-    GoldPellet,
-    /// Level 4 heavy: a long ember-red lance.
-    EmberLance,
-    /// Level 5 light: slim mint needles.
-    MintNeedle,
-    /// Level 5 heavy: a long mint lance.
-    MintLance,
-    /// Level 6 heavy: a white-gold nova bolt.
-    NovaBolt,
-    /// Level 6 light: crimson needles.
-    CrimsonNeedle,
+    /// RICOCHET: a spinning bronze star disc.
+    StarDisc,
+    /// ARC: a jagged lime lightning bolt.
+    ArcBolt,
+    /// BLOOM: a coral seed that grows as it flies.
+    BloomSeed,
+    /// SINGULARITY: the amber core of a gravity well.
+    WellCore,
+    /// AURORA: the beam's leading spark.
+    AuroraRibbon,
     /// The Seekers perk's homing missiles.
     Seeker,
+    /// HEAVY SLUG's splinters.
+    Shrapnel,
 }
 
 impl ShotStyle {
-    pub const ALL: [ShotStyle; 14] = [
-        Self::Feather, Self::Rail, Self::Crescent, Self::Slug, Self::Firefly,
-        ShotStyle::AmberTracer,
-        ShotStyle::LimeBolt,
-        ShotStyle::GoldPellet,
-        ShotStyle::EmberLance,
-        ShotStyle::MintNeedle,
-        ShotStyle::MintLance,
-        ShotStyle::NovaBolt,
-        ShotStyle::CrimsonNeedle,
-        ShotStyle::Seeker,
+    pub const ALL: [ShotStyle; 12] = [
+        Self::Feather,
+        Self::Rail,
+        Self::Crescent,
+        Self::Slug,
+        Self::Firefly,
+        Self::StarDisc,
+        Self::ArcBolt,
+        Self::BloomSeed,
+        Self::WellCore,
+        Self::AuroraRibbon,
+        Self::Seeker,
+        Self::Shrapnel,
     ];
+
+    /// Styles drawn round on purpose: discs, seeds and wells read as such.
+    pub const ROUND: [ShotStyle; 3] = [Self::StarDisc, Self::BloomSeed, Self::WellCore];
 
     pub(crate) fn for_ship(ship: crate::fleet::Ship) -> Self {
         use crate::fleet::Ship;
@@ -369,21 +394,6 @@ impl ShotStyle {
             Ship::Manta => Self::Crescent,
             Ship::Valkyrie => Self::Slug,
             Ship::Dragonfly => Self::Firefly,
-        }
-    }
-
-    /// The style of a shot in a volley of weapon `level`.
-    pub fn for_volley(level: u8, heavy: bool) -> Self {
-        match (level, heavy) {
-            (0..=1, _) => ShotStyle::AmberTracer,
-            (2, _) => ShotStyle::LimeBolt,
-            (3, _) => ShotStyle::GoldPellet,
-            (4, true) => ShotStyle::EmberLance,
-            (4, false) => ShotStyle::AmberTracer,
-            (5, true) => ShotStyle::MintLance,
-            (5, false) => ShotStyle::MintNeedle,
-            (_, true) => ShotStyle::NovaBolt,
-            (_, false) => ShotStyle::CrimsonNeedle,
         }
     }
 
@@ -399,14 +409,13 @@ impl ShotStyle {
             Self::Crescent => LinearRgba::rgb(1.8, 2.95, 2.8),
             Self::Slug => LinearRgba::rgb(4., 0.38, 0.06),
             Self::Firefly => LinearRgba::rgb(0.85, 3.7, 0.35),
-            ShotStyle::AmberTracer => LinearRgba::rgb(3.2, 1.4, 0.3),
-            ShotStyle::LimeBolt => LinearRgba::rgb(1.6, 3.6, 0.3),
-            ShotStyle::GoldPellet => LinearRgba::rgb(3.6, 2.6, 0.25),
-            ShotStyle::EmberLance => LinearRgba::rgb(4.0, 0.9, 0.2),
-            ShotStyle::MintNeedle | ShotStyle::MintLance => LinearRgba::rgb(0.5, 3.6, 1.3),
-            ShotStyle::NovaBolt => LinearRgba::rgb(3.8, 3.2, 1.6),
-            ShotStyle::CrimsonNeedle => LinearRgba::rgb(4.0, 0.35, 0.3),
+            Self::StarDisc => LinearRgba::rgb(3.6, 2.2, 0.6),
+            Self::ArcBolt => LinearRgba::rgb(2.4, 3.6, 1.2),
+            Self::BloomSeed => LinearRgba::rgb(3.8, 1.6, 0.9),
+            Self::WellCore => LinearRgba::rgb(3.6, 2.2, 0.5),
+            Self::AuroraRibbon => LinearRgba::rgb(2.2, 3.4, 1.0),
             ShotStyle::Seeker => LinearRgba::rgb(4.0, 1.8, 0.2),
+            Self::Shrapnel => LinearRgba::rgb(3.8, 1.2, 0.2),
         }
     }
 
@@ -414,53 +423,163 @@ impl ShotStyle {
     pub fn mesh(self) -> Mesh {
         let arrow = |radius: f32, height: f32| Mesh::from(Cone { radius, height }).rotated_by(along_x());
         match self {
+            // A flame plume: a teardrop head that glows white at the nose,
+            // a tapering body and two tongues of flame licking back.
             Self::Feather => merged([
-                arrow(0.68, 3.6).translated_by(Vec3::X * 0.9),
-                bolt(0.19, 4.1).translated_by(-Vec3::X * 1.6),
-                bolt(0.18, 2.1).rotated_by(Quat::from_rotation_z(-0.49)).translated_by(Vec3::new(-1., 0.43, 0.)),
+                bolt(0.62, 2.0).translated_by(Vec3::X * 0.5),
+                bolt(0.32, 2.2).translated_by(-Vec3::X * 0.9),
+                bolt(0.2, 2.6).rotated_by(Quat::from_rotation_z(-0.12)).translated_by(Vec3::new(-1.3, 0.22, 0.)),
+                bolt(0.18, 2.2).rotated_by(Quat::from_rotation_z(0.15)).translated_by(Vec3::new(-1.2, -0.2, 0.)),
             ]),
             Self::Rail => merged([-0.27, 0.27].map(|y| bolt(0.14, 11.).translated_by(Vec3::Y * y))),
-            Self::Crescent => merged([-1., 1.].map(|s| bolt(0.19, 4.0)
-                .rotated_by(Quat::from_rotation_z(s * 0.18))
-                .translated_by(Vec3::Y * (-s * 0.39)))),
+            Self::Crescent => crescent(),
+            // A white-hot shell: a glowing nose, the casing behind the copper
+            // band and a short ember trail.
             Self::Slug => merged([
                 bolt(0.91, 2.5),
                 bolt(0.68, 0.52).translated_by(-Vec3::X * 2.05),
                 bolt(0.32, 1.3).translated_by(-Vec3::X * 3.1),
             ]),
+            // An insect: head, glowing lantern, a thin trail and two pairs
+            // of swept wings.
             Self::Firefly => merged([
-                arrow(0.88, 2.2).translated_by(Vec3::X * 0.68),
-                bolt(0.16, 3.2).translated_by(-Vec3::X * 1.75),
+                bolt(0.35, 0.9).translated_by(Vec3::X * 0.75),
+                bolt(0.5, 1.7).translated_by(-Vec3::X * 0.35),
+                bolt(0.14, 2.6).translated_by(-Vec3::X * 1.6),
+                segment(Vec2::new(0.35, 0.), Vec2::new(0.0, 0.75), 0.12),
+                segment(Vec2::new(0.35, 0.), Vec2::new(0.0, -0.75), 0.12),
+                segment(Vec2::new(-0.4, 0.), Vec2::new(-0.75, 0.7), 0.11),
+                segment(Vec2::new(-0.4, 0.), Vec2::new(-0.75, -0.7), 0.11),
             ]),
-            ShotStyle::AmberTracer => bolt(0.3, 7.0),
-            ShotStyle::LimeBolt => merged([
-                bolt(0.5, 3.0).translated_by(Vec3::X * 1.0),
-                bolt(0.18, 6.0).translated_by(Vec3::X * -2.5),
+            // A flat four-pointed star, with short points between.
+            Self::StarDisc => merged([
+                bolt(0.24, 1.9),
+                bolt(0.24, 1.9).rotated_by(Quat::from_rotation_z(FRAC_PI_2)),
+                bolt(0.15, 1.2).rotated_by(Quat::from_rotation_z(FRAC_PI_4)),
+                bolt(0.15, 1.2).rotated_by(Quat::from_rotation_z(-FRAC_PI_4)),
             ]),
-            ShotStyle::GoldPellet => merged([
-                arrow(0.75, 1.6).translated_by(Vec3::X * 0.8),
-                bolt(0.25, 3.0).translated_by(Vec3::X * -1.4),
-            ]),
-            ShotStyle::EmberLance | ShotStyle::MintLance => merged([
-                bolt(0.45, 9.0),
-                arrow(0.45, 1.4).translated_by(Vec3::X * 5.2),
-            ]),
-            ShotStyle::MintNeedle | ShotStyle::CrimsonNeedle => bolt(0.2, 8.0),
-            ShotStyle::NovaBolt => merged([
-                bolt(0.75, 4.0).translated_by(Vec3::X * 0.8),
-                bolt(0.3, 8.0).translated_by(Vec3::X * -2.5),
-            ]),
+            // Three jagged strokes.
+            Self::ArcBolt => merged([(-1.6, 0.45), (0.0, -0.45), (1.6, 0.45)].map(|(x, a)| {
+                bolt(0.14, 1.9).rotated_by(Quat::from_rotation_z(a)).translated_by(Vec3::X * x)
+            })),
+            // A bubble with five petals around it.
+            Self::BloomSeed => merged(
+                std::iter::once(Mesh::from(Sphere::new(0.55))).chain((0..5).map(|i| {
+                    bolt(0.2, 0.8)
+                        .translated_by(Vec3::X * 0.55)
+                        .rotated_by(Quat::from_rotation_z(i as f32 * std::f32::consts::TAU / 5.0))
+                })),
+            ),
+            Self::WellCore => Mesh::from(Sphere::new(0.9)),
+            Self::AuroraRibbon => merged([bolt(0.16, 5.0), bolt(0.1, 3.0).translated_by(-Vec3::X * 3.4)]),
             ShotStyle::Seeker => merged([
                 arrow(0.55, 1.2).translated_by(Vec3::X * 1.6),
                 bolt(0.4, 2.6),
                 bolt(0.15, 5.0).translated_by(Vec3::X * -3.0),
             ]),
+            // A glowing splinter.
+            Self::Shrapnel => merged([bolt(0.6, 3.0), bolt(0.3, 2.0).translated_by(-Vec3::X * 1.8)]),
+        }
+    }
+
+    /// A lit part drawn over the glowing core: RICOCHET's dark bronze hub.
+    pub fn body_mesh(self) -> Option<Mesh> {
+        match self {
+            Self::StarDisc => Some(
+                Mesh::from(Cylinder::new(0.34, 0.12))
+                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2))
+                    .translated_by(Vec3::Z * 0.3),
+            ),
+            // The seeker's ivory tube.
+            Self::Seeker => Some(Mesh::from(Cylinder::new(0.48, 2.6)).rotated_by(along_x()).translated_by(-Vec3::X * 0.3)),
+            // The slug's copper driving band, just behind its nose.
+            Self::Slug => Some(Mesh::from(Cylinder::new(0.97, 0.34)).rotated_by(along_x()).translated_by(-Vec3::X * 0.35)),
+            _ => None,
+        }
+    }
+
+    /// Painted parts over the body: the seeker's copper fins.
+    pub fn accent_mesh(self) -> Option<Mesh> {
+        match self {
+            Self::Seeker => Some(merged([-1., 1.].map(|side| {
+                Mesh::from(Cuboid::new(0.8, 0.7, 0.1))
+                    .rotated_by(Quat::from_rotation_z(side * 0.5))
+                    .translated_by(Vec3::new(-1.35, side * 0.6, 0.))
+            }))),
+            _ => None,
+        }
+    }
+
+    pub fn accent_material(self) -> StandardMaterial {
+        StandardMaterial {
+            base_color: Color::srgb(0.76, 0.42, 0.2),
+            metallic: 0.85,
+            perceptual_roughness: 0.3,
+            fog_enabled: false,
+            ..default()
+        }
+    }
+
+    pub fn body_material(self) -> StandardMaterial {
+        let base_color = match self {
+            Self::Slug => Color::srgb(0.72, 0.36, 0.17),
+            Self::Seeker => Color::srgb(0.93, 0.89, 0.8),
+            _ => Color::srgb(0.22, 0.13, 0.06),
+        };
+        StandardMaterial {
+            base_color,
+            metallic: 0.8,
+            perceptual_roughness: 0.35,
+            fog_enabled: false,
+            ..default()
         }
     }
 
     /// Core material: warm white tinted with the style colour, dimmer than
     /// any enemy core.
+    /// The core in Overdrive: 25 % hotter, but never as bright as the
+    /// dimmest enemy core.
+    pub fn overdrive_core_material(self) -> StandardMaterial {
+        let mut material = self.core_material();
+        let core = material.base_color.to_linear();
+        let sum = core.red + core.green + core.blue;
+        if sum <= 0.0 {
+            return material;
+        }
+        let dimmest_enemy = THREAT_CORES
+            .map(|kind| {
+                let c = core_material(kind).base_color.to_linear();
+                c.red + c.green + c.blue
+            })
+            .into_iter()
+            .fold(f32::MAX, f32::min);
+        // Some cores already sit close to the threat floor: they run only as
+        // hot as that allows, and never dimmer than usual.
+        let k = 1.25f32.min(0.99 * dimmest_enemy / sum).max(1.0);
+        let hot = LinearRgba::rgb(core.red * k, core.green * k, core.blue * k);
+        material.base_color = Color::LinearRgba(hot);
+        material.emissive = hot;
+        material
+    }
+
+    /// How far ahead of the centre the shape's nose is, in collider radii.
+    pub fn nose(self) -> f32 {
+        match self.mesh().attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(points)) => points.iter().map(|p| p[0]).fold(0.0, f32::max),
+            _ => 0.0,
+        }
+    }
+
     pub fn core_material(self) -> StandardMaterial {
+        if self == Self::WellCore {
+            // A black hole: the amber is all in the glow around it.
+            return StandardMaterial {
+                base_color: Color::BLACK,
+                unlit: true,
+                fog_enabled: false,
+                ..default()
+            };
+        }
         let glow = self.color();
         let hot = LinearRgba::rgb(1.5 + glow.red * 0.9, 1.5 + glow.green * 0.9, 1.5 + glow.blue * 0.9);
         StandardMaterial {
@@ -547,6 +666,9 @@ pub fn silhouette_bounds(kind: BulletKind) -> (Vec3, Vec3) {
     }
     (lo, hi)
 }
+
+/// The enemy cores every player shot must stay dimmer than.
+pub const THREAT_CORES: [BulletKind; 4] = [BulletKind::Orb, BulletKind::Dart, BulletKind::Missile, BulletKind::Shell];
 
 pub const ALL_KINDS: [BulletKind; 10] = [
     BulletKind::Player,
@@ -658,14 +780,85 @@ mod tests {
     }
 
     #[test]
-    fn legacy_volley_styles_distinguish_weapon_levels() {
-        use std::collections::HashSet;
-        let light: HashSet<_> = (1..=6).map(|level| ShotStyle::for_volley(level, false)).collect();
-        let heavy: HashSet<_> = (4..=6).map(|level| ShotStyle::for_volley(level, true)).collect();
-        assert!(light.len() >= 5, "{light:?}");
-        assert_eq!(heavy.len(), 3);
-        let colours: HashSet<_> = ShotStyle::ALL.iter().map(|style| format!("{:?}", style.color())).collect();
-        assert!(colours.len() >= 7);
+    fn seeker_style_has_a_body_and_fins() {
+        assert!(ShotStyle::Seeker.body_mesh().is_some());
+        assert!(ShotStyle::Seeker.accent_mesh().is_some());
+        let ivory = ShotStyle::Seeker.body_material().base_color.to_srgba();
+        assert!(ivory.red > 0.8 && ivory.green > 0.75 && ivory.blue > 0.6, "{ivory:?}");
+        let copper = ShotStyle::Seeker.accent_material().base_color.to_srgba();
+        assert!(copper.red > copper.green && copper.green > copper.blue, "{copper:?}");
+    }
+
+    #[test]
+    fn overdrive_cores_stay_dimmer_than_threats() {
+        let sum = |m: StandardMaterial| {
+            let c = m.base_color.to_linear();
+            c.red + c.green + c.blue
+        };
+        let dimmest_enemy = THREAT_CORES.map(|kind| sum(core_material(kind))).into_iter().fold(f32::MAX, f32::min);
+        let hotter = ShotStyle::ALL.iter().filter(|style| sum(style.overdrive_core_material()) > sum(style.core_material())).count();
+        assert!(hotter >= ShotStyle::ALL.len() / 2, "most styles visibly run hotter: {hotter}");
+        for style in ShotStyle::ALL {
+            let (normal, hot) = (sum(style.core_material()), sum(style.overdrive_core_material()));
+            assert!(hot < dimmest_enemy, "{style:?} {hot} vs {dimmest_enemy}");
+            assert!(hot >= normal, "{style:?} never dimmer");
+        }
+    }
+
+    #[test]
+    fn firefly_has_two_pairs_of_wings() {
+        let mesh = ShotStyle::Firefly.mesh();
+        let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("positions");
+        };
+        let tips: Vec<f32> = points.iter().filter(|p| p[1].abs() > 0.55).map(|p| p[0]).collect();
+        let (front, back) = tips.iter().fold((f32::MIN, f32::MAX), |(hi, lo), x| (hi.max(*x), lo.min(*x)));
+        assert!(front - back > 0.6, "wings at two places along the body: {back}..{front}");
+        assert!(points.iter().any(|p| p[1] > 0.55) && points.iter().any(|p| p[1] < -0.55));
+    }
+
+    #[test]
+    fn crescent_is_curved() {
+        let mesh = ShotStyle::Crescent.mesh();
+        let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("positions");
+        };
+        let mean_y = |keep: &dyn Fn(f32) -> bool| {
+            let ys: Vec<f32> = points.iter().filter(|p| keep(p[0])).map(|p| p[1]).collect();
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        let middle = mean_y(&|x| x.abs() < 0.4);
+        let horns = mean_y(&|x| x.abs() > 1.4);
+        assert!(middle - horns > 0.3, "the belly bows out past the horns: {middle} vs {horns}");
+    }
+
+    #[test]
+    fn feather_is_a_flame_plume_widest_at_its_nose() {
+        let mesh = ShotStyle::Feather.mesh();
+        let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("positions");
+        };
+        let widest = points.iter().max_by(|a, b| a[1].abs().total_cmp(&b[1].abs())).unwrap();
+        assert!(widest[0] > 0.0, "the plume's head leads: {widest:?}");
+        let tail = points.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+        assert!(tail < -2.0, "flame tongues trail behind: {tail}");
+    }
+
+    #[test]
+    fn well_core_is_a_black_heart_in_an_amber_glow() {
+        let core = ShotStyle::WellCore.core_material().base_color.to_linear();
+        assert!(core.red + core.green + core.blue < 0.1, "{core:?}");
+        let glow = ShotStyle::WellCore.color();
+        assert!(glow.red > glow.blue && glow.green > glow.blue);
+    }
+
+    #[test]
+    fn star_disc_has_a_dark_hub_inside_its_points() {
+        let (lo, hi) = mesh_bounds(&ShotStyle::StarDisc.mesh());
+        assert!((hi.y - lo.y) / 2.0 <= 1.0 && (hi.x - lo.x) / 2.0 <= 1.0);
+        let (hub_lo, hub_hi) = mesh_bounds(&ShotStyle::StarDisc.body_mesh().unwrap());
+        assert!(hub_hi.x - hub_lo.x < 0.5 * (hi.x - lo.x));
+        assert!(ShotStyle::Feather.body_mesh().is_none());
     }
 
     #[test]
@@ -686,7 +879,9 @@ mod tests {
             assert!(core.red + core.green + core.blue < dimmest_enemy, "{style:?}");
             let (lo, hi) = mesh_bounds(&style.mesh());
             assert!((hi.y - lo.y) / 2.0 <= 1.0, "{style:?} honest to its hitbox");
-            assert!(hi.x - lo.x >= 2.0 * (hi.y - lo.y), "{style:?} elongated");
+            if !ShotStyle::ROUND.contains(&style) {
+                assert!(hi.x - lo.x >= 2.0 * (hi.y - lo.y), "{style:?} elongated");
+            }
         }
     }
 

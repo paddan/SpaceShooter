@@ -54,23 +54,11 @@ impl Ship {
 
     pub fn description(self) -> (&'static str, &'static str) {
         match self {
-            Self::Phoenix => (
-                "Crossing fire  /  20% faster cooling",
-                "Less heat per volley    10% / 20%",
-            ),
-            Self::Peregrine => (
-                "Alternating rails  /  15% faster flight",
-                "Rail velocity    +20% / +40%",
-            ),
-            Self::Manta => (
-                "Twin waves  /  25% more graze charge",
-                "Faster fire in focus    +10% / +20%",
-            ),
-            Self::Valkyrie => ("Heavy rounds  /  10% slower flight", "Slug damage    3 / 4"),
-            Self::Dragonfly => (
-                "Guided darts  /  35% wider pickup range",
-                "Tracking    +50% / +100%",
-            ),
+            Self::Phoenix => ("Braided flame feathers  /  20% faster cooling", "Rebirth sparks  /  Corona flares"),
+            Self::Peregrine => ("Piercing rails  /  15% faster flight", "Faster rails, pierce 2  /  Sonic crack"),
+            Self::Manta => ("Crashing waves  /  25% more graze charge", "Wider crests  /  Focus jet"),
+            Self::Valkyrie => ("Punch-through slugs  /  10% slower flight", "Shrapnel  /  Stagger"),
+            Self::Dragonfly => ("Marking fireflies  /  35% wider pickup range", "+1 on marked  /  Fireflies split"),
         }
     }
 
@@ -93,25 +81,22 @@ impl Ship {
         cfg
     }
 
-    pub fn guns(self, level: u8, focused: bool) -> Guns {
+    pub fn guns(self, level: u8, _focused: bool) -> Guns {
         let tier = Self::tier(level);
         let mut guns = Guns::default();
         match self {
             Self::Phoenix => {
                 guns.interval = 1.24;
                 guns.cooling = 1.2;
-                guns.heat -= 0.1 * tier as f32;
             }
             Self::Peregrine => {
-                guns.interval = 0.83;
-                guns.speed = 1.25 * (1. + 0.2 * tier as f32);
+                guns.interval = 0.7;
+                // TWIN RAILS: 25 % faster, and 20 % more from tier 1.
+                guns.speed = 1.25 * if tier >= 1 { 1.2 } else { 1. };
             }
             Self::Manta => {
                 guns.speed = 0.81;
                 guns.interval = 1.15;
-                if focused {
-                    guns.interval /= 1. + 0.1 * tier as f32;
-                }
             }
             Self::Valkyrie => {
                 guns.interval = 1.42;
@@ -120,8 +105,8 @@ impl Ship {
             }
             Self::Dragonfly => {
                 guns.speed = 0.87;
-                guns.interval = 0.95;
-                guns.tracking = 3. + 1.5 * tier as f32;
+                guns.interval = 0.72;
+                guns.tracking = crate::combat::fleet::FIREFLY_TURN_RATE;
             }
         }
         guns
@@ -162,16 +147,23 @@ mod tests {
         assert_eq!(Ship::Manta.guns(6, false).interval, 1.15);
         for (low, high) in [(2, 3), (4, 5)] {
             let pair = |ship: Ship| (ship.guns(low, true), ship.guns(high, true));
+            // Phoenix's steps are rebirth and corona (combat::fleet); its
+            // guns heat the same on every tier and cool 20 % faster.
             let (a, b) = pair(Ship::Phoenix);
-            assert!(a.heat > b.heat);
+            assert_eq!((a.heat, b.heat, b.cooling), (1.0, 1.0, 1.2));
+            // Peregrine's second step is the crack (combat::fleet).
             let (a, b) = pair(Ship::Peregrine);
-            assert!(a.speed < b.speed);
+            assert!(a.speed <= b.speed && b.speed == 1.5);
+            // Manta's steps are the larger crest and the Focus jet
+            // (combat::fleet); its fire rate stays put.
             let (a, b) = pair(Ship::Manta);
-            assert!(a.interval > b.interval);
+            assert_eq!(a.interval, b.interval);
             let (a, b) = pair(Ship::Valkyrie);
             assert!(a.pulse_bonus < b.pulse_bonus);
+            // Dragonfly's steps are the lit bonus and the brood
+            // (combat::fleet); steering stays at 3 rad/s.
             let (a, b) = pair(Ship::Dragonfly);
-            assert!(a.tracking < b.tracking);
+            assert_eq!((a.tracking, b.tracking), (3., 3.));
         }
     }
 }

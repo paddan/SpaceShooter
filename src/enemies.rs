@@ -616,7 +616,15 @@ fn attach_enemy_visuals(
     }
 }
 
+/// How far a weapon has dragged an enemy off its path (SINGULARITY's pull).
+/// It fades back to zero once nothing pulls, and is removed there.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Displaced {
+    pub offset: Vec2,
+}
+
 /// Advances each enemy's age, position and depth, and maintains `InPlane`.
+#[allow(clippy::type_complexity)]
 pub(crate) fn advance_enemies(
     time: Res<Time<Fixed>>,
     mut commands: Commands,
@@ -632,10 +640,11 @@ pub(crate) fn advance_enemies(
         Option<&InPlane>,
         &mut Transform,
         Option<&Leash>,
+        Option<&Displaced>,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform, leash) in
+    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform, leash, displaced) in
         &mut enemies
     {
         enemy.age += dt;
@@ -644,6 +653,9 @@ pub(crate) fn advance_enemies(
         // order can push an enemy into rock.
         if let Some(leash) = leash {
             next = keep_in_field(next, next + leash.offset, collider.radius);
+        }
+        if let Some(displaced) = displaced {
+            next = keep_in_field(next, next + displaced.offset, collider.radius);
         }
 
         // Ground enemies ride the terrain height (level x is

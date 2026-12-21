@@ -287,6 +287,8 @@ pub struct VfxAssets {
     pub ring_mesh: Option<Handle<Mesh>>,
     pub flash_mesh: Option<Handle<Mesh>>,
     pub flash_material: Option<Handle<StandardMaterial>>,
+    /// The soft glow sprite sparks are drawn with.
+    pub spark_sprite: Option<Handle<Image>>,
 }
 
 /// Which procedural sprite a particle is drawn with.
@@ -322,23 +324,23 @@ pub struct Fx {
 
 /// Parameters of a one-shot spherical burst.
 #[derive(Debug, Clone)]
-struct Burst {
-    name: &'static str,
-    count: f32,
-    speed: (f32, f32),
-    lifetime: (f32, f32),
-    size: f32,
+pub(crate) struct Burst {
+    pub(crate) name: &'static str,
+    pub(crate) count: f32,
+    pub(crate) speed: (f32, f32),
+    pub(crate) lifetime: (f32, f32),
+    pub(crate) size: f32,
     /// Size at death, as a multiple of `size`.
-    size_end: f32,
+    pub(crate) size_end: f32,
     /// Length-to-width ratio; > 1 orients the sprite along its velocity.
-    stretch: f32,
-    colors: Vec<(f32, Vec4)>,
-    gravity: f32,
-    drag: f32,
+    pub(crate) stretch: f32,
+    pub(crate) colors: Vec<(f32, Vec4)>,
+    pub(crate) gravity: f32,
+    pub(crate) drag: f32,
     /// Initial velocity bias, added to the random direction.
-    bias: Vec3,
-    sprite: ParticleSprite,
-    additive: bool,
+    pub(crate) bias: Vec3,
+    pub(crate) sprite: ParticleSprite,
+    pub(crate) additive: bool,
 }
 
 impl Burst {
@@ -585,7 +587,7 @@ fn puff_rotation(writer: &ExprWriter) -> (SetAttributeModifier, SetAttributeModi
     (init_angle, init_spin, orient)
 }
 
-fn burst_effect(burst: &Burst) -> EffectAsset {
+pub(crate) fn burst_effect(burst: &Burst) -> EffectAsset {
     let writer = ExprWriter::new();
     let init_pos = SetAttributeModifier::new(
         Attribute::POSITION,
@@ -945,7 +947,7 @@ fn damage_sparks_effect() -> EffectAsset {
 }
 
 /// Builds the effect assets, sprites and shared meshes when the stores exist.
-fn setup_vfx(
+pub(crate) fn setup_vfx(
     mut commands: Commands,
     mut vfx: ResMut<VfxAssets>,
     effects: Option<ResMut<Assets<EffectAsset>>>,
@@ -977,6 +979,7 @@ fn setup_vfx(
     let fire_puff = images.add(sprite_image(puff_pixels(SPRITE_SIZE, 7)));
     let smoke_puff = images.add(sprite_image(puff_pixels(SPRITE_SIZE, 21)));
     let spark = images.add(sprite_image(spark_pixels(SPRITE_SIZE)));
+    vfx.spark_sprite = Some(spark.clone());
     let drop_sprite = images.add(sprite_image(drop_pixels(SPRITE_SIZE)));
     // Glowing (HDR) puffs and dark puffs use different noise, so fire and smoke
     // never share a silhouette.

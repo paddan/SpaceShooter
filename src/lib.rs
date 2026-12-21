@@ -71,7 +71,7 @@ impl Plugin for GamePlugin {
             mechanics::MechanicsPlugin,
             render::models::ModelsPlugin,
             render::ScenePlugin,
-            render::vfx::VfxPlugin,
+            (render::vfx::VfxPlugin, render::weapon_fx::WeaponFxPlugin, render::aurora_beam::AuroraBeamPlugin, render::status_fx::StatusFxPlugin, render::shot_trails::ShotTrailsPlugin),
             render::heat_haze::HeatHazePlugin,
             audio::SoundPlugin,
             ui::TempUiPlugin,
