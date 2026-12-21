@@ -197,20 +197,23 @@ fn spawn_menu(
                 ..default()
             })
             .with_children(|panel| {
+                // One line, so the buttons and the leaderboard fit below it. It
+                // may run past the narrow panel rather than wrap.
                 panel
                     .spawn((
                         Text::new("SPACE"),
                         TextFont {
-                            font_size: FontSize::VMin(9.3),
+                            font_size: TITLE_SIZE,
                             ..default()
                         },
                         TextColor(TEXT),
+                        TextLayout::no_wrap(),
                         LineHeight::RelativeToFont(0.91),
                     ))
                     .with_child((
-                        TextSpan::new("\nSHOOTER"),
+                        TextSpan::new(" SHOOTER"),
                         TextFont {
-                            font_size: FontSize::VMin(9.3),
+                            font_size: TITLE_SIZE,
                             ..default()
                         },
                         TextColor(SAND),
@@ -291,6 +294,9 @@ fn spawn_menu(
             });
         });
 }
+
+/// The title's size: as wide as the two-line title was, on one line.
+const TITLE_SIZE: FontSize = FontSize::VMin(6.6);
 
 fn despawn_menu(mut commands: Commands, roots: Query<Entity, With<MenuRoot>>) {
     for entity in &roots {
@@ -516,6 +522,24 @@ impl Plugin for MenuPlugin {
 mod tests {
     use super::*;
     use bevy::state::app::StatesPlugin;
+
+    #[test]
+    fn the_title_fits_on_one_line() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let (title, layout) = world
+            .query::<(&Text, &TextLayout)>()
+            .iter(world)
+            .find(|(text, _)| text.0.starts_with("SPACE"))
+            .map(|(text, layout)| (text.0.clone(), *layout))
+            .expect("the title is on the menu");
+        let rest: String = world.query::<&TextSpan>().iter(world).map(|span| span.0.clone()).filter(|span| span.contains("SHOOTER")).collect();
+        assert_eq!(format!("{title}{rest}"), "SPACE SHOOTER", "one line, leaving room for the leaderboard");
+        assert_eq!(layout.linebreak, bevy::text::LineBreak::NoWrap, "never wraps in the narrow panel");
+    }
 
     #[test]
     fn menu_start_enters_playing() {
