@@ -97,11 +97,7 @@ Rescued wingmen fly smaller versions of your selected ship. They patrol independ
 
 - macOS on Apple Silicon, Windows (x64) or Linux (x64)
 - Rust 1.99 or later (`rustup update`)
-- [Git LFS](https://git-lfs.com/): models, textures and `.blend` files are stored in LFS
-
-```bash
-brew install git-lfs
-```
+- [Git LFS](https://git-lfs.com/): models, textures, sounds and `.blend` files are stored in LFS
 
 On Linux, Bevy also needs the audio, input and windowing headers, e.g. on Debian or Ubuntu:
 
@@ -109,12 +105,46 @@ On Linux, Bevy also needs the audio, input and windowing headers, e.g. on Debian
 sudo apt install libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
 ```
 
+### Git LFS
+
+Without Git LFS, the files in `assets/` are only small text pointers: the game
+starts, but images, models and sounds are missing and the start screen looks
+empty.
+
+Install it:
+
+```bash
+# macOS
+brew install git-lfs
+
+# Windows: Git for Windows already includes it; otherwise
+winget install GitHub.GitLFS
+
+# Linux (Debian/Ubuntu)
+sudo apt install git-lfs
+
+# Linux (Fedora)
+sudo dnf install git-lfs
+```
+
+Then turn it on once for your user, on every platform:
+
 ```bash
 git lfs install
 ```
 
+Now clone; the real files are downloaded with the repository:
+
 ```bash
 git clone git@github.com:paddan/SpaceShooter.git
+```
+
+If you cloned before installing Git LFS, fetch the real files in the existing
+clone:
+
+```bash
+git lfs install
+git lfs pull
 ```
 
 ## Running
