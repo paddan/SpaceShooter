@@ -19,6 +19,7 @@ use crate::mechanics::{
 };
 use crate::player::Player;
 use crate::render::{
+    dirt::Burrows,
     vfx::{self, ScreenShake, VfxAssets},
 };
 
@@ -30,6 +31,8 @@ const DEATH_SECS: f32 = 3.0;
 const HEAD_RADIUS: f32 = 1.15;
 const ARMOR_RADIUS: f32 = 0.68;
 const WORM_DEPTH: f32 = 0.08;
+/// The ground opens when the head is this close below it.
+const BREACH_WARNING: f32 = 1.6;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct BossDef {
@@ -71,6 +74,21 @@ pub struct Sandworm {
     motion_speed: f32,
     above_ground: bool,
     dying: Option<f32>,
+}
+
+impl Sandworm {
+    /// Screen x where its body passes through the ground, or is about to.
+    pub(crate) fn breach(&self, ground: impl Fn(f32) -> f32) -> Option<f32> {
+        if self.dying.is_some() {
+            return None;
+        }
+        let head = self.history.front()?;
+        if head.y <= ground(head.x) && head.y > ground(head.x) - BREACH_WARNING {
+            return Some(head.x);
+        }
+        let above = |p: &Vec2| p.y > ground(p.x);
+        self.history.iter().zip(self.history.iter().skip(1)).find(|(a, b)| above(a) != above(b)).map(|(a, _)| a.x)
+    }
 }
 
 /// When a boss's fire pattern is next due, and how often it has fired.
@@ -182,6 +200,7 @@ pub(crate) fn spawn_sandworm(
             },
             PlanePos::new(start),
             Depth(WORM_DEPTH),
+            Burrows::new(HEAD_RADIUS),
             Transform::from_translation(start.extend(WORM_DEPTH)).with_rotation(facing(Vec2::Y)),
             Visibility::default(),
         ))
@@ -211,6 +230,7 @@ pub(crate) fn spawn_sandworm(
             },
             PlanePos::new(pos),
             Depth(WORM_DEPTH),
+            Burrows::following(HEAD_RADIUS),
             Transform::from_translation(pos.extend(WORM_DEPTH)).with_rotation(facing(Vec2::Y)),
             Visibility::default(),
         ));
@@ -241,7 +261,6 @@ fn move_worm(
         ),
         Without<Sandworm>,
     >,
-    vfx: Res<VfxAssets>,
     mut sound: MessageWriter<SoundCue>,
 ) {
     let Ok((head, mut worm, mut head_pos, mut head_transform)) = heads.single_mut() else {
@@ -289,7 +308,6 @@ fn move_worm(
         } else {
             commands.entity(head).remove::<InPlane>();
         }
-        vfx::spawn_sand_splash(&mut commands, &vfx, Vec2::new(new_pos.x, ground_y));
         worm.above_ground = above_ground;
     }
 
@@ -573,7 +591,11 @@ mod tests {
         let (mut app, head) = encounter();
         tick(&mut app, 250);
         let pos = app.world().get::<PlanePos>(head).unwrap().curr;
-        app.world_mut().get_mut::<Health>(head).unwrap().hp = 660;
+        let hurt = {
+            let mut health = app.world_mut().get_mut::<Health>(head).unwrap();
+            health.hp = health.max * 66 / 100;
+            health.hp
+        };
         let enemy_shot = app
             .world_mut()
             .spawn(Bullet {
@@ -603,12 +625,13 @@ mod tests {
         let shot = player_shot(&mut app, pos);
         tick(&mut app, 1);
         assert!(app.world().get_entity(shot).is_err());
-        assert_eq!(app.world().get::<Health>(head).unwrap().hp, 660);
+        assert_eq!(app.world().get::<Health>(head).unwrap().hp, hurt);
     }
 
     #[test]
     fn only_head_takes_damage() {
         let (mut app, head) = encounter();
+        let full = app.world().get::<Health>(head).unwrap().max;
         tick(&mut app, 420);
         let head_pos = app.world().get::<PlanePos>(head).unwrap().curr;
         let segment = app
@@ -621,13 +644,39 @@ mod tests {
         let blocked = player_shot(&mut app, segment);
         tick(&mut app, 1);
         assert!(app.world().get_entity(blocked).is_err());
-        assert_eq!(app.world().get::<Health>(head).unwrap().hp, 1000);
+        assert_eq!(app.world().get::<Health>(head).unwrap().hp, full);
         assert!(app.world().resource::<Messages<Damaged>>().is_empty());
 
         player_shot(&mut app, head_pos);
         tick(&mut app, 1);
-        assert_eq!(app.world().get::<Health>(head).unwrap().hp, 999);
+        assert_eq!(app.world().get::<Health>(head).unwrap().hp, full - 1);
         assert_eq!(app.world().resource::<Messages<Damaged>>().len(), 1);
+    }
+
+    #[test]
+    fn the_breach_is_where_the_body_crosses_the_ground() {
+        let (mut app, head) = encounter();
+        let (mut open, mut shut) = (0, 0);
+        for _ in 0..1500 {
+            tick(&mut app, 1);
+            let worm = app.world().get::<Sandworm>(head).unwrap();
+            let terrain = app.world().resource::<TerrainProfile>();
+            let clock = app.world().resource::<LevelClock>();
+            let breach = worm.breach(|x| ground(terrain, clock, x));
+            let up = app.world().get::<InPlane>(head).is_some();
+            match breach {
+                Some(x) => {
+                    assert!((x - 14.).abs() < 1.5, "at {x}");
+                    open += 1;
+                }
+                None => shut += 1,
+            }
+            // Nothing sticks out of closed ground when the head comes up.
+            if up && !worm.above_ground {
+                assert!(breach.is_some());
+            }
+        }
+        assert!(open > 300 && shut > 60, "{open} open, {shut} shut");
     }
 
     #[test]
@@ -741,7 +790,8 @@ mod tests {
     #[test]
     fn boss_checkpoint_respawns_encounter_and_removes_debris() {
         let (mut app, original) = encounter();
-        app.world_mut().get_mut::<Health>(original).unwrap().hp = 329;
+        let mut health = app.world_mut().get_mut::<Health>(original).unwrap();
+        health.hp = health.max * 33 / 100;
         tick(&mut app, 1);
         assert_eq!(
             app.world_mut()

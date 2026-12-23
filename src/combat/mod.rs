@@ -207,7 +207,10 @@ pub struct ProjectileHandles {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct BulletAssets {
     biome: Biome,
-    threats: Vec<(Biome, BulletKind, ProjectileHandles)>,
+    /// Draw hostile fire as the machines' own ammunition.
+    machines: bool,
+    /// Hostile fire by style (machines or not), landscape and kind.
+    threats: Vec<(bool, Biome, BulletKind, ProjectileHandles)>,
     pub player: ProjectileHandles,
     pub orb: ProjectileHandles,
     pub dart: ProjectileHandles,
@@ -362,8 +365,10 @@ pub fn spawn_bullet(commands: &mut Commands, spawn: &BulletSpawn, assets: &Bulle
     let mut handles = assets.handles(shot.kind);
     if shot.faction == Faction::Enemy && shot.kind != BulletKind::Player {
         shot.vel *= threat_speed(assets.biome, shot.kind);
-        if let Some((_, _, themed)) = assets.threats.iter()
-            .find(|(world, kind, _)| *world == assets.biome && *kind == shot.kind)
+        if let Some((.., themed)) = assets.threats.iter()
+            .find(|(machines, world, kind, _)| {
+                (*machines, *world, *kind) == (assets.machines, assets.biome, shot.kind)
+            })
         {
             handles = themed;
         }
@@ -540,10 +545,11 @@ fn setup_bullet_assets(
     }
     for biome in [Biome::Desert, Biome::Savanna, Biome::Suburbs, Biome::City, Biome::Maze, Biome::Ocean, Biome::Abyss, Biome::Caldera, Biome::Orbit, Biome::Moon] {
         for kind in ALL_KINDS.into_iter().skip(1) {
-            let handles = crate::render::projectiles::threats::bake(
-                biome, kind, assets.handles(kind), meshes, materials, glow_sprite.clone(),
-            );
-            assets.threats.push((biome, kind, handles));
+            use crate::render::projectiles::{machine, threats};
+            let living = threats::bake(biome, kind, assets.handles(kind), meshes, materials, glow_sprite.clone());
+            let machined = machine::bake(biome, kind, assets.handles(kind), meshes, materials, glow_sprite.clone());
+            assets.threats.push((false, biome, kind, living));
+            assets.threats.push((true, biome, kind, machined));
         }
     }
     commands.insert_resource(assets);
@@ -729,7 +735,15 @@ fn tick_invulnerable(
 }
 
 // Only newly fired enemy rounds take on the level's speed and appearance.
-fn select_threats(level: Option<Res<crate::level::data::LevelData>>, mut assets: ResMut<BulletAssets>) {
+fn select_threats(
+    level: Option<Res<crate::level::data::LevelData>>,
+    settings: Option<Res<crate::render::graphics::GraphicsSettings>>,
+    mut assets: ResMut<BulletAssets>,
+) {
+    let machines = settings.is_some_and(|settings| settings.style.is_modern());
+    if assets.machines != machines {
+        assets.machines = machines;
+    }
     if let Some(level) = level && assets.biome != level.biome {
         assets.biome = level.biome;
     }
@@ -993,6 +1007,42 @@ mod tests {
         schedule.run(&mut world);
         assert_eq!(world.get::<Bullet>(live).unwrap().vel, locked);
         assert_eq!(world.get::<Bullet>(parried).unwrap().vel, Vec2::X);
+    }
+
+    #[test]
+    fn the_style_changes_how_hostile_fire_looks_and_nothing_else() {
+        use crate::render::graphics::{GraphicsSettings, VisualStyle};
+        let mut world = World::new();
+        // The place of the glow tells the two looks apart.
+        let look = |x: f32| ProjectileHandles { glow_transform: Transform::from_xyz(x, 0.0, 0.0), ..default() };
+        let biome = Biome::default();
+        world.insert_resource(BulletAssets {
+            threats: vec![(false, biome, BulletKind::Missile, look(1.0)), (true, biome, BulletKind::Missile, look(2.0))],
+            ..default()
+        });
+        let choose = world.register_system(select_threats);
+        let mut fired = |style: VisualStyle| {
+            world.insert_resource(GraphicsSettings { style, ..default() });
+            world.run_system(choose).unwrap();
+            let assets = world.resource::<BulletAssets>().clone();
+            let spawn = BulletSpawn {
+                pos: Vec2::ZERO,
+                vel: Vec2::new(-3.0, 1.0),
+                radius: 0.2,
+                damage: 1,
+                faction: Faction::Enemy,
+                kind: BulletKind::Missile,
+            };
+            let shot = spawn_bullet(&mut world.commands(), &spawn, &assets);
+            world.flush();
+            let glow = world.get::<Children>(shot).unwrap()[0];
+            let (bullet, collider) = (world.get::<Bullet>(shot).unwrap(), world.get::<Collider>(shot).unwrap());
+            (world.get::<Transform>(glow).unwrap().translation.x, bullet.vel, bullet.damage, collider.radius)
+        };
+        let (living, machine) = (fired(VisualStyle::Classic), fired(VisualStyle::Modern));
+        assert_eq!((living.0, machine.0), (1.0, 2.0));
+        assert_eq!((living.1, living.2, living.3), (machine.1, machine.2, machine.3));
+        assert_eq!(fired(VisualStyle::Classic), living, "and back again");
     }
 
     #[test]

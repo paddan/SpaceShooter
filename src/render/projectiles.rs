@@ -7,8 +7,10 @@
 //!
 //! Each kind has a glowing core mesh and, for the solid kinds (shell and
 //! missile), a lit metal body as a child. The threats module adds the silhouette
-//! and colour of the current level to hostile fire.
+//! and colour of the current level to hostile fire, and the machine module
+//! does the same on the machine planet.
 
+pub(crate) mod machine;
 pub(crate) mod threats;
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};

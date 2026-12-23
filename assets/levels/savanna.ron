@@ -235,35 +235,35 @@
     // the camera, the laser sweeping wider each phase.
     herd_leader: Some((
         name: Some("THE CHORUS"),
-        hp: 1600,
+        hp: 620,
         radius: 2.2,
         model: "choir_titan",
         phases: [
             (
                 hp_below: 1.0,
-                herd: Some((enemy: "herd_runner", interval: 0.9)),
-                trunk_laser: Some((interval: 4.5, aim: 1.2, beam: 0.7)),
+                herd: Some((enemy: "herd_runner", interval: 1.3)),
+                trunk_laser: Some((interval: 5.0, aim: 1.3, beam: 0.7)),
                 patterns: [
                     (pattern: SeedRain(speed: 6.5), interval: 2.2, start_delay: 1.5),
-                    (pattern: Aimed(count: 2, spread_deg: 8.0, speed: 9.0), interval: 0.9, start_delay: 2.0, bullet: Dart),
+                    (pattern: Aimed(count: 2, spread_deg: 8.0, speed: 8.0), interval: 2.4, start_delay: 2.0, bullet: Dart),
                 ],
             ),
             (
                 hp_below: 0.66,
-                herd: Some((enemy: "herd_runner", interval: 0.8)),
+                herd: Some((enemy: "herd_runner", interval: 1.2)),
                 flock: Some((member: "flock_flyer", count: 6, formation: Vee, spacing: (1.1, 0.75), interval: 6.0)),
-                trunk_laser: Some((interval: 3.6, aim: 1.0, beam: 0.9, sweep_deg: 25.0)),
+                trunk_laser: Some((interval: 4.4, aim: 1.2, beam: 0.9, sweep_deg: 16.0)),
                 patterns: [
                     (pattern: SeedRain(speed: 7.5), interval: 2.4, start_delay: 0.6),
-                    (pattern: Aimed(count: 3, spread_deg: 20.0, speed: 8.0), interval: 1.4, start_delay: 1.2),
+                    (pattern: Aimed(count: 3, spread_deg: 20.0, speed: 8.0), interval: 2.0, start_delay: 1.2),
                 ],
             ),
             (
                 hp_below: 0.33,
                 charge: true,
-                herd: Some((enemy: "herd_runner_wild", interval: 0.5)),
+                herd: Some((enemy: "herd_runner_wild", interval: 0.9)),
                 flock: Some((member: "flock_flyer", count: 5, formation: Vee, spacing: (1.1, 0.75), interval: 7.0)),
-                trunk_laser: Some((interval: 2.8, aim: 0.9, beam: 1.0, sweep_deg: 40.0)),
+                trunk_laser: Some((interval: 3.8, aim: 1.1, beam: 1.0, sweep_deg: 24.0)),
                 patterns: [
                     (pattern: SeedRain(speed: 8.5), interval: 1.7, start_delay: 0.8),
                 ],

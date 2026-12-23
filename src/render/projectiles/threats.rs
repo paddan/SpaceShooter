@@ -3,7 +3,7 @@
 use super::*;
 use crate::{combat::ProjectileHandles, level::biome::Biome};
 
-fn palette(biome: Biome, kind: BulletKind) -> LinearRgba {
+pub(super) fn palette(biome: Biome, kind: BulletKind) -> LinearRgba {
     let hues = match biome {
         Biome::Desert => [0.94, 0.52, 0.03, 0.84],
         Biome::Savanna => [0.35, 0.79, 0.96, 0.46],
@@ -97,7 +97,7 @@ fn glyph(biome: Biome) -> Mesh {
     }
 }
 
-fn silhouette(biome: Biome, kind: BulletKind) -> Mesh {
+pub(super) fn silhouette(biome: Biome, kind: BulletKind) -> Mesh {
     let mark = glyph(biome);
     match kind {
         BulletKind::Orb | BulletKind::Prism => mark,

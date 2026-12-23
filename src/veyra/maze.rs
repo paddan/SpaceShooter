@@ -139,6 +139,7 @@ pub(super) fn cartographer(
     root: Entity,
     eye: &mut Guardian,
     pos: &mut PlanePos,
+    pilot: Vec2,
     level: &LevelData,
     ammo: &BulletAssets,
     dt: f32,
@@ -151,7 +152,7 @@ pub(super) fn cartographer(
     pos.set(pos.curr.lerp(target, 1. - (-dt * 3.).exp()));
     // Change altitude behind closed armour. Each volley leaves a wider
     // slot at the height of the exposed heart.
-    for i in 0..=phase {
+    for i in 0..phase + 2 {
         let beat = 0.85 + i as f32 * 0.86;
         if t < beat && t + dt >= beat {
             for rank in -4..=4 {
@@ -175,6 +176,30 @@ pub(super) fn cartographer(
                 && let Some(def) = level.enemies.get(escort)
             {
                 spawn_enemy(c, escort, def, Vec2::new(16., 1.5 - side * 3.));
+            }
+        }
+    }
+    // The bared heart answers with pairs that close in on either side of the
+    // pilot's line, so the slot is no place to rest.
+    for i in 0..=phase {
+        let beat = 1.7 + i as f32 * 0.8;
+        if t < beat && t + dt >= beat {
+            let bearing = (pilot - pos.curr).normalize_or(Vec2::NEG_X);
+            for side in [-1., 0., 1.] {
+                let kind = BulletKind::Prism;
+                let vel = Vec2::from_angle(side * 0.12).rotate(bearing) * (8.5 + phase as f32);
+                crate::combat::spawn_bullet(
+                    c,
+                    &crate::combat::BulletSpawn {
+                        pos: pos.curr + bearing * 1.2,
+                        vel,
+                        radius: kind.radius(),
+                        damage: 1,
+                        faction: crate::combat::Faction::Enemy,
+                        kind,
+                    },
+                    ammo,
+                );
             }
         }
     }

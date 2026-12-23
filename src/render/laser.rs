@@ -154,12 +154,22 @@ pub fn arc_pose(index: usize, time: f32, length: f32, half_width: f32) -> (Vec2,
     (Vec2::new(along, side), size, tilt)
 }
 
+/// Pulse `index` of a machine's beam: bright collars that race out along it at
+/// even distances, where a beast's beam crackles. The same three numbers as
+/// [`arc_pose`].
+fn pulse_pose(index: usize, time: f32, length: f32, half_width: f32) -> (Vec2, f32, f32) {
+    let run = (index as f32 / LASER_ARCS as f32 + time * 1.4).fract();
+    (Vec2::new(run * length.min(32.0), 0.0), half_width * (3.0 - 1.2 * run), std::f32::consts::FRAC_PI_2)
+}
+
 fn draw_lasers(
     time: Res<Time>,
+    vfx: Option<Res<super::vfx::VfxAssets>>,
     mut lasers: Query<(&Laser, &mut Transform, &mut Visibility)>,
     mut parts: Query<(&mut Transform, &mut Visibility), Without<Laser>>,
 ) {
     let t = time.elapsed_secs();
+    let machines = vfx.is_some_and(|vfx| vfx.machines);
     for (laser, mut transform, mut visibility) in &mut lasers {
         let Some(aim) = laser.aim else {
             if *visibility != Visibility::Hidden {
@@ -189,8 +199,10 @@ fn draw_lasers(
         let blink = if (t * 16.0).sin() > -0.3 { 1.0 } else { 0.45 };
         set(laser.lock, aim.phase == SightPhase::Locked, bar(hw * 0.4 * blink));
         let flicker = 1.0 + 0.18 * (t * 61.0).sin() + 0.12 * (t * 143.0).sin();
-        set(laser.glow, firing, bar(hw * 2.6 * flicker));
-        set(laser.core, firing, bar(hw * 0.75 * (2.0 - flicker)));
+        // A machine's beam is as wide but steady, with a thin, straight core.
+        let (glow, core) = if machines { (2.6, 0.42) } else { (2.6 * flicker, 0.75 * (2.0 - flicker)) };
+        set(laser.glow, firing, bar(hw * glow));
+        set(laser.core, firing, bar(hw * core));
         let flare = match aim.phase {
             SightPhase::Tracking => hw * 0.5,
             SightPhase::Locked => hw * (0.9 + 0.3 * (t * 16.0).sin()),
@@ -198,7 +210,7 @@ fn draw_lasers(
         };
         set(laser.flare, true, Transform::from_scale(Vec3::splat(flare)));
         for (i, &arc) in laser.arcs.iter().enumerate() {
-            let (at, size, tilt) = arc_pose(i, t, length, hw);
+            let (at, size, tilt) = if machines { pulse_pose(i, t, length, hw) } else { arc_pose(i, t, length, hw) };
             let pose = Transform::from_translation(at.extend(0.0))
                 .with_rotation(Quat::from_rotation_z(tilt))
                 .with_scale(Vec3::new(size, 0.07, 0.07));
@@ -230,5 +242,14 @@ mod tests {
         assert!(near > LASER_ARCS / 2, "mostly near the muzzle: {near}");
         let later = arc_pose(0, 1.0 + 1.0 / ARC_RATE, 40.0, 0.3);
         assert_ne!(poses[0], later, "they jump each tick");
+    }
+
+    #[test]
+    fn a_machines_pulses_keep_their_distance_and_race_outwards() {
+        let mut at: Vec<f32> = (0..LASER_ARCS).map(|i| pulse_pose(i, 0.3, 40.0, 0.3).0.x).collect();
+        at.sort_by(f32::total_cmp);
+        let gap = 32.0 / LASER_ARCS as f32;
+        assert!(at.windows(2).all(|pair| (pair[1] - pair[0] - gap).abs() < 1e-3), "{at:?}");
+        assert!(pulse_pose(0, 0.02, 40.0, 0.3).0.x > pulse_pose(0, 0.0, 40.0, 0.3).0.x);
     }
 }

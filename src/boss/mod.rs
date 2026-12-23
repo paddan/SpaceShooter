@@ -1,5 +1,7 @@
 //! Boss encounters driven by level data.
 
+#[cfg(test)]
+mod bench;
 pub mod herd_leader;
 pub mod sandworm;
 pub mod trunk_laser;

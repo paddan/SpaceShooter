@@ -13,8 +13,8 @@ use serde::Deserialize;
 
 use crate::combat::patterns::{self, Pattern};
 use crate::combat::{
-    BulletAssets, BulletKind, BulletSpawn, CaptiveKind, DropKind, Health, Homing, Hostile, ScoreValue,
-    spawn_bullet,
+    BulletAssets, BulletKind, BulletSpawn, CaptiveKind, DropKind, EnemyKilled, Health, Homing, Hostile,
+    ScoreValue, spawn_bullet,
 };
 use crate::enemy_ai::{Leash, steer::keep_in_field};
 use crate::core::{Collider, Depth, GameSet, InPlane, PLAY_HALF_H, PLAY_HALF_W, PlanePos};
@@ -283,6 +283,10 @@ pub struct Leaper {
     /// Leaps on its own, player or not.
     pub wild: bool,
 }
+
+/// Appears in the middle of the picture instead of coming in over its edge.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PopsUp;
 
 /// An enemy whose body hurts the player while it is leaping.
 #[derive(Component, Debug, Clone, Copy)]
@@ -675,6 +679,11 @@ pub(crate) fn advance_enemies(
                 if terrain.ocean_origin.is_some() {
                     let slope = terrain.ground_y(x + 0.5) - terrain.ground_y(x - 0.5);
                     transform.rotation = Quat::from_rotation_z(slope.atan() * 0.62);
+                } else if machine.is_some() {
+                    // A vehicle lies along the hill instead of cutting into it.
+                    let half = collider.radius;
+                    let slope = (terrain.ground_y(x + half) - terrain.ground_y(x - half)) / (2.0 * half);
+                    transform.rotation = Quat::from_rotation_z(slope.atan());
                 }
             } else if z.abs() < IN_PLANE_DEPTH {
                 let x = clock.distance + next.x;
@@ -707,6 +716,94 @@ pub(crate) fn advance_enemies(
             }
             _ => {}
         }
+    }
+}
+
+/// A flyer that comes down on the ground faster than this, in units per
+/// second, crashes. Slower ones skim along it.
+const CRASH_SINK: f32 = 2.0;
+
+/// Seconds over which that is measured. Over a single tick the rounding in the
+/// ground's curve would count.
+const SINK_SPAN: f32 = 0.1;
+
+/// How fast a flyer's own path takes it towards the ground, if it has taken
+/// it there by now.
+fn dive_into(
+    ground: impl Fn(f32, f32) -> f32,
+    path: &PathDef,
+    spawn: Vec2,
+    radius: f32,
+    age: f32,
+) -> Option<f32> {
+    // Height above the ground, `back` seconds ago.
+    let height = |back: f32| {
+        let at = path_pos(path, spawn, age - back).0;
+        at.y - radius - ground(at.x, back)
+    };
+    let (now, span) = (height(0.0), SINK_SPAN.min(age));
+    (now <= 0.0 && span > 0.0).then(|| (height(span) - now) / span)
+}
+
+/// Wrecks flyers whose path runs into the ground. Only what lives in the
+/// ground may go through it.
+///
+/// It counts as a kill without a score, so a wave can still be cleared.
+#[allow(clippy::type_complexity)]
+fn crash_into_ground(
+    mut commands: Commands,
+    terrain: Option<Res<TerrainProfile>>,
+    clock: Option<Res<LevelClock>>,
+    flyers: Query<
+        (
+            Entity,
+            &Enemy,
+            &EnemyBehaviour,
+            &PlanePos,
+            &Collider,
+            &DropKind,
+            &CaptiveKind,
+            Option<&SwarmMember>,
+        ),
+        // A swarm steers itself, and what a weapon drags about is not diving.
+        (With<InPlane>, Without<PopsUp>, Without<Displaced>, Without<crate::hunters::Locust>),
+    >,
+    mut killed: MessageWriter<EnemyKilled>,
+) {
+    let (Some(terrain), Some(clock)) = (terrain, clock) else {
+        return;
+    };
+    if terrain.ocean_origin.is_some() {
+        return;
+    }
+    for (entity, enemy, behaviour, pos, collider, drop, captive, swarm) in &flyers {
+        let x = clock.distance + pos.curr.x;
+        let surface = terrain.ground_y(x);
+        let touches = pos.curr.y - collider.radius <= surface + 0.02;
+        if !touches
+            || surface <= -PLAY_HALF_H
+            || pos.curr.x.abs() > PLAY_HALF_W
+            || terrain.corridor(x).is_some()
+            || matches!(behaviour.path, PathDef::Ground { .. } | PathDef::Submerge { .. })
+        {
+            continue;
+        }
+        let ground = |x: f32, back: f32| terrain.ground_y(clock.distance - clock.speed * back + x);
+        let sink = dive_into(ground, &behaviour.path, enemy.spawn, collider.radius, enemy.age);
+        if sink.is_none_or(|sink| sink < CRASH_SINK) {
+            continue;
+        }
+        killed.write(EnemyKilled {
+            entity,
+            pos: pos.curr,
+            score: 0,
+            drop: drop.0,
+            captive: captive.0,
+            swarm: swarm.map(|swarm| swarm.0),
+            organic: behaviour.is_organic(),
+            radius: collider.radius,
+        });
+        commands.entity(entity).despawn();
     }
 }
 
@@ -888,6 +985,10 @@ impl Plugin for EnemyPlugin {
                 (
                     advance_enemies.in_set(GameSet::Movement),
                     leap_beasts.in_set(GameSet::Movement).after(advance_enemies),
+                    crash_into_ground
+                        .after(GameSet::Movement)
+                        .before(GameSet::Spawn)
+                        .run_if(in_state(crate::state::AppState::Playing)),
                     enemy_fire.in_set(GameSet::Spawn),
                     despawn_offscreen_enemies.in_set(GameSet::Cleanup),
                 ),
@@ -1095,6 +1196,73 @@ mod tests {
         assert_eq!(path_pos(&path, Vec2::ZERO, 0.0).1, -40.0);
         assert_eq!(path_pos(&path, Vec2::ZERO, 2.0).1, 0.0);
         assert_eq!(path_pos(&path, Vec2::ZERO, 3.0).0, Vec2::new(-3.0, 0.0));
+    }
+
+    #[test]
+    fn a_vehicle_lies_along_the_hill_only_in_the_modern_style() {
+        let mut app = test_app();
+        app.insert_resource(TerrainProfile::from_def(&crate::level::data::TerrainDef {
+            ground: vec![(-100.0, -20.0), (100.0, 20.0)],
+            ceiling: vec![],
+        }));
+        app.insert_resource(LevelClock::default());
+        let path = || PathDef::Ground { speed: 0.0 };
+        let beast = spawn_test_enemy(&mut app, simple_def(path(), None), Vec2::ZERO);
+        let tank = spawn_test_enemy(&mut app, simple_def(path(), None), Vec2::ZERO);
+        let machine = crate::machines::Machine { level: false, frame: Entity::PLACEHOLDER };
+        app.world_mut().entity_mut(tank).insert(machine);
+        tick(&mut app);
+        let lean = |app: &App, e| app.world().get::<Transform>(e).unwrap().rotation.to_euler(EulerRot::XYZ).2;
+        let slope = app.world().resource::<TerrainProfile>();
+        let slope = (slope.ground_y(0.5) - slope.ground_y(-0.5)).atan();
+        assert!(slope > 0.1);
+        assert!((lean(&app, tank) - slope).abs() < 0.05, "{} on a slope of {slope}", lean(&app, tank));
+        assert_eq!(lean(&app, beast), 0.0);
+    }
+
+    /// Flies an enemy along `path` from 3 units above flat ground until it is
+    /// gone or 2 seconds have passed. Gives the kills reported on the way.
+    fn fly_low(path: PathDef, prepare: impl FnOnce(&mut World, Entity)) -> (bool, Vec<EnemyKilled>) {
+        let mut app = test_app();
+        let mut terrain = TerrainProfile::from_def(&crate::level::data::TerrainDef {
+            ground: vec![(-100.0, -5.0), (100.0, -5.0)],
+            ceiling: vec![],
+        });
+        terrain.ocean_origin = None;
+        app.insert_resource(terrain);
+        app.insert_resource(LevelClock::default());
+        let flyer = spawn_test_enemy(&mut app, simple_def(path, None), Vec2::new(5.0, -2.0));
+        app.world_mut().entity_mut(flyer).insert(SwarmMember(7));
+        prepare(app.world_mut(), flyer);
+        let mut kills = Vec::new();
+        for _ in 0..240 {
+            tick(&mut app);
+            kills.extend(app.world_mut().resource_mut::<Messages<EnemyKilled>>().drain());
+        }
+        (app.world().get_entity(flyer).is_err(), kills)
+    }
+
+    #[test]
+    fn a_flyer_that_dives_into_the_ground_crashes() {
+        let dive = || PathDef::Straight { vel: Vec2::new(-3.0, -4.0) };
+        let (gone, kills) = fly_low(dive(), |_, _| ());
+        assert!(gone);
+        let [kill] = kills[..] else { panic!("one crash, not {}", kills.len()) };
+        assert_eq!((kill.score, kill.swarm), (0, Some(7)));
+        assert!((kill.pos.y + 4.5).abs() < 0.1, "on the ground, at {}", kill.pos);
+
+        // Skimming the ground is not a crash.
+        let (gone, kills) = fly_low(PathDef::Straight { vel: Vec2::new(-1.0, -1.5) }, |_, _| ());
+        assert!(!gone && kills.is_empty());
+        // What came out of the ground may go back, and water is no ground.
+        let (gone, _) = fly_low(dive(), |world, flyer| {
+            world.entity_mut(flyer).insert(PopsUp);
+        });
+        assert!(!gone);
+        let (gone, _) = fly_low(dive(), |world, _| {
+            world.resource_mut::<TerrainProfile>().ocean_origin = Some(500.0);
+        });
+        assert!(!gone);
     }
 
     #[test]

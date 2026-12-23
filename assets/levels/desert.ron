@@ -164,8 +164,9 @@
 
         (t: 225.0, kind: Boss),
     ],
+    // The first boss: it teaches the fight, and is the easiest of the ten.
     boss: Some((
-        hp: 1000,
+        hp: 200,
         segments: 12,
         spacing: 1.2,
         phases: [
@@ -173,23 +174,23 @@
                 hp_below: 1.0,
                 speed: 1.0,
                 patterns: [
-                    (pattern: Sickle(speed: 12.5), interval: 1.8, start_delay: 0.65),
+                    (pattern: Sickle(speed: 10.0), interval: 2.8, start_delay: 0.9),
                 ],
             ),
             (
                 hp_below: 0.66,
-                speed: 1.25,
+                speed: 1.15,
                 patterns: [
-                    (pattern: Wall(rows: 12, gap: 1.4, speed: 4.5, hole_at: None), interval: 2.5, start_delay: 0.4),
-                    (pattern: Sickle(speed: 14.0), interval: 2.5, start_delay: 1.65),
+                    (pattern: Wall(rows: 12, gap: 1.4, speed: 4.2, hole_at: None), interval: 3.4, start_delay: 0.6),
+                    (pattern: Sickle(speed: 10.5), interval: 3.4, start_delay: 2.3),
                 ],
             ),
             (
                 hp_below: 0.33,
-                speed: 1.5,
+                speed: 1.3,
                 patterns: [
-                    (pattern: Spiral(arms: 3, step_deg: 12.0, speed: 7.0), interval: 0.15, start_delay: 0.25),
-                    (pattern: Sickle(speed: 15.0), interval: 1.5, start_delay: 0.8),
+                    (pattern: Spiral(arms: 2, step_deg: 15.0, speed: 5.5), interval: 0.3, start_delay: 0.4),
+                    (pattern: Sickle(speed: 10.5), interval: 3.0, start_delay: 1.2),
                 ],
             ),
         ],

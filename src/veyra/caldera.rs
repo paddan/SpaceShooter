@@ -5,6 +5,9 @@ use super::*;
 pub(super) const N: usize = 8;
 pub(super) const FLOOR: f32 = -7.5;
 pub(super) const ROOF: f32 = 9.5;
+/// When in its cycle the forge throws embers: just before the presses move,
+/// and again once they have drawn back.
+const EMBERS: [f32; 4] = [0.9, 4.4, 5.4, 6.];
 
 #[derive(Clone, Copy)]
 pub(super) struct Passage {
@@ -81,8 +84,10 @@ pub(super) fn forge(
     root: Entity,
     eye: &mut Guardian,
     pos: &mut PlanePos,
+    pilot: Vec2,
     dt: f32,
     sound: &mut MessageWriter<SoundCue>,
+    ammo: &crate::combat::BulletAssets,
 ) {
     let t = eye.cycle;
     let (when, y) = pattern(eye, 6);
@@ -92,6 +97,29 @@ pub(super) fn forge(
     }
     if t < 2.35 && t + dt >= 2.35 {
         sound.write(SoundCue::HeavyImpact);
+    }
+    // Once the presses have drawn back, the core throws fans of embers.
+    for (i, beat) in EMBERS.into_iter().enumerate() {
+        if t < beat && t + dt >= beat {
+            let bearing = (pilot - pos.curr).normalize_or(Vec2::NEG_X);
+            let count = 5 + i % 2 + eye.phase;
+            for k in 0..count {
+                let kind = crate::combat::BulletKind::Orb;
+                let turn = (k as f32 - (count - 1) as f32 * 0.5) * 0.2;
+                crate::combat::spawn_bullet(
+                    c,
+                    &crate::combat::BulletSpawn {
+                        pos: pos.curr + bearing * 1.3,
+                        vel: Vec2::from_angle(turn).rotate(bearing) * (9. + 0.5 * eye.phase as f32),
+                        radius: kind.radius(),
+                        damage: 1,
+                        faction: crate::combat::Faction::Enemy,
+                        kind,
+                    },
+                    ammo,
+                );
+            }
+        }
     }
     if open != eye.open {
         eye.open = open;

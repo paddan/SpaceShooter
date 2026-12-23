@@ -3,6 +3,8 @@
 // the alpha as its phase in between.
 import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 import bevy_pbr::render::mesh_view_bindings as view_bindings;
+@if(BEAMED)
+import bevy_pbr::render::mesh_functions;
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
@@ -40,6 +42,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     return deferred_output(in, pbr_input);
 }
 @if(!PREPASS_PIPELINE) {
+    var seam = 0.0;
+@if(BEAMED) {
+    // A machine that is being beamed in or out is missing some blocks, and
+    // glows along the holes.
+    let gone = f32(mesh_functions::get_tag(in.instance_index)) / 255.0;
+    if gone > 0.0 {
+        let block = floor(in.uv * 26.0);
+        let left = fract(sin(dot(block, vec2<f32>(127.1, 311.7))) * 43758.5453) - gone;
+        if left <= 0.0 {
+            discard;
+        }
+        seam = (1.0 - smoothstep(0.0, 0.4, left)) * min(gone * 3.0, 1.0);
+    }
+}
+
     // A key light and a cool rim that follow the view keep every shape
     // readable, whatever the level does with the sun.
     let n = pbr_input.N;
@@ -53,6 +70,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let beat = fract(view_bindings::globals.time * (0.24 + 0.5 * fract(phase * 7.31)) + phase * 13.7);
     let on = mix(1.0, 0.12 + 0.88 * step(0.42, beat), step(0.02, phase));
     light += in.color.rgb * lamp * on + pbr_input.material.emissive.rgb;
+    light += vec3<f32>(6.0, 1.6, 0.4) * seam;
     pbr_input.material.emissive = vec4<f32>(light, 0.0);
 
     var out: FragmentOutput;

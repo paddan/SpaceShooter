@@ -31,7 +31,8 @@ Nightfall), och deras stenhänder sticker fortfarande upp ur sanden.
 
 ## Mål
 
-- **Två stilar.** `Style < MODERN / CLASSIC >` i startmenyn, sparad i `graphics.ron`.
+- **Två stilar.** `Style < MACHINE WORLD / LIVING WORLD >` i startmenyn, sparad i
+  `graphics.ron`. I koden och den här texten heter de Modern och Classic.
   Modern är förval. Classic ser ut exakt som i 0.1.11.
 - **Samma spel.** Banor, träffytor, skott, poäng och topplista är lika i båda stilarna.
 - **Riktigt material.** Skarpa skrov som ljussätts på riktigt, med fina panelskarvar

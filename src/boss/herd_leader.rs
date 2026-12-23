@@ -34,6 +34,7 @@ use crate::mechanics::{
     score::{Score, add_score},
 };
 use crate::player::Player;
+use crate::render::dirt::Ground;
 use crate::render::enemy_motion::{EnemyModel, EnemyRig, Part, gait_phase, glow_pulse, stride_angles};
 use crate::render::models::{ModelLibrary, spawn_model};
 use crate::render::vfx::{self, ScreenShake, VfxAssets};
@@ -260,6 +261,50 @@ fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// A beam from one point to another: how it looks, half its width and how
+/// long until it burns.
+#[cfg(test)]
+pub(crate) type Beam = (Vec2, Vec2, crate::render::laser::SightPhase, f32, f32);
+
+/// What the player sees coming besides bullets and bodies: the trunk laser,
+/// and where the leader is about to land, as (centre, radius).
+#[cfg(test)]
+pub(crate) fn dangers(world: &mut World) -> (Vec<Beam>, Option<(Vec2, f32)>) {
+    let mut leaders = world.query::<(&HerdLeader, &PlanePos)>();
+    let Some((leader, pos)) = leaders.iter(world).next().filter(|(leader, _)| leader.dying.is_none()) else {
+        return default();
+    };
+    let def = leader.def.phases.get(leader.phase).and_then(|phase| phase.trunk_laser.as_ref());
+    let beam = leader.trunk.beam(pos.curr, def).map(|(from, dir, phase)| {
+        let left = match (leader.trunk.state, def) {
+            (TrunkState::Aiming { since, .. }, Some(def)) => def.aim - since,
+            _ => 0.0,
+        };
+        // The beam sweeps from one side of the sight line to the other.
+        let sweep = def.map_or(0.0, |def| def.sweep_deg.to_radians());
+        let turns = match (leader.trunk.state, def) {
+            (TrunkState::Aiming { .. }, _) => [-0.5, -0.25, 0.0],
+            (TrunkState::Firing { since, .. }, Some(def)) => {
+                let end = 1.0 - since / def.beam;
+                [0.0, end * 0.5, end]
+            }
+            _ => [0.0; 3],
+        };
+        turns.map(|turn| {
+            let dir = Vec2::from_angle(sweep * turn).rotate(dir);
+            (from, from + dir * crate::hunters::SIGHT_LENGTH, phase, TRUNK_BEAM_HALF_WIDTH, left)
+        })
+    });
+    let beam = beam.into_iter().flatten().collect();
+    let mut warnings = world.query::<&LandingWarning>();
+    let x = warnings.iter(world).next().map(|warning| warning.x);
+    let landing = x.map(|x| {
+        let ground = world.resource::<TerrainProfile>().ground_y(world.resource::<LevelClock>().distance + x);
+        (Vec2::new(x, ground + 0.8), LANDING_RADIUS + 0.4)
+    });
+    (beam, landing)
+}
+
 /// Spawns the leader just off the right edge; it runs in over two seconds.
 pub(crate) fn spawn_herd_leader(
     commands: &mut Commands,
@@ -343,6 +388,7 @@ fn move_leader(
     warnings: Query<Entity, With<LandingWarning>>,
     mut hit: MessageWriter<PlayerHit>,
     mut sound: MessageWriter<SoundCue>,
+    soil: Ground,
 ) {
     let dt = time.delta_secs();
     let ground = |x: f32| terrain.ground_y(clock.distance + x);
@@ -388,7 +434,7 @@ fn move_leader(
                 fuse: None,
             };
             fire_pattern(&mut commands, &assets, &ring, landing, landing - Vec2::X, 0);
-            vfx::spawn_sand_splash(&mut commands, &vfx, Vec2::new(landing.x, landing.y - radius));
+            soil.throw_up(&mut commands, &vfx, Vec2::new(landing.x, landing.y - radius), 0.0, true);
             shake.trigger(vfx::BOSS_PHASE_SHAKE_SECS, vfx::MAX_SHAKE_AMPLITUDE);
             sound.write(SoundCue::HeavyImpact);
             for (player, collider, invulnerable) in &players {

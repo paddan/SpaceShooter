@@ -84,7 +84,7 @@ pub(super) fn archive(
         }
         // Fire outwards from the recorded path. Leave a small safe pocket
         // around the echo and never materialise a shot on top of the pilot.
-        for beat in 0..(3 + eye.phase) {
+        for beat in 0..(4 + eye.phase) {
             let when = release + 0.32 + beat as f32 * 0.72;
             if t < when && t + dt >= when {
                 let origin = memory.ghosts[beat % 2].unwrap_or(trace);
@@ -93,8 +93,10 @@ pub(super) fn archive(
                 } else {
                     0.
                 };
-                for side in [-1., 1.] {
-                    let dir = Vec2::from_angle(angle) * side;
+                // Two shots at first, a cross once the second echo has joined.
+                let ways = if eye.phase == 0 { 2 } else { 4 };
+                for way in 0..ways {
+                    let dir = Vec2::from_angle(angle + way as f32 * std::f32::consts::TAU / ways as f32);
                     let p = origin + dir * 0.75;
                     if p.distance(pilot) < 1.1 {
                         continue;
@@ -126,6 +128,27 @@ pub(super) fn archive(
     if eye.cycle >= release + duration {
         eye.cycle = 0.;
     }
+}
+
+/// Where the echoes are and will be over the next second. The player sees the
+/// recorded route as dots.
+#[cfg(test)]
+pub(super) fn ahead(eye: &Guardian) -> Vec<(Vec2, f32)> {
+    let release = RECORD + 0.9 - eye.phase as f32 * 0.1;
+    let duration = 4.2 - eye.phase as f32 * 0.24;
+    if eye.cycle < RECORD {
+        return Vec::new();
+    }
+    (0..=5)
+        .map(|i| (eye.cycle + i as f32 * 0.2 - release) / duration)
+        .filter(|u| (0.0..=1.).contains(u))
+        .flat_map(|u| {
+            let second = (eye.phase >= 1).then(|| eye.memory.sample(u) * Vec2::new(1., -1.));
+            [Some(eye.memory.sample(1. - u)), second]
+        })
+        .flatten()
+        .map(|at| (at, RADIUS))
+        .collect()
 }
 
 fn touch_echo(

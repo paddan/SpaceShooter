@@ -25,13 +25,12 @@ use super::particle_textures::{SPRITE_SIZE, drop_pixels, puff_pixels, ring_pixel
 
 use crate::combat::{BulletKind, BulletVisual, Damaged, EnemyKilled, PlayerHit};
 use crate::core::{Collider, PlanePos};
-use crate::level::terrain::TerrainProfile;
-use crate::level::timeline::LevelClock;
 use crate::mechanics::graze::GrazeEvent;
 use crate::mechanics::parry::{PARRY_ACTIVE_SECS, PARRY_RADIUS, ParryFired};
 use crate::mechanics::wingmen::{WINGMAN_MODEL_SCALE, Wingman, WingmanLost, WingmanRescued};
 use crate::player::Player;
 
+use super::dirt::Ground;
 use super::scene::SceneLighting;
 
 /// Duration of the parry shockwave ring.
@@ -46,7 +45,7 @@ pub const BOSS_PHASE_SHAKE_SECS: f32 = 0.25;
 pub const HIT_FLASH_SECS: f32 = 0.07;
 /// Kills of enemies at least this large get the big explosion.
 pub const LARGE_EXPLOSION_RADIUS: f32 = 0.9;
-/// Kills and crashes this close above the ground throw up sand.
+/// Kills and crashes this close above the ground throw it up.
 pub const SAND_SPLASH_HEIGHT: f32 = 1.5;
 /// At most one graze spark burst per this many seconds.
 const GRAZE_SPARK_INTERVAL: f32 = 0.03;
@@ -280,7 +279,8 @@ pub struct VfxAssets {
     pub smoke_large: Option<Fx>,
     pub sparks_small: Option<Fx>,
     pub sparks_large: Option<Fx>,
-    pub sand_splash: Option<Fx>,
+    /// Dust and earth thrown up from every kind of ground.
+    pub dirt: super::dirt::DirtBank,
     pub ground_dust: Option<Fx>,
     pub damage_smoke: Option<Fx>,
     pub damage_sparks: Option<Fx>,
@@ -288,6 +288,9 @@ pub struct VfxAssets {
     pub missile_exhaust: Option<Fx>,
     pub missile_trail: Option<Fx>,
     pub torpedo_wake: Option<Fx>,
+    /// A machine rocket's drive: a thin, clean jet and the line it leaves.
+    pub ion_jet: Option<Fx>,
+    pub ion_line: Option<Fx>,
     pub ring_mesh: Option<Handle<Mesh>>,
     pub flash_mesh: Option<Handle<Mesh>>,
     pub flash_material: Option<Handle<StandardMaterial>>,
@@ -656,28 +659,6 @@ fn graze_spark_burst() -> Burst {
     }
 }
 
-fn sand_splash_burst() -> Burst {
-    Burst {
-        name: "sand_splash",
-        count: 24.0,
-        speed: (1.5, 4.0),
-        lifetime: (0.6, 1.1),
-        size: 0.45,
-        size_end: 2.0,
-        stretch: 1.0,
-        colors: vec![
-            (0.0, Vec4::new(0.85, 0.66, 0.42, 0.85)),
-            (0.6, Vec4::new(0.78, 0.58, 0.36, 0.5)),
-            (1.0, Vec4::new(0.70, 0.52, 0.32, 0.0)),
-        ],
-        gravity: -12.0,
-        drag: 1.0,
-        bias: Vec3::new(0.0, 4.5, 0.0),
-        sprite: ParticleSprite::Puff,
-        additive: false,
-    }
-}
-
 /// A puff of sand kicked up from the ground by a low flyer or a vehicle.
 /// It is thrown up and back (the ground scrolls left) and settles.
 fn ground_dust_burst() -> Burst {
@@ -836,7 +817,7 @@ fn engine_flame_effect() -> EffectAsset {
         })
 }
 
-fn missile_exhaust_effect() -> EffectAsset {
+fn missile_exhaust_effect(ion: bool) -> EffectAsset {
     let writer = ExprWriter::new();
     let init_pos = SetAttributeModifier::new(
         Attribute::POSITION,
@@ -856,12 +837,20 @@ fn missile_exhaust_effect() -> EffectAsset {
     let (init_angle, init_spin, orient) = puff_rotation(&writer);
 
     let mut color = ParticleGradient::new();
-    color.add_key(0.0, Vec4::new(12.0, 10.0, 7.0, 1.0));
-    color.add_key(0.3, Vec4::new(9.0, 3.2, 0.7, 0.9));
-    color.add_key(1.0, Vec4::new(1.2, 0.25, 0.05, 0.0));
     let mut size = ParticleGradient::new();
-    size.add_key(0.0, Vec3::splat(0.24));
-    size.add_key(1.0, Vec3::splat(0.1));
+    if ion {
+        color.add_key(0.0, Vec4::new(10.0, 8.0, 9.0, 1.0));
+        color.add_key(0.4, Vec4::new(8.0, 0.7, 1.6, 0.9));
+        color.add_key(1.0, Vec4::new(1.4, 0.05, 0.2, 0.0));
+        size.add_key(0.0, Vec3::splat(0.13));
+        size.add_key(1.0, Vec3::splat(0.05));
+    } else {
+        color.add_key(0.0, Vec4::new(12.0, 10.0, 7.0, 1.0));
+        color.add_key(0.3, Vec4::new(9.0, 3.2, 0.7, 0.9));
+        color.add_key(1.0, Vec4::new(1.2, 0.25, 0.05, 0.0));
+        size.add_key(0.0, Vec3::splat(0.24));
+        size.add_key(1.0, Vec3::splat(0.1));
+    }
 
     let mut module = writer.finish();
     module.add_texture_slot("sprite", SlotDimension::D2);
@@ -884,39 +873,63 @@ fn missile_exhaust_effect() -> EffectAsset {
         })
 }
 
-fn missile_trail_effect(underwater: bool) -> EffectAsset {
+/// What a rocket leaves behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trail {
+    Smoke,
+    /// Bubbles under water.
+    Wake,
+    /// A thin glowing line that hangs still and fades.
+    Ion,
+}
+
+fn missile_trail_effect(trail: Trail) -> EffectAsset {
     let writer = ExprWriter::new();
+    let still = trail == Trail::Ion;
+    let (spread, rise) = if still { (0.0, 0.0) } else { (0.5, 0.35) };
+    let scatter = if still { 0.02 } else { 0.08 };
+    let (shortest, longest) = if still { (0.35, 0.5) } else { (0.9, 1.6) };
     let init_pos = SetAttributeModifier::new(
         Attribute::POSITION,
-        (writer.rand(VectorType::VEC3F) * writer.lit(0.08) - writer.lit(Vec3::splat(0.04))).expr(),
+        (writer.rand(VectorType::VEC3F) * writer.lit(scatter) - writer.lit(Vec3::splat(scatter * 0.5))).expr(),
     );
-    let drift = writer.rand(VectorType::VEC3F) * writer.lit(0.5) - writer.lit(Vec3::splat(0.25));
+    let drift = writer.rand(VectorType::VEC3F) * writer.lit(spread) - writer.lit(Vec3::splat(spread * 0.5));
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
-        (drift + writer.lit(Vec3::new(0.0, 0.35, 0.0))).expr(),
+        (drift + writer.lit(Vec3::new(0.0, rise, 0.0))).expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.9).uniform(writer.lit(1.6)).expr(),
+        writer.lit(shortest).uniform(writer.lit(longest)).expr(),
     );
     let (init_angle, init_spin, orient) = puff_rotation(&writer);
 
     let mut color = ParticleGradient::new();
     let mut size = ParticleGradient::new();
-    if underwater {
-        color.add_key(0.0, Vec4::new(0.58, 0.96, 1., 0.65));
-        color.add_key(1.0, Vec4::new(0.12, 0.71, 0.88, 0.));
-        size.add_key(0.0, Vec3::splat(0.085));
-        size.add_key(1.0, Vec3::splat(0.19));
-    } else {
-        // Warm right behind the flame, then pale grey smoke that billows out.
-        color.add_key(0.0, Vec4::new(1.0, 0.72, 0.45, 0.0));
-        color.add_key(0.06, Vec4::new(0.92, 0.80, 0.68, 0.6));
-        color.add_key(0.35, Vec4::new(0.74, 0.72, 0.70, 0.42));
-        color.add_key(1.0, Vec4::new(0.62, 0.60, 0.58, 0.0));
-        size.add_key(0.0, Vec3::splat(0.2));
-        size.add_key(1.0, Vec3::splat(0.6));
+    match trail {
+        Trail::Wake => {
+            color.add_key(0.0, Vec4::new(0.58, 0.96, 1., 0.65));
+            color.add_key(1.0, Vec4::new(0.12, 0.71, 0.88, 0.));
+            size.add_key(0.0, Vec3::splat(0.085));
+            size.add_key(1.0, Vec3::splat(0.19));
+        }
+        Trail::Ion => {
+            color.add_key(0.0, Vec4::new(1.5, 0.10, 0.28, 0.7));
+            color.add_key(1.0, Vec4::new(0.5, 0.02, 0.08, 0.0));
+            size.add_key(0.0, Vec3::splat(0.11));
+            size.add_key(1.0, Vec3::splat(0.05));
+        }
+        Trail::Smoke => {
+            // Warm right behind the flame, then pale grey smoke that billows
+            // out.
+            color.add_key(0.0, Vec4::new(1.0, 0.72, 0.45, 0.0));
+            color.add_key(0.06, Vec4::new(0.92, 0.80, 0.68, 0.6));
+            color.add_key(0.35, Vec4::new(0.74, 0.72, 0.70, 0.42));
+            color.add_key(1.0, Vec4::new(0.62, 0.60, 0.58, 0.0));
+            size.add_key(0.0, Vec3::splat(0.2));
+            size.add_key(1.0, Vec3::splat(0.6));
+        }
     }
 
     let mut module = writer.finish();
@@ -1147,7 +1160,7 @@ pub(crate) fn setup_vfx(
     vfx.smoke_large = fx(smoke_burst(true));
     vfx.sparks_small = fx(spark_burst(false));
     vfx.sparks_large = fx(spark_burst(true));
-    vfx.sand_splash = fx(sand_splash_burst());
+    vfx.dirt = super::dirt::bank(&mut fx);
     vfx.ground_dust = fx(ground_dust_burst());
     vfx.wreck = [false, true].map(|large| {
         wreck_bursts(large).into_iter().map(|(burst, depth, secs)| WreckLayer { fx: fx(burst), depth, secs }).collect()
@@ -1165,15 +1178,23 @@ pub(crate) fn setup_vfx(
         image: fire_puff.clone(),
     });
     vfx.missile_exhaust = Some(Fx {
-        effect: effects.add(missile_exhaust_effect()),
+        effect: effects.add(missile_exhaust_effect(false)),
         image: fire_puff.clone(),
     });
     vfx.missile_trail = Some(Fx {
-        effect: effects.add(missile_trail_effect(false)),
+        effect: effects.add(missile_trail_effect(Trail::Smoke)),
         image: smoke_puff.clone(),
     });
     vfx.torpedo_wake = Some(Fx {
-        effect: effects.add(missile_trail_effect(true)),
+        effect: effects.add(missile_trail_effect(Trail::Wake)),
+        image: spark.clone(),
+    });
+    vfx.ion_jet = Some(Fx {
+        effect: effects.add(missile_exhaust_effect(true)),
+        image: spark.clone(),
+    });
+    vfx.ion_line = Some(Fx {
+        effect: effects.add(missile_trail_effect(Trail::Ion)),
         image: spark.clone(),
     });
     for layer in sandstorm_layers() {
@@ -1243,25 +1264,13 @@ pub(crate) fn spawn_explosion(commands: &mut Commands, vfx: &VfxAssets, pos: Vec
     }
 }
 
-pub(crate) fn spawn_sand_splash(commands: &mut Commands, vfx: &VfxAssets, pos: Vec2) {
-    spawn_burst(commands, &vfx.sand_splash, pos, 0.0, 1.2);
-}
-
-fn near_ground(terrain: Option<&TerrainProfile>, clock: Option<&LevelClock>, pos: Vec2) -> bool {
-    let (Some(terrain), Some(clock)) = (terrain, clock) else {
-        return false;
-    };
-    pos.y - terrain.ground_y(clock.distance + pos.x) < SAND_SPLASH_HEIGHT
-}
-
 /// Spawns particle bursts and shockwaves for this frame's gameplay messages.
 fn spawn_event_effects(
     mut commands: Commands,
     collapsing: Option<Res<super::enemy_motion::CollapsingEnemies>>,
     vfx: Res<VfxAssets>,
     time: Res<Time>,
-    terrain: Option<Res<TerrainProfile>>,
-    clock: Option<Res<LevelClock>>,
+    ground: Ground,
     players: Query<&PlanePos, With<Player>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut grazes: MessageReader<GrazeEvent>,
@@ -1273,8 +1282,6 @@ fn spawn_event_effects(
     mut shake: ResMut<ScreenShake>,
     mut last_spark: Local<f32>,
 ) {
-    let terrain = terrain.as_deref();
-    let clock = clock.as_deref();
     let now = time.elapsed_secs();
 
     for graze in grazes.read() {
@@ -1327,17 +1334,13 @@ fn spawn_event_effects(
         if large {
             shake.trigger(LARGE_KILL_SHAKE_SECS, LARGE_KILL_SHAKE_AMPLITUDE);
         }
-        if near_ground(terrain, clock, kill.pos) {
-            spawn_sand_splash(&mut commands, &vfx, kill.pos);
-        }
+        ground.blast(&mut commands, &vfx, kill.pos, SAND_SPLASH_HEIGHT, true);
     }
 
     for hit in hits.read() {
         spawn_burst(&mut commands, &vfx.fire_small, hit.pos, 0.0, 1.1);
         spawn_burst(&mut commands, &vfx.sparks_small, hit.pos, 0.1, 0.9);
-        if near_ground(terrain, clock, hit.pos) {
-            spawn_sand_splash(&mut commands, &vfx, hit.pos);
-        }
+        ground.blast(&mut commands, &vfx, hit.pos, SAND_SPLASH_HEIGHT, false);
     }
 
     for _ in rescued.read() {
@@ -1512,6 +1515,8 @@ fn attach_missile_trails(
         }
         let effects = if underwater {
             [&vfx.torpedo_wake, &None]
+        } else if vfx.machines {
+            [&vfx.ion_jet, &vfx.ion_line]
         } else {
             [&vfx.missile_exhaust, &vfx.missile_trail]
         };

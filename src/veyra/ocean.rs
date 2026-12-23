@@ -40,6 +40,7 @@ pub(super) fn leviathan(
     root: Entity,
     eye: &mut Guardian,
     pos: &mut PlanePos,
+    pilot: Vec2,
     level: &LevelData,
     ammo: &BulletAssets,
     dt: f32,
@@ -66,7 +67,7 @@ pub(super) fn leviathan(
     // High breaches drive successive columns out of the water. In a low
     // breach the pearls loop around the eye once, then leave on a tangent.
     if high {
-        for i in 0..(3 + phase) {
+        for i in 0..(4 + phase.min(1)) {
             let beat = 0.96 + i as f32 * 0.68;
             if t < beat && t + dt >= beat {
                 let x = 7. - 5.1 * i as f32;
@@ -83,13 +84,14 @@ pub(super) fn leviathan(
                 }
             }
         }
-    } else {
-        for i in 0..=phase {
+    }
+    {
+        for i in 0..if high { phase + 1 } else { phase + 2 } {
             let beat = 1.1 + i as f32 * 1.13;
             if t < beat && t + dt >= beat {
                 let spin = if i % 2 == 0 { 1. } else { -1. };
-                for k in 0..12 {
-                    let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 12.);
+                for k in 0..14 {
+                    let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 14.);
                     launch(
                         c,
                         ammo,
@@ -102,7 +104,29 @@ pub(super) fn leviathan(
             }
         }
     }
-    if phase == 2 && t < 2.1 && t + dt >= 2.1 {
+    // The eye spits at the pilot while it is open.
+    for i in 0..phase + 2 {
+        let beat = 1.7 + i as f32 * 0.9;
+        if t < beat && t + dt >= beat {
+            let bearing = (pilot - pos.curr).normalize_or(Vec2::NEG_X);
+            for k in -1..=1 {
+                let kind = BulletKind::Echo;
+                crate::combat::spawn_bullet(
+                    c,
+                    &crate::combat::BulletSpawn {
+                        pos: pos.curr + bearing * 1.6,
+                        vel: Vec2::from_angle(k as f32 * 0.16).rotate(bearing) * 8.5,
+                        radius: kind.radius(),
+                        damage: 1,
+                        faction: crate::combat::Faction::Enemy,
+                        kind,
+                    },
+                    ammo,
+                );
+            }
+        }
+    }
+    if phase > 0 && t < 2.1 && t + dt >= 2.1 {
         let id = if high { "submarine" } else { "serpent" };
         if let Some(def) = level.enemies.get(id) {
             spawn_enemy(c, id, def, Vec2::new(17., -4.5));

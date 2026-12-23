@@ -29,6 +29,8 @@ const SWEEP_DRIFT: Vec2 = Vec2::new(-3.4, 0.);
 const SWEEP_SPIN: f32 = 0.5;
 const SWEEP_GROW: f32 = 1.5;
 const SWEEP_SHOTS: usize = 40;
+/// How far the flanking lances point from the marked bearing.
+const FLANK: f32 = 0.28;
 const BEAM_BEADS: usize = 14;
 const BEAM_SPEED: f32 = 17.;
 
@@ -125,6 +127,12 @@ pub(super) fn orrery(
     // Beads hang along the sightline before the lance fires.
     if crossed(FIRE - LANCE_HANG) {
         lance(c, ammo, pos.curr, eye.rig.bearings[0]);
+        // Later the first lance comes with one on either side.
+        if phase >= 1 {
+            for side in [-FLANK, FLANK] {
+                lance(c, ammo, pos.curr, eye.rig.bearings[0] + side);
+            }
+        }
     }
     if crossed(FIRE) {
         sound.write(SoundCue::HeavyImpact);
@@ -137,25 +145,42 @@ pub(super) fn orrery(
         if crossed(REFIRE - LANCE_HANG) {
             lance(c, ammo, pos.curr, eye.rig.bearings[1]);
         }
-        // The outer nodes release small halos between the lances.
-        if crossed(3.1) && phase == 1 {
-            let k = 2;
-            let turn = ring_angle(k, now, bearing(&eye.rig, t, phase), grip(t, phase));
-            for n in 0..NODES[k] {
-                let node = pos.curr + Vec2::from_angle(turn + TAU * n as f32 / NODES[k] as f32) * RINGS[k];
-                let drift = (pilot - node).normalize_or(Vec2::NEG_X) * 4.6;
-                for j in 0..4 {
-                    let a = j as f32 * TAU / 4.;
-                    launch(
-                        c,
-                        ammo,
-                        node + Vec2::from_angle(a) * 0.7,
-                        drift,
-                        BulletKind::Prism,
-                        Motion::Halo { radius: 0.7, phase: a, spin: 3., grow: 0. },
-                    );
-                }
+    }
+    // Nodes release small halos around the lances: the outer ring as the rings
+    // line up and again after the shot, unless it is about to leave whole.
+    // From the second phase the middle ring joins in.
+    for (at, k) in [(1.1, 2), (3.1, if phase == 2 { 1 } else { 2 }), (4., 1)] {
+        if !crossed(at) || at == 4. && phase == 0 {
+            continue;
+        }
+        let turn = ring_angle(k, now, bearing(&eye.rig, t, phase), grip(t, phase));
+        for n in 0..NODES[k] {
+            let node = pos.curr + Vec2::from_angle(turn + TAU * n as f32 / NODES[k] as f32) * RINGS[k];
+            let drift = (pilot - node).normalize_or(Vec2::NEG_X) * 5.;
+            for j in 0..4 {
+                let a = j as f32 * TAU / 4.;
+                launch(
+                    c,
+                    ammo,
+                    node + Vec2::from_angle(a) * 0.7,
+                    drift,
+                    BulletKind::Prism,
+                    Motion::Halo { radius: 0.7, phase: a, spin: 3., grow: 0. },
+                );
             }
+        }
+    }
+    // While the core is bare its nodes fling shots away, which then fall back
+    // on where the pilot was.
+    for at in [2.3, 3.3, 4.2].into_iter().take(1 + phase) {
+        if !crossed(at) {
+            continue;
+        }
+        let turn = ring_angle(2, now, bearing(&eye.rig, t, phase), grip(t, phase));
+        for n in 0..NODES[2] {
+            let out = Vec2::from_angle(turn + TAU * n as f32 / NODES[2] as f32);
+            let motion = Motion::Slingshot { anchor: pilot };
+            launch(c, ammo, pos.curr + out * RINGS[2], out * 8.6, BulletKind::Orb, motion);
         }
     }
     if phase == 2 && crossed(SWEEP_AT) {
@@ -183,7 +208,7 @@ pub(super) fn orrery(
         }
     }
     let start = FIRE + 0.1;
-    let end = start + [2., 1.75, 1.55][phase];
+    let end = start + 2.6;
     let open = (start..end).contains(&t);
     if open != eye.open {
         eye.open = open;

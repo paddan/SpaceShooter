@@ -214,6 +214,9 @@ fn release(
             }
             let unit = spawn_enemy(&mut c, id, &def, pos);
             c.entity(unit).insert((SwarmMember(swarm), crate::enemy_ai::Scripted));
+            if w.attack == Attack::Roots {
+                c.entity(unit).insert(crate::enemies::PopsUp);
+            }
             if w.attack == Attack::Wings {
                 if i == 0 {
                     c.entity(unit).insert(FlockLeader(flock));
@@ -277,23 +280,51 @@ pub(crate) struct Guardian {
     /// Seconds since the guardian appeared.
     age: f32,
 }
+/// What the player sees coming besides bullets and bodies: echoes to keep
+/// away from, as (centre, radius), and gaps to fly through, as (left, right,
+/// bottom, top).
+#[cfg(test)]
+pub(crate) fn dangers(world: &mut World) -> (Vec<(Vec2, f32)>, Vec<[f32; 4]>) {
+    let biome = world.resource::<LevelData>().biome;
+    let mut eyes = world.query::<&Guardian>();
+    let Some(eye) = eyes.iter(world).next().filter(|eye| eye.dying == 0.) else {
+        return default();
+    };
+    let echoes = if biome == Biome::Abyss { abyss::ahead(eye) } else { Vec::new() };
+    let gaps = (0..caldera::N)
+        .filter(|_| biome == Biome::Caldera)
+        .filter_map(|i| {
+            let gap = caldera::passage(i, 245., Some(eye));
+            let half = 2.3 - 0.19 * eye.phase as f32;
+            let (bottom, top) = match gap.warning {
+                Some(y) => (y - half, y + half),
+                None if gap.bottom > caldera::FLOOR => (gap.bottom, gap.top),
+                None => return None,
+            };
+            let x = caldera::column(i);
+            Some([x - 2.3, x + 2.3, bottom, top])
+        })
+        .collect();
+    (echoes, gaps)
+}
+
 pub(crate) fn spawn_guardian(c: &mut Commands, biome: Biome) {
     let (name, hp) = if biome == Biome::Moon {
-        ("THE HOLLOW MOON", 1500)
+        ("THE HOLLOW MOON", 1300)
     } else if biome == Biome::Orbit {
-        ("THE ORRERY", 1340)
+        ("THE ORRERY", 1000)
     } else if biome == Biome::Caldera {
-        ("THE WORLDSMITH", 1260)
+        ("THE WORLDSMITH", 1200)
     } else if biome == Biome::Abyss {
         ("THE ARCHIVIST", 1030)
     } else if biome == Biome::Ocean {
-        ("THE LEVIATHAN", 1450)
+        ("THE LEVIATHAN", 1000)
     } else if biome == Biome::Maze {
-        ("THE CARTOGRAPHER", 1320)
+        ("THE CARTOGRAPHER", 1150)
     } else if biome == Biome::City {
-        ("THE PULSE", 1150)
+        ("THE PULSE", 600)
     } else {
-        ("THE WATCHER", 900)
+        ("THE WATCHER", 520)
     };
     let p = Vec2::new(20., 1.);
     c.spawn((
@@ -405,7 +436,8 @@ fn guard(
         return;
     }
     if level.biome == Biome::Caldera {
-        caldera::forge(&mut c, root, &mut eye, &mut pos, dt, &mut sound);
+        let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
+        caldera::forge(&mut c, root, &mut eye, &mut pos, pilot, dt, &mut sound, &ammo);
         if let Some(hud) = hud.as_mut() {
             hud.name = if eye.open {
                 "WORLDSMITH / FIRE"
@@ -426,11 +458,13 @@ fn guard(
         return;
     }
     if level.biome == Biome::Ocean {
-        ocean::leviathan(&mut c, root, &mut eye, &mut pos, &level, &ammo, dt);
+        let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
+        ocean::leviathan(&mut c, root, &mut eye, &mut pos, pilot, &level, &ammo, dt);
         return;
     }
     if level.biome == Biome::Maze {
-        maze::cartographer(&mut c, root, &mut eye, &mut pos, &level, &ammo, dt);
+        let pilot = player.iter().next().map_or(Vec2::ZERO, |p| p.curr);
+        maze::cartographer(&mut c, root, &mut eye, &mut pos, pilot, &level, &ammo, dt);
         return;
     }
     if kills.read().any(|k| Some(k.entity) == eye.leader) {
@@ -471,15 +505,16 @@ fn guard(
             if pulse {
                 // Pairs of intertwined rails exchange lanes every half-period.
                 for side in [-1., 1.] {
-                    for i in 0..4 {
+                    for i in 0..3 {
                         launch(&mut c, &ammo, p + Vec2::new(i as f32 * 0.88, side * 0.46),
-                            Vec2::NEG_X * (8.2 + phase as f32), BulletKind::Fork, Motion::Weave(side));
+                            Vec2::NEG_X * (7.6 + phase as f32), BulletKind::Fork, Motion::Weave(side));
                     }
                 }
             } else {
                 // Satellites pause around the iris before taking one bearing.
-                for i in 0..7 {
-                    let dir = Vec2::from_angle((i as f32 - 3.) * 0.46);
+                let count = 4 + phase;
+                for i in 0..count {
+                    let dir = Vec2::from_angle((i as f32 - (count - 1) as f32 * 0.5) * 0.6);
                     launch(&mut c, &ammo, p, -dir * 13., BulletKind::Orb, Motion::Ambush);
                 }
             }
@@ -1031,6 +1066,9 @@ mod tests {
             .query_filtered::<Entity, With<Guardian>>()
             .single(w)
             .unwrap();
+        // Two hits stay above the last phase, a third reaches it.
+        let full = w.get::<Health>(root).unwrap().max;
+        let hit = full * 31 / 100;
         let shoot = |w: &mut World| {
             let p = *w.get::<PlanePos>(root).unwrap();
             let shot = w
@@ -1038,7 +1076,7 @@ mod tests {
                     Bullet {
                         faction: crate::combat::Faction::Player,
                         vel: Vec2::ZERO,
-                        damage: 280,
+                        damage: hit,
                     },
                     p,
                     Collider { radius: 0.1 },
@@ -1050,13 +1088,13 @@ mod tests {
             }
         };
         shoot(w);
-        assert_eq!(w.get::<Health>(root).unwrap().hp, 900);
+        assert_eq!(w.get::<Health>(root).unwrap().hp, full);
         ticks(w, 320);
         shoot(w);
         assert_eq!(w.get::<Guardian>(root).unwrap().phase, 1);
         ticks(w, 160);
         shoot(w);
-        assert_eq!(w.get::<Health>(root).unwrap().hp, 340);
+        assert_eq!(w.get::<Health>(root).unwrap().hp, full - 2 * hit);
         shoot(w);
         assert_eq!(w.get::<Guardian>(root).unwrap().phase, 2);
         restart_from_section(w, 4);

@@ -762,6 +762,7 @@ impl Plugin for ScenePlugin {
             super::terrain_blend::TerrainBlendPlugin,
             super::weather::WeatherPlugin,
             super::ground_dust::GroundDustPlugin,
+            super::dirt::DirtPlugin,
             super::ship_shadow::ShipShadowPlugin,
             super::enemy_motion::EnemyMotionPlugin,
             super::wildlife::WildlifePlugin,

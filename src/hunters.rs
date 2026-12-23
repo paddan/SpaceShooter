@@ -30,6 +30,7 @@ use crate::enemies::{Enemy, EnemyBehaviour, EnemyDef, PathDef, SwarmMember};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
 use crate::player::Player;
+use crate::render::dirt::Burrows;
 use crate::render::laser::{Laser, LaserAim, LaserAssets, LaserPlugin, spawn_laser};
 use crate::tactics::shudder;
 
@@ -115,7 +116,7 @@ pub fn insert_hunter(entity: &mut EntityCommands, def: &EnemyDef) {
         ));
         if locust.lurk.is_some() {
             // In the grass it neither stings nor can be shot.
-            entity.remove::<Hostile>();
+            entity.insert(Burrows::new(def.radius)).remove::<Hostile>();
         } else {
             entity.insert(Stings);
         }
@@ -132,11 +133,12 @@ pub fn insert_hunter(entity: &mut EntityCommands, def: &EnemyDef) {
             def: snipe,
             state: SnipeState::Hidden { left: snipe.hide * (0.5 + 0.5 * unit_hash(seed ^ 0x51)) },
         });
+        entity.insert(Burrows::new(def.radius));
         entity.remove::<Hostile>();
     }
 }
 
-fn unit_hash(a: u32) -> f32 {
+pub(crate) fn unit_hash(a: u32) -> f32 {
     let mut h = a.wrapping_mul(0x9E37_79B1);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);

@@ -82,6 +82,9 @@ impl ChosenLevel {
     }
 }
 
+/// Wide enough for the longest level and style name on one line.
+const BUTTON_WIDTH: f32 = 372.0;
+
 /// Text that shows the chosen level's name.
 #[derive(Component)]
 struct LevelName {
@@ -227,7 +230,7 @@ fn spawn_menu(
                 panel
                     .spawn(Node {
                         width: Val::Percent(100.0),
-                        max_width: Val::Px(338.0),
+                        max_width: Val::Px(BUTTON_WIDTH),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::VMin(0.72),
                         margin: UiRect::top(Val::Px(8.0)),
@@ -710,9 +713,23 @@ mod tests {
             .iter(world)
             .map(|t| t.0.clone())
             .collect();
-        assert!(texts.iter().any(|t| t.contains("CLASSIC")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("LIVING WORLD")), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("BALANCED")), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("75%")), "{texts:?}");
+    }
+
+    #[test]
+    fn every_level_and_style_name_fits_on_its_button() {
+        use crate::render::graphics::VisualStyle;
+        // The menu font gives every letter 0.6 of its size; padding and
+        // border take 34 pixels.
+        let room = ((BUTTON_WIDTH - 34.0) / (19.0 * 0.6)) as usize;
+        let levels = (0..crate::level::LEVELS.len()).map(|i| level_text(ChosenLevel(i), true));
+        let styles = VisualStyle::ALL
+            .map(|style| GraphicsName::Style.text(GraphicsSettings { style, ..Default::default() }));
+        for text in levels.chain(styles) {
+            assert!(text.chars().count() <= room, "{text} is longer than {room}");
+        }
     }
 
     #[test]

@@ -16,11 +16,12 @@ use bevy_hanabi::{EffectMaterial, ParticleEffect};
 use crate::combat::Health;
 use crate::enemies::{Enemy, EnemyBehaviour, Leaper, LEAP_WINDUP, PathDef};
 use crate::core::Collider;
+use crate::render::dirt::Ground;
 use crate::render::models::{ModelLibrary, spawn_model};
 use crate::audio::SoundCue;
 use crate::render::vfx::{
     Fx, LARGE_EXPLOSION_RADIUS, LARGE_KILL_SHAKE_AMPLITUDE, LARGE_KILL_SHAKE_SECS, ScreenShake,
-    VfxAssets, spawn_explosion,
+    SAND_SPLASH_HEIGHT, VfxAssets, spawn_explosion,
 };
 use crate::level::timeline::LevelClock;
 use crate::player::Player;
@@ -631,6 +632,9 @@ fn attach_enemy_engines(
 pub const COLLAPSE_SECS: f32 = 0.4;
 /// Downward pull on a tumbling wreck.
 const COLLAPSE_GRAVITY: f32 = 12.0;
+/// A falling wreck hits the ground when its centre is this much of its radius
+/// above it.
+const WRECK_BELLY: f32 = 0.6;
 /// How far a walker sinks onto its legs.
 const SINK_DEPTH: f32 = 0.6;
 
@@ -657,6 +661,8 @@ pub struct Collapse {
     pub radius: f32,
     /// Where the enemy died.
     pub start: Vec3,
+    /// How it lay on the ground.
+    pub lie: Quat,
     /// The dead enemy, whose explosion this wreck stands in for.
     pub enemy: Entity,
 }
@@ -714,6 +720,10 @@ fn start_collapse(
                 velocity: (pos.curr - pos.prev) * FIXED_HZ as f32,
                 radius: collider.map_or(0.5, |c| c.radius),
                 start,
+                lie: match style {
+                    CollapseStyle::Sink => transform.map_or(Quat::IDENTITY, |t| t.rotation),
+                    CollapseStyle::Tumble => Quat::IDENTITY,
+                },
                 enemy: remove.entity,
             },
             Transform::from_translation(start),
@@ -741,7 +751,8 @@ fn start_collapse(
     collapsing.0.insert(remove.entity);
 }
 
-/// Plays the collapse, then explodes the wreck.
+/// Plays the collapse, then explodes the wreck: in the air, or when it
+/// crashes into the ground.
 fn tick_collapses(
     mut commands: Commands,
     time: Res<Time>,
@@ -749,21 +760,42 @@ fn tick_collapses(
     mut shake: Option<ResMut<ScreenShake>>,
     mut collapsing: ResMut<CollapsingEnemies>,
     mut sound: MessageWriter<SoundCue>,
+    ground: Ground,
     mut wrecks: Query<(Entity, &mut Collapse, &mut Transform, Option<&crate::machines::Machine>)>,
 ) {
     for (entity, mut collapse, mut transform, machine) in &mut wrecks {
         collapse.age += time.delta_secs();
-        let (offset, roll) = collapse_offset(collapse.style, collapse.age, collapse.velocity);
+        let (mut offset, mut roll) = collapse_offset(collapse.style, collapse.age, collapse.velocity);
+        if let Some(machine) = machine {
+            if collapse.style == CollapseStyle::Sink {
+                // A vehicle has no legs to sink onto: it blows up where it
+                // stands instead of going down through the ground.
+                offset = Vec2::ZERO;
+                roll = 0.0;
+            } else if machine.level {
+                // A winged machine drops flat, as it flew.
+                roll = 0.0;
+            }
+        }
         transform.translation = collapse.start + offset.extend(0.0);
-        // A winged machine drops flat, as it flew.
-        let level = machine.is_some_and(|machine| machine.level);
-        transform.rotation = Quat::from_rotation_z(if level { 0.0 } else { roll });
-        if collapse.age >= COLLAPSE_SECS {
+        transform.rotation = collapse.lie * Quat::from_rotation_z(roll);
+        let mut crashed = false;
+        if collapse.style == CollapseStyle::Tumble
+            && let Some(surface) = ground.height(transform.translation.x)
+        {
+            let lowest = surface + collapse.radius * WRECK_BELLY;
+            crashed = transform.translation.y <= lowest;
+            transform.translation.y = transform.translation.y.max(lowest);
+        }
+        if crashed || collapse.age >= COLLAPSE_SECS {
             // The boom, the shake and the fireball all come now, not at the
             // moment of death.
             let large = collapse.radius >= LARGE_EXPLOSION_RADIUS;
             if let Some(vfx) = vfx.as_deref() {
-                spawn_explosion(&mut commands, vfx, transform.translation.truncate(), large);
+                let at = transform.translation.truncate();
+                spawn_explosion(&mut commands, vfx, at, large);
+                let reach = if crashed { collapse.radius + SAND_SPLASH_HEIGHT } else { SAND_SPLASH_HEIGHT };
+                ground.blast(&mut commands, vfx, at, reach, large);
             }
             sound.write(if large { SoundCue::HeavyImpact } else { SoundCue::Explosion });
             if large && let Some(shake) = shake.as_mut() {
@@ -1198,6 +1230,66 @@ mod tests {
             .iter(world)
             .any(|parent| parent.parent() == wreck);
         assert!(smoking);
+    }
+
+    /// Seconds a wreck lasts after dying `height` above flat ground, and how
+    /// low it got.
+    fn fall(height: f32, path: PathDef, machine: bool) -> (f32, f32) {
+        let mut world = World::new();
+        world.insert_resource(crate::level::terrain::TerrainProfile::from_def(&crate::level::data::TerrainDef {
+            ground: vec![(-100.0, -5.0), (100.0, -5.0)],
+            ceiling: vec![],
+        }));
+        world.insert_resource(LevelClock::default());
+        world.init_resource::<Time>();
+        world.init_resource::<CollapsingEnemies>();
+        world.init_resource::<Messages<SoundCue>>();
+        let wreck = world
+            .spawn((
+                Collapse {
+                    age: 0.0,
+                    style: match path {
+                        PathDef::Ground { .. } => CollapseStyle::Sink,
+                        _ => CollapseStyle::Tumble,
+                    },
+                    velocity: Vec2::ZERO,
+                    radius: 0.5,
+                    start: Vec3::Y * (height - 5.0),
+                    lie: Quat::IDENTITY,
+                    enemy: Entity::PLACEHOLDER,
+                },
+                Transform::default(),
+            ))
+            .id();
+        if machine {
+            world.entity_mut(wreck).insert(crate::machines::Machine { level: false, frame: Entity::PLACEHOLDER });
+        }
+        let step = world.register_system(tick_collapses);
+        let (mut secs, mut lowest) = (0.0, height);
+        while world.get_entity(wreck).is_ok() {
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(10));
+            world.run_system(step).unwrap();
+            secs += 0.01;
+            if let Some(place) = world.get::<Transform>(wreck) {
+                lowest = lowest.min(place.translation.y + 5.0);
+            }
+        }
+        (secs, lowest)
+    }
+
+    #[test]
+    fn a_wreck_crashes_into_the_ground_instead_of_falling_through() {
+        let flying = || PathDef::Straight { vel: Vec2::ZERO };
+        let (secs, _) = fall(4.0, flying(), false);
+        assert!((secs - COLLAPSE_SECS).abs() < 0.02, "in the air it blows up after {secs}");
+        for machine in [false, true] {
+            let (secs, lowest) = fall(0.6, flying(), machine);
+            assert!(secs < COLLAPSE_SECS * 0.7 && lowest >= 0.29, "after {secs} at {lowest}");
+        }
+        // Beasts sink onto their legs; a tank stays on its tracks.
+        let walking = || PathDef::Ground { speed: 1.0 };
+        assert!(fall(0.5, walking(), false).1 < 0.0);
+        assert_eq!(fall(0.5, walking(), true).1, 0.5);
     }
 
     #[test]

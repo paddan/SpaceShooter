@@ -17,10 +17,12 @@ mod skin;
 mod surface;
 mod traffic;
 mod units;
+mod warp;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
 pub(crate) use costumes::{Costume, Prop};
@@ -70,6 +72,8 @@ pub(crate) struct Units {
 pub(crate) struct Machine {
     /// Lies level whatever way it moves, instead of diving with its path.
     pub level: bool,
+    /// What its parts hang on.
+    pub frame: Entity,
 }
 
 /// A piece of the machine `root`.
@@ -89,13 +93,13 @@ impl Units {
     }
 
     fn assemble(&self, c: &mut Commands, parent: Entity, unit: &BakedUnit, scale: f32) {
-        c.entity(parent).insert(Machine { level: unit.level });
         let frame = c
-            .spawn((Transform::from_scale(Vec3::splat(scale)), Visibility::Inherited, ChildOf(parent)))
+            .spawn((warp::Frame::default(), Transform::from_scale(Vec3::splat(scale)), Visibility::Inherited, ChildOf(parent)))
             .id();
+        c.entity(parent).insert(Machine { level: unit.level, frame });
         for (mesh, pivot, motion) in &unit.parts {
             let rest = Transform::from_translation(*pivot);
-            let mut part = c.spawn((Plating { root: parent }, rest, Visibility::Inherited, ChildOf(frame)));
+            let mut part = c.spawn((Plating { root: parent }, MeshTag::default(), rest, Visibility::Inherited, ChildOf(frame)));
             self.kit.dress(&mut part, Stuff::Unit, mesh.clone(), true);
             if *motion != Motion::Still {
                 part.insert(Moving { motion: *motion, rest, seed: parent.index_u32() as f32 * 0.73 });
@@ -200,11 +204,14 @@ fn show_hits(
     parents: Query<&ChildOf>,
     guardians: Query<(), With<Guardian>>,
     staged: Query<(), With<Costume>>,
-    mut plates: Query<(&Plating, &mut MeshMaterial3d<MachineMaterial>)>,
+    mut plates: Query<(&Plating, Option<&MeshTag>, &mut MeshMaterial3d<MachineMaterial>)>,
 ) {
     // The stage draws the guardian's body, piece by piece.
     let guardian = hits.iter().any(|hit| guardians.contains(hit.parent()));
-    for (plate, mut material) in &mut plates {
+    for (plate, missing, mut material) in &mut plates {
+        if missing.is_some_and(|missing| missing.value > 0) {
+            continue;
+        }
         // A boss piece hangs one step below the body that takes the hit.
         let body = parents.get(plate.root).map(|parent| parent.parent()).ok();
         let boss = staged.contains(plate.root);
@@ -251,6 +258,7 @@ pub(crate) fn build(app: &mut App) {
     landscape::register(app);
     costumes::register(app);
     traffic::register(app);
+    warp::register(app);
     app.add_systems(Startup, bake.after(surface::setup)).add_systems(
         Update,
         (

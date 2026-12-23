@@ -108,10 +108,11 @@ impl RenderScale {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VisualStyle {
     /// The machine planet: foundries, defences and data centres built by an
-    /// AI on the ruins of the people who made it.
+    /// AI on the ruins of the people who made it. Players see it as MACHINE
+    /// WORLD; the settings file keeps the name of the variant.
     #[default]
     Modern,
-    /// The original look.
+    /// The original look, LIVING WORLD in the menu.
     Classic,
 }
 
@@ -120,8 +121,8 @@ impl VisualStyle {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Modern => "MODERN",
-            Self::Classic => "CLASSIC",
+            Self::Modern => "MACHINE WORLD",
+            Self::Classic => "LIVING WORLD",
         }
     }
 
@@ -149,14 +150,16 @@ pub struct GraphicsSettings {
 }
 
 impl GraphicsSettings {
-    /// Reads a list such as `balanced,75,classic`; unknown parts keep defaults.
+    /// Reads a list such as `balanced,75,living`; unknown parts keep defaults.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         for part in text.split(',').map(str::trim) {
             if let Some(quality) = Quality::ALL.into_iter().find(|q| q.name().eq_ignore_ascii_case(part)) {
                 settings.quality = quality;
             }
-            if let Some(style) = VisualStyle::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(part)) {
+            if let Some(style) = VisualStyle::ALL.into_iter().find(|s| {
+                s.name().split(' ').next().is_some_and(|word| word.eq_ignore_ascii_case(part))
+            }) {
                 settings.style = style;
             }
             if let Some(scale) = RenderScale::ALL
@@ -382,11 +385,14 @@ mod tests {
         assert_eq!(VisualStyle::Modern.moved(1), VisualStyle::Classic);
         assert_eq!(VisualStyle::Modern.moved(-1), VisualStyle::Classic);
         assert_eq!(VisualStyle::Classic.moved(1), VisualStyle::Modern);
-        let settings = GraphicsSettings::parse("classic,balanced");
+        let settings = GraphicsSettings::parse("living,balanced");
         assert_eq!(settings.style, VisualStyle::Classic);
         assert_eq!(settings.quality, Quality::Balanced);
         let text = ron::to_string(&settings).unwrap();
         assert_eq!(ron::from_str::<GraphicsSettings>(&text).unwrap(), settings);
+        // Saved before the styles got their names.
+        let saved: GraphicsSettings = ron::from_str("(quality:High,scale:Full,style:Classic)").unwrap();
+        assert_eq!(saved.style.name(), "LIVING WORLD");
     }
 
     #[test]

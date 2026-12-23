@@ -342,6 +342,7 @@ mod tests {
                 velocity: Vec2::ZERO,
                 radius: 0.5,
                 start: Vec3::ZERO,
+                lie: Quat::IDENTITY,
                 enemy: Entity::PLACEHOLDER,
             })
             .id();
