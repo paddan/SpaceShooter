@@ -73,7 +73,9 @@ fn update_heat_haze(
         frame.zoom,
     );
     for mut haze in &mut cameras {
-        haze.strength = haze_strength(lighting.current().sandstorm);
+        // Straight walls would wobble like jelly, so the machine planet's cold
+        // air does not shimmer.
+        haze.strength = haze_strength(lighting.current().sandstorm) * f32::from(lighting.grade.is_none());
         haze.behind_depth = behind_plane_depth(CAMERA_NEAR, distance);
         haze.time = time.elapsed_secs_wrapped();
     }

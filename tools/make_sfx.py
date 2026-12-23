@@ -150,18 +150,6 @@ def firefly_shot(rng):
     return [o * 0.7 + 0.06 * a * env(i / RATE, 0.0, 0.02) for i, (o, a) in enumerate(zip(out, air))]
 
 
-def ricochet_ping(rng):
-    """RICOCHET: a metallic ping that bends down as it rings."""
-    n = samples(0.26)
-    partials = [(2350, 1.0, 0.07), (3870, 0.6, 0.05), (5610, 0.35, 0.03)]
-    out = [0.0] * n
-    for f, amp, decay in partials:
-        for i, p in enumerate(sweep(f, f * 0.86, n, 0.7)):
-            out[i] += amp * math.sin(p) * env(i / RATE, 0.0008, decay)
-    tick = highpass(noise(rng, n), 4000)
-    return [0.5 * o + 0.3 * t * env(i / RATE, 0.0, 0.003) for i, (o, t) in enumerate(zip(out, tick))]
-
-
 def arc_crackle(rng):
     """ARC: a burst of electric crackle over a mains-like buzz."""
     n = samples(0.32)
@@ -246,7 +234,6 @@ SOUNDS = {
     "wave_shot": wave_shot,
     "slug_shot": slug_shot,
     "firefly_shot": firefly_shot,
-    "ricochet_ping": ricochet_ping,
     "arc_crackle": arc_crackle,
     "bloom_pop": bloom_pop,
     "well_hum": well_hum,
@@ -261,7 +248,7 @@ LOOPS = {"beam_hum"}
 # the ship's own shots sit low like `shot` (-28 dB), effects like `hit` (-22 dB).
 LEVELS = {
     "flare_shot": -27, "rail_shot": -27, "wave_shot": -27, "slug_shot": -25, "firefly_shot": -28,
-    "ricochet_ping": -25, "arc_crackle": -23, "bloom_pop": -22,
+    "arc_crackle": -23, "bloom_pop": -22,
     "well_hum": -22, "well_collapse": -20, "beam_hum": -24,
 }
 
@@ -294,7 +281,9 @@ def main(names):
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for index, name in enumerate(names or SOUNDS):
-            rng = random.Random(1000 + list(SOUNDS).index(name))
+            # Seed 1005 belonged to a sound that is gone. Skipping it keeps the rest as they are.
+            place = list(SOUNDS).index(name)
+            rng = random.Random(1000 + place + (place >= 5))
             signal = normalize(SOUNDS[name](rng), LEVELS[name])
             if name not in LOOPS:
                 signal = fade(signal)

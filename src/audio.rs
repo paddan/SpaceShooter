@@ -43,7 +43,6 @@ pub(crate) enum SoundCue {
     SlugShot,
     /// Dragonfly's FIREFLIES.
     FireflyShot,
-    RicochetPing,
     ArcCrackle,
     BloomPop,
     WellHum,
@@ -51,7 +50,7 @@ pub(crate) enum SoundCue {
 }
 
 impl SoundCue {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 26] = [
         Self::Shot,
         Self::Graze,
         Self::Parry,
@@ -74,7 +73,6 @@ impl SoundCue {
         Self::WaveShot,
         Self::SlugShot,
         Self::FireflyShot,
-        Self::RicochetPing,
         Self::ArcCrackle,
         Self::BloomPop,
         Self::WellHum,
@@ -99,7 +97,6 @@ impl SoundCue {
             Self::Shot | Self::FlareShot | Self::RailShot | Self::WaveShot | Self::SlugShot | Self::FireflyShot => {
                 Some(0.08)
             }
-            Self::RicochetPing => Some(0.05),
             Self::ArcCrackle | Self::BloomPop => Some(0.06),
             _ => None,
         }
@@ -138,7 +135,6 @@ impl SoundCue {
             Self::WaveShot => ("wave_shot", 0.3),
             Self::SlugShot => ("slug_shot", 0.32),
             Self::FireflyShot => ("firefly_shot", 0.28),
-            Self::RicochetPing => ("ricochet_ping", 0.3),
             Self::ArcCrackle => ("arc_crackle", 0.36),
             Self::BloomPop => ("bloom_pop", 0.45),
             Self::WellHum => ("well_hum", 0.45),

@@ -6,6 +6,8 @@ struct Sky {
     weather: vec4<f32>,
     clock: vec4<f32>,
     palette: vec4<f32>,
+    machine: vec4<f32>,
+    tones: array<vec4<f32>, 4>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sky: Sky;
@@ -57,6 +59,112 @@ fn gas_giant(background: vec3<f32>, p: vec2<f32>, t: f32, day: f32) -> vec3<f32>
     let visible = 1.0 - disk * step(0.0, north);
     let sky_light = mix(vec3<f32>(0.89,0.49,0.33), vec3<f32>(0.69,0.85,1.0), day);
     return mix(mix(background, globe, disk * 0.83) + rim, sky_light, visible * ice);
+}
+
+// The machine planet: the level's own air, and the orbital ring the AI built
+// around the world, with its lights still on. `tones` are the horizon, the
+// middle, the zenith and the sun's glow; see `machines::climate`.
+fn machine_sky(p: vec2<f32>, t: f32, dust: f32) -> vec3<f32> {
+    let drift = sky.weather.w;
+    let up = clamp((p.y + 0.055) / 0.31, 0.0, 1.0);
+    let low = sky.tones[0];
+    let mid = sky.tones[1];
+    let top = sky.tones[2];
+    let glow = sky.tones[3];
+    var col = mix(mix(low.rgb, mid.rgb, smoothstep(0.0, 0.42, up)), top.rgb, smoothstep(0.3, 1.0, up));
+
+    let grid = p * 195.0;
+    let seed = hash(floor(grid));
+    let star = step(0.982, seed) * (1.0 - smoothstep(0.015, 0.16, length(fract(grid) - 0.5)));
+    col += vec3<f32>(0.34, 0.42, 0.50) * star * top.w * smoothstep(0.02, 0.22, p.y);
+
+    let sun = p - vec2<f32>(-0.30, sky.weather.x * 0.008);
+    let far = length(sun);
+    col += glow.rgb * (exp(-far * 7.0) * 0.6 + exp(-far * 30.0) * 1.2);
+
+    // The giant, drained of colour by the haze in front of it.
+    if mid.w > 0.0 {
+        let giant = gas_giant(col, p, t, 1.0);
+        let grey = dot(giant, vec3<f32>(0.3, 0.55, 0.15));
+        let clear = smoothstep(-0.01, 0.16, p.y);
+        col = mix(col, mix(vec3<f32>(grey), giant, 0.24) * vec3<f32>(0.62, 0.76, 0.86), clear * 0.8 * mid.w);
+    }
+
+    // The ring rises behind the horizon and arcs over everything.
+    let near_ground = smoothstep(-0.02, 0.13, p.y) * low.w;
+    if near_ground > 0.0 {
+        let c = p - vec2<f32>(0.23, -0.86);
+        let r = length(c) - 1.045;
+        let cell = atan2(c.x, c.y) * 190.0 + t * 0.012;
+        let bay = hash(vec2<f32>(floor(cell), 3.0));
+        let height = 0.0032 + 0.0030 * step(0.80, bay) + 0.0013 * step(0.4, hash(vec2<f32>(floor(cell * 3.0), 8.0)));
+        let body = 1.0 - smoothstep(height, height + 0.0007, abs(r));
+        let rail = exp(-abs(r - 0.0088) * 2600.0) * 0.5 + exp(-abs(r + 0.0088) * 2600.0) * 0.5;
+        let lit = 0.35 + 0.65 * smoothstep(-0.003, 0.003, r);
+        let steel = mix(vec3<f32>(0.045, 0.060, 0.074), vec3<f32>(0.26, 0.29, 0.30), lit * (0.45 + 0.55 * bay));
+        col = mix(col, steel, body * near_ground * 0.86);
+        col += vec3<f32>(0.16, 0.20, 0.22) * rail * near_ground;
+        let lamp = step(0.62, hash(vec2<f32>(floor(cell * 5.0), 1.0)))
+            * (1.0 - smoothstep(0.08, 0.3, abs(fract(cell * 5.0) - 0.5)))
+            * (1.0 - smoothstep(0.0003, 0.0009, abs(r + 0.0012)));
+        let shimmer = 0.55 + 0.45 * sin(t * 1.7 + bay * 40.0);
+        col += vec3<f32>(0.7, 1.7, 2.0) * lamp * shimmer * near_ground;
+    }
+
+    // Slow, flat strata instead of clouds.
+    let veil = clouds(p * vec2<f32>(4.6, 46.0) + vec2<f32>(-drift * 0.045, 3.1));
+    let fine = clouds(p * vec2<f32>(11.0, 96.0) + vec2<f32>(-drift * 0.08, 17.0));
+    let strata = smoothstep(0.42, 0.78, veil * 0.75 + fine * 0.25) * glow.w;
+    let shade = mix(low.rgb * vec3<f32>(0.65, 0.705, 0.80), mid.rgb * vec3<f32>(0.67, 0.57, 0.593), up);
+    col = mix(col, shade, strata * (0.60 - 0.32 * up));
+    // The sun burns through whatever is in front of it.
+    col += glow.rgb * vec3<f32>(14.5, 15.6, 16.7) * (1.0 - smoothstep(0.0062, 0.0078, far)) * (1.0 - 0.6 * strata) * (1.0 - dust);
+
+    let grit = clouds(p * vec2<f32>(7.0, 31.0) + vec2<f32>(drift * 0.35, 11.3));
+    let storm = mix(vec3<f32>(0.235, 0.198, 0.145), vec3<f32>(0.095, 0.086, 0.074), up);
+    col = mix(col, storm * (0.7 + 0.6 * grit), dust * 0.93);
+    return col * (1.0 - 0.35 * dust * sky.weather.z);
+}
+
+// The steelworks in the caldera: a lid of smoke lit from below by what is
+// being poured, with a dim sun that the moon covers as the level goes on.
+fn forge_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
+    let v = view_bindings::view.viewport;
+    let q = (pos - v.xy - v.zw * 0.5) / v.w * vec2<f32>(1.0, -1.0);
+    let night = smoothstep(90.0, 192.0, age);
+    let up = clamp((q.y + 0.14) / 0.64, 0.0, 1.0);
+    // Two layers of smoke roll at different speeds.
+    let slow = clouds(q * vec2<f32>(2.6, 6.4) + vec2<f32>(t * 0.030, -t * 0.012));
+    let fast = clouds(q * vec2<f32>(5.1, 12.0) + vec2<f32>(t * 0.071 + slow * 1.4, 4.0 - t * 0.02));
+    let smoke = smoothstep(0.26, 0.80, slow * 0.62 + fast * 0.38);
+    // Every pour lights the smoke for a while, somewhere else each time.
+    let beat = age * 0.19;
+    let where_ = hash(vec2<f32>(floor(beat), 4.0)) * 1.5 - 0.75;
+    let pour = pow(sin(fract(beat) * 3.14159), 2.0);
+    let near = exp(-pow((q.x - where_) * 2.1, 2.0));
+    let fire = exp(-max(q.y + 0.12, 0.0) * mix(6.6, 4.2, pour * near)) * (0.42 + 0.95 * pour * near);
+    var col = mix(vec3<f32>(0.052, 0.040, 0.038), vec3<f32>(0.0075, 0.0070, 0.0085), smoothstep(0.0, 0.8, up));
+    col *= 1.0 - 0.45 * night;
+    col += vec3<f32>(0.92, 0.205, 0.030) * fire * (0.30 + 0.95 * smoke) * 0.62;
+    // The sun is a coin behind the smoke until the moon takes it.
+    let sun = q - vec2<f32>(-0.28, 0.237);
+    let r = length(sun);
+    let bite = smoothstep(0.0365, 0.0385, length(sun - vec2<f32>(0.075 * (1.0 - night), 0.012 * (1.0 - night))));
+    let disc = 1.0 - smoothstep(0.0355, 0.0372, r);
+    let corona = exp(-max(r - 0.036, 0.0) * 34.0) * step(0.036, r);
+    let haze = 1.0 - 0.72 * smoke;
+    col += vec3<f32>(2.5, 0.92, 0.30) * disc * bite * haze;
+    col += vec3<f32>(0.55, 0.17, 0.05) * (corona * (0.55 + 0.8 * night) + exp(-r * 8.5) * 0.35 * (1.0 - night)) * haze;
+    col = mix(col, col * 0.42 + vec3<f32>(0.010, 0.0075, 0.0070), smoke * smoothstep(-0.05, 0.42, q.y) * 0.8);
+    // Jagged crater walls stand around the works.
+    let rim = -0.085 + 0.13 * clouds(vec2<f32>(q.x * 3.1 + age * 0.006, 5.0)) + 0.030 * noise(vec2<f32>(q.x * 31.0 + age * 0.06, 2.0));
+    let wall = 1.0 - smoothstep(-0.0015, 0.0015, q.y - rim);
+    let glow_on_wall = exp(-max(q.y + 0.12, 0.0) * 13.0) * (0.10 + 0.24 * pour * near);
+    col = mix(col, vec3<f32>(0.013, 0.0095, 0.0095) + vec3<f32>(0.75, 0.15, 0.02) * glow_on_wall, wall);
+    // Lightning crawls inside the plume.
+    let flash = pow(max(0.0, cos(t * 0.61 + 2.0 * sin(t * 0.17))), 260.0);
+    col += vec3<f32>(0.42, 0.40, 0.55) * flash * smoke * exp(-pow((q.x - 0.34) * 3.6, 2.0)) * up;
+    return col;
 }
 
 // The moon gradually covers the ember sun. Ash and lava have independent
@@ -179,6 +287,32 @@ fn orbit_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
             col = mix(col,moon,(1.-smoothstep(0.98,1.02,d))*near) + vec3<f32>(0.3,0.4,0.6)*exp(-abs(d-1.)*30.)*lit*near*0.3;
         }
     }
+    // The AI's ring runs around the planet, and tethers climb to it.
+    if sky.machine.x > 0.0 {
+        let grey = dot(col,vec3<f32>(0.3,0.5,0.2));
+        col = mix(col,mix(vec3<f32>(grey),col,0.55)*vec3<f32>(0.80,0.90,1.0),sky.machine.x);
+        let hoop = q-vec2<f32>(0.46,-1.62);
+        let band_r = length(hoop)-1.98;
+        let cell = atan2(hoop.x,hoop.y)*150.;
+        let bay = hash(vec2<f32>(floor(cell),3.));
+        let thick = 0.0046+0.0042*step(0.78,bay)+0.0016*step(0.4,hash(vec2<f32>(floor(cell*3.),8.)));
+        let steel = mix(vec3<f32>(0.05,0.06,0.075),vec3<f32>(0.46,0.49,0.52),smoothstep(-0.004,0.005,band_r)*(0.45+0.55*bay));
+        let hoop_on = (0.45+0.55*space)*sky.machine.x;
+        col = mix(col,steel*(0.55+0.45*space),(1.-smoothstep(thick,thick+0.0009,abs(band_r)))*hoop_on);
+        col += vec3<f32>(0.16,0.20,0.23)*exp(-abs(abs(band_r)-0.0135)*1900.)*hoop_on;
+        let lamp = step(0.6,hash(vec2<f32>(floor(cell*4.),1.)))*(1.-smoothstep(0.08,0.3,abs(fract(cell*4.)-0.5)))
+            *(1.-smoothstep(0.0005,0.0014,abs(band_r+0.0018)));
+        col += vec3<f32>(0.6,1.7,2.1)*lamp*(0.6+0.4*sin(t*1.3+bay*40.))*hoop_on;
+        for(var i=0;i<3;i++){
+            let k = f32(i);
+            let root = -0.42+k*0.47-0.0011*age*(1.+0.3*k);
+            let line = q.x-root-(q.y+0.3)*(root-0.46)*0.34;
+            let on = step(band_r,-thick)*step(0.,above)*sky.machine.x;
+            col += vec3<f32>(0.20,0.25,0.29)*exp(-abs(line)*1500.)*on*(0.5+0.5*space);
+            let car = fract(q.y*2.2-t*0.05-k*0.37);
+            col += vec3<f32>(1.3,2.1,2.4)*exp(-abs(line)*900.)*exp(-abs(car-0.5)*260.)*on;
+        }
+    }
     // Below the limb: a cloud deck seen from above, then the night side with
     // cities and the caldera still burning.
     if above < 0.02 {
@@ -191,10 +325,12 @@ fn orbit_sky(pos: vec2<f32>, t: f32, age: f32) -> vec3<f32> {
         let lot = fore*vec2<f32>(9.,4.);
         let cities = step(0.86,hash(floor(lot)))*(1.-smoothstep(0.08,0.2,length(fract(lot)-0.5)))
             *smoothstep(0.45,0.9,climb)*(1.-cloud);
-        ground += vec3<f32>(1.2,0.7,0.3)*cities*0.5;
+        ground += mix(vec3<f32>(1.2,0.7,0.3),vec3<f32>(0.35,1.1,1.4),sky.machine.x)*cities*0.5;
         let caldera = exp(-length((q-vec2<f32>(0.3,top-0.05-0.06*climb))*vec2<f32>(1.,4.))*mix(30.,18.,climb));
         ground += vec3<f32>(2.2,0.35,0.05)*caldera*(1.-cloud*0.7);
-        let tops = mix(vec3<f32>(0.18,0.22,0.42),vec3<f32>(1.05,0.78,0.6),day)*(0.55+0.45*deck);
+        var tops = mix(vec3<f32>(0.18,0.22,0.42),vec3<f32>(1.05,0.78,0.6),day)*(0.55+0.45*deck);
+        // Seen from above, the poison lies over everything.
+        tops = mix(tops,mix(vec3<f32>(0.055,0.075,0.080),vec3<f32>(0.42,0.43,0.35),day)*(0.35+0.75*deck),sky.machine.x);
         col = mix(col,mix(ground,tops,cloud*mix(1.,0.6,climb)),smoothstep(0.02,-0.004,above));
     }
     // A thin rim of atmosphere glows along the limb.
@@ -308,7 +444,37 @@ fn moon_sky(pos: vec2<f32>, t: f32, age: f32, moon: vec4<f32>, burst: f32) -> ve
         let lot = uv*34.;
         let base = step(0.9,hash(floor(lot)+2.))*(1.-smoothstep(0.08,0.22,length(fract(lot)-0.5)))
             *(1.-smoothstep(0.,0.08,lit))*smoothstep(100.,130.,age);
-        surface += mix(vec3<f32>(1.6,0.8,0.25),vec3<f32>(0.3,1.2,2.),hash(floor(lot)+9.))*base*0.6;
+        surface += mix(mix(vec3<f32>(1.6,0.8,0.25),vec3<f32>(0.3,1.2,2.),hash(floor(lot)+9.)),vec3<f32>(0.3,1.2,1.7),sky.machine.x)*base*0.6;
+        // The crust is a shell. Trenches cut it open along two great circles
+        // and the machine underneath shows through where plates are missing.
+        if sky.machine.x > 0.0 {
+            let tilt = normalize(vec3<f32>(0.34,0.93,0.12));
+            let lat = dot(n,tilt);
+            let lon = atan2(dot(n,vec3<f32>(0.,-0.13,0.99)),dot(n,normalize(cross(tilt,vec3<f32>(0.,-0.13,0.99)))));
+            let edge_fade = smoothstep(0.,0.35,z);
+            for(var i=0;i<2;i++){
+                let at = select(0.10,-0.46,i==1);
+                let w = select(0.034,0.017,i==1);
+                let across = abs(lat-at);
+                let trench = 1.-smoothstep(w,w+0.006,across);
+                let cells = select(150.,110.,i==1);
+                let slot = hash(vec2<f32>(floor(lon*cells),f32(i)+2.));
+                let plate = 0.030+0.075*slot*(lit+0.05);
+                surface = mix(surface,vec3<f32>(plate*0.8,plate*0.92,plate),trench*sky.machine.x);
+                let row = floor(across/w*4.);
+                let lamp = step(0.66,hash(vec2<f32>(floor(lon*cells*3.),row+f32(i)*9.)))
+                    *(1.-smoothstep(0.1,0.34,abs(fract(lon*cells*3.)-0.5)))*step(across,w*0.86);
+                surface += vec3<f32>(0.30,1.35,1.75)*lamp*trench*edge_fade*0.62*sky.machine.x;
+                surface += vec3<f32>(0.35,0.42,0.46)*exp(-abs(across-w-0.004)*420.)*(lit+0.06)*sky.machine.x;
+            }
+            // Missing plates: hexagons of the frame between lit bays.
+            let hole = smoothstep(0.62,0.70,clouds(uv*1.7+vec2<f32>(9.,4.)));
+            let bay = abs(fract(uv*vec2<f32>(21.,24.)+vec2<f32>(0.5*floor(uv.y*24.)*0.5,0.))-0.5);
+            let frame = smoothstep(0.36,0.45,max(bay.x,bay.y));
+            let inside = mix(vec3<f32>(0.006,0.009,0.013),vec3<f32>(0.10,0.11,0.12)*(lit+0.12),frame);
+            let core_light = vec3<f32>(0.12,0.62,0.86)*(1.-frame)*step(0.78,hash(floor(uv*vec2<f32>(21.,24.))+5.));
+            surface = mix(surface,inside+core_light*0.7,hole*edge_fade*sky.machine.x);
+        }
         // Cracks open along the seams as the core collapses, then the whole
         // crust heats up before it breaks.
         let e = seam(m*3.2);
@@ -399,6 +565,12 @@ fn moon_sky(pos: vec2<f32>, t: f32, age: f32, moon: vec4<f32>, burst: f32) -> ve
         let belt = exp(-abs(length(dr)/mr-(2.+since*0.08))*5.)*clouds(dr*9./mr+t*0.05)*smoothstep(4.,8.,since);
         col += vec3<f32>(0.9,0.6,0.35)*belt*0.6;
     }
+    if sky.machine.x > 0.0 {
+        // Bare space: no violet between the stars.
+        let grey = dot(col,vec3<f32>(0.3,0.5,0.2));
+        let calm = smoothstep(0.35,0.05,grey);
+        col = mix(col,mix(vec3<f32>(grey),col,0.38)*vec3<f32>(0.82,0.94,1.0)*0.8,calm*sky.machine.x);
+    }
     return col;
 }
 
@@ -483,10 +655,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let glow = vec3<f32>(0.01,0.084,0.11) * aurora + vec3<f32>(0.038,0.025,0.069) * low * low_band;
         color = mix(color, dusk + glow + vec3<f32>(0.36,0.46,0.62) * stars * (1.0 - cloud), night);
     }
+    if sky.machine.x > 0.0 {
+        color = mix(color, machine_sky(p, t, dust), sky.machine.x);
+    }
     if sky.palette.y > 0.5 {
         let front = clouds(p*vec2<f32>(6.0,12.0)+vec2<f32>(t*0.31,1.1));
         let dark = smoothstep(0.25,0.78,front*0.64+detail*0.36+height*0.15);
-        let anvil = mix(vec3<f32>(0.18,0.36,0.46),vec3<f32>(0.009,0.013,0.055),dark);
+        var anvil = mix(vec3<f32>(0.18,0.36,0.46),vec3<f32>(0.009,0.013,0.055),dark);
+        anvil = mix(anvil, mix(sky.tones[0].rgb*0.92, sky.tones[2].rgb*1.2, dark*smoothstep(-0.03,0.09,p.y)), sky.machine.x);
         let flash = pow(max(0.0,cos(t*0.83)),150.0);
         let fork_x = 0.28*sin(floor(t*0.1321+0.5)*7.3) + 0.14*p.y + 0.05*noise(p*84.0);
         let strike = exp(-abs(p.x-fork_x)*630.0);
@@ -518,7 +694,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             * (1.0-0.68*sky.palette.w);
         let reflection = vec3<f32>(0.018,0.48,0.59)*(wave+0.38*shafts)
             + vec3<f32>(0.43,0.96,1.0)*(lace*0.57+sparkle*2.7);
-        color = mix(color,sea+reflection*sheen,smoothstep(-0.012,0.008,depth));
+        var water = sea+reflection*sheen;
+        if sky.machine.x > 0.0 {
+            // Colder and thicker: this sea cools the AI and carries its silt.
+            let grey = dot(water,vec3<f32>(0.22,0.52,0.26));
+            let silt = clouds(vec2<f32>(p.x*9.0+t*0.05,p.y*17.0-t*0.03));
+            let murk = mix(vec3<f32>(grey),water,0.46)*vec3<f32>(0.46,0.78,0.80)*(0.72+0.5*silt)
+                + vec3<f32>(0.0012,0.0062,0.0078);
+            water = mix(water,murk,sky.machine.x);
+        }
+        color = mix(color,water,smoothstep(-0.012,0.008,depth));
     }
     if sky.clock.y > 2.5 {
         return vec4<f32>(moon_sky(in.position.xy,t,sky.clock.z,sky.palette,sky.clock.w), 1.0);
@@ -530,8 +715,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let v = view_bindings::view.viewport;
         let h = (in.position.y-v.y)/v.w;
         let steam = sky.clock.z*0.51-h+detail*0.13-0.23;
-        color = mix(color,caldera_sky(in.position.xy,t,sky.clock.z),smoothstep(-0.14,0.14,steam));
-        color += vec3<f32>(0.82,0.48,0.25)*exp(-abs(steam)*13.);
+        var ash = caldera_sky(in.position.xy,t,sky.clock.z);
+        if sky.machine.x > 0.0 {
+            ash = mix(ash,forge_sky(in.position.xy,t,sky.clock.z),sky.machine.x);
+        }
+        color = mix(color,ash,smoothstep(-0.14,0.14,steam));
+        color += vec3<f32>(0.82,0.48,0.25)*exp(-abs(steam)*13.)*(1.0-0.7*sky.machine.x);
     }
     return vec4<f32>(color, 1.0);
 }

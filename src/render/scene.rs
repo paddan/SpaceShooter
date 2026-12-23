@@ -31,6 +31,7 @@ use crate::core::camera_fit::camera_distance;
 use crate::level::data::{LevelData, SectionDef};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::{CurrentSection, LevelClock, SectionChanged, render_distance};
+use crate::machines::climate::Climate;
 
 use super::heat_haze::{CAMERA_NEAR, HeatHaze};
 use super::desert_sky::DesertSkyPlugin;
@@ -80,7 +81,7 @@ pub struct SceneCamera;
 pub struct SunLight;
 
 #[derive(Component)]
-pub(super) struct FillLight;
+pub(crate) struct FillLight;
 
 /// The warm sand colour of the distance fog.
 pub fn fog_color() -> Color {
@@ -280,6 +281,25 @@ impl LightingState {
         }
     }
 
+    /// The same section under the machine planet's sky. Elevation and fog
+    /// density belong to the level.
+    fn graded(self, climate: Option<Climate>) -> Self {
+        let Some(climate) = climate else {
+            return self;
+        };
+        let toward = |own: Color, tone: Vec4| {
+            let own = own.to_srgba();
+            let c = Vec3::new(own.red, own.green, own.blue).lerp(tone.truncate(), tone.w);
+            Color::srgb(c.x, c.y, c.z)
+        };
+        Self {
+            // A low sun is reddened by the atmosphere on top of this.
+            sun_color: toward(self.sun_color, climate.sun),
+            fog_color: if self.sandstorm { Color::srgb(0.52, 0.45, 0.35) } else { toward(self.fog_color, climate.fog) },
+            ..self
+        }
+    }
+
     fn lerp(self, other: Self, t: f32) -> Self {
         let channel = |a: f32, b: f32| a + (b - a) * t;
         let mix = |a: Color, b: Color| {
@@ -313,6 +333,8 @@ pub struct SceneLighting {
     duration: f32,
     transitioning: bool,
     initialised: bool,
+    /// The machine planet's light, while that is what the game is drawn in.
+    pub grade: Option<Climate>,
 }
 
 impl Default for SceneLighting {
@@ -326,6 +348,7 @@ impl Default for SceneLighting {
             duration: LIGHTING_TRANSITION_SECS,
             transitioning: false,
             initialised: false,
+            grade: None,
         }
     }
 }
@@ -364,7 +387,7 @@ impl SceneLighting {
 
     /// The blended lighting this frame.
     pub fn current(&self) -> LightingState {
-        self.current
+        self.current.graded(self.grade)
     }
 }
 
@@ -633,7 +656,7 @@ fn update_lighting_targets(
     }
 }
 
-fn cave_daylight(terrain: &TerrainProfile, x: f32) -> f32 {
+pub(crate) fn cave_daylight(terrain: &TerrainProfile, x: f32) -> f32 {
     let depth = terrain
         .ceiling_ranges()
         .map(|(start, end)| (x - start).min(end - x))
@@ -643,7 +666,7 @@ fn cave_daylight(terrain: &TerrainProfile, x: f32) -> f32 {
 }
 
 /// Blends section lighting and attenuates daylight under the cave roof.
-pub(super) fn advance_scene_lighting(
+pub(crate) fn advance_scene_lighting(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     terrain: Option<Res<TerrainProfile>>,
@@ -659,7 +682,7 @@ pub(super) fn advance_scene_lighting(
 ) {
     lighting.step(time.delta_secs());
 
-    let state = lighting.current;
+    let state = lighting.current();
     let x = render_distance(clock.as_deref(), &fixed);
     let night = (-state.sun_elevation_deg / 16.0).clamp(0.0, 1.0);
     let daylight = (1.0 - 0.76 * night) * terrain
@@ -683,9 +706,11 @@ pub(super) fn advance_scene_lighting(
             color.blue * daylight,
         );
         fog.directional_light_color = Color::LinearRgba(LinearRgba {
-            alpha: 0.35 * daylight,
+            alpha: 0.35 * daylight * if lighting.grade.is_some() { 0.3 } else { 1.0 },
             ..sun_glow
         });
+        let shade = lighting.grade.map_or(Vec3::new(0.85, 0.63, 0.44), |climate| climate.ambient.truncate());
+        ambient.color = Color::srgb(shade.x, shade.y, shade.z);
         ambient.brightness = AMBIENT_FILL_BRIGHTNESS * daylight.max(CAVE_AMBIENT_FLOOR);
         if let Some(mut environment) = environment
             && environment.intensity != daylight
@@ -737,6 +762,7 @@ impl Plugin for ScenePlugin {
             super::terrain_blend::TerrainBlendPlugin,
             super::weather::WeatherPlugin,
             super::ground_dust::GroundDustPlugin,
+            super::ship_shadow::ShipShadowPlugin,
             super::enemy_motion::EnemyMotionPlugin,
             super::wildlife::WildlifePlugin,
             super::tall_grass::TallGrassPlugin,

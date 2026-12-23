@@ -127,6 +127,23 @@ enum Piece {
     Sight,
 }
 
+impl Piece {
+    /// What this piece is drawn as in the modern style. Its clouds are part
+    /// of the sky.
+    fn costume(&self) -> Costume {
+        Costume(Some(match *self {
+            Self::Wisp(_) => return Costume(None),
+            Self::Streak(_) => Prop::Streak,
+            Self::Debris(i) => [Prop::ScrapA, Prop::ScrapB, Prop::ScrapC][i % 3],
+            Self::Core => Prop::OrreryCore,
+            Self::Petal(_) => Prop::OrreryShutter,
+            Self::Band(k) => [Prop::TrackA, Prop::TrackB, Prop::TrackC][k],
+            Self::Node(..) => Prop::OrreryCarriage,
+            Self::Sight => Prop::Sight,
+        }))
+    }
+}
+
 fn setup(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
     let mat = mats.add(StandardMaterial {
         unlit: true,
@@ -135,6 +152,7 @@ fn setup(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Ass
     });
     let mut add = |part: Piece, mesh: &Handle<Mesh>| {
         c.spawn((
+            part.costume(),
             part,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),

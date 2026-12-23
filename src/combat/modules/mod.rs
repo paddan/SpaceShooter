@@ -59,11 +59,11 @@ impl ModuleId {
     /// What it does, in a short phrase for players and AI tacticians.
     pub fn note(self) -> &'static str {
         match self {
-            Self::Ricochet => "discs bounce off walls; hits flanks",
+            Self::Ricochet => "discs bounce off ground and rock; hits flanks",
             Self::Arc => "bolt chains through swarms",
             Self::Bloom => "heavy seed grows, best far away",
             Self::Singularity => "heavy well pulls scattered enemies in",
-            Self::Aurora => "heavy beam burns one tough target",
+            Self::Aurora => "heavy laser burns one tough target, hardest up close",
         }
     }
 

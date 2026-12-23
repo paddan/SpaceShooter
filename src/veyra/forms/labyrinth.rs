@@ -179,6 +179,21 @@ enum Part {
     Jaw(f32),
 }
 
+impl Part {
+    /// What this piece is drawn as in the modern style.
+    fn costume(self) -> Costume {
+        Costume(Some(match self {
+            Self::Rail(..) => Prop::Rail,
+            Self::Divider(..) => Prop::Divider,
+            Self::Vault(_) => Prop::Vault,
+            Self::Dial(_) => Prop::Fan,
+            Self::Crown => Prop::Compass,
+            Self::Core => Prop::Cartographer,
+            Self::Jaw(_) => Prop::CartographerJaw,
+        }))
+    }
+}
+
 fn setup(
     mut c: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -222,8 +237,9 @@ fn setup(
     }
     let wall = bake(vault);
     let wheel = bake(dial(false));
-    let mut spawn = |mesh: &Handle<Mesh>, part| {
+    let mut spawn = |mesh: &Handle<Mesh>, part: Part| {
         c.spawn((
+            part.costume(),
             part,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),

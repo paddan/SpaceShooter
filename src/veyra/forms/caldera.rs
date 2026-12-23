@@ -148,6 +148,23 @@ enum Piece {
     Jaw(f32),
 }
 
+impl Piece {
+    /// What this piece is drawn as in the modern style. The fire is the same
+    /// in both.
+    fn costume(&self) -> Option<Costume> {
+        Some(Costume(Some(match *self {
+            Self::Jet(_) => return None,
+            Self::Pillar(i) => [Prop::PillarA, Prop::PillarB][i % 2],
+            Self::Spark(_) => Prop::Ember,
+            Self::Press(..) => Prop::ForgePress,
+            Self::Mark(_) => Prop::VentMark,
+            Self::Heart => Prop::SmithHeart,
+            Self::Crown(_) => Prop::SmithHammer,
+            Self::Jaw(_) => Prop::SmithJaw,
+        })))
+    }
+}
+
 use bevy::{asset::embedded_asset, render::render_resource::AsBindGroup, shader::ShaderRef};
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -184,7 +201,8 @@ fn setup(
         ..default()
     });
     let mut add = |part: Piece, mesh: &Handle<Mesh>| {
-        c.spawn((
+        let costume = part.costume();
+        let mut piece = c.spawn((
             part,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
@@ -192,6 +210,9 @@ fn setup(
             Visibility::Hidden,
             bevy::light::NotShadowCaster,
         ));
+        if let Some(costume) = costume {
+            piece.insert(costume);
+        }
     };
     let mut rock = Form::default();
     for j in -2..=2 {

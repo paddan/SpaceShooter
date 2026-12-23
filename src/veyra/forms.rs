@@ -7,6 +7,7 @@ use bevy::{
     prelude::*,
 };
 use std::f32::consts::{PI, TAU};
+use crate::machines::{Costume, Prop};
 pub(crate) mod frontier;
 pub(super) mod labyrinth;
 pub(super) mod ocean;
@@ -694,6 +695,8 @@ fn defender(name: &str) -> (Form, Form) {
 
 #[derive(Resource)]
 pub(crate) struct DefenderModels {
+    /// The war machines, while the modern style is chosen.
+    pub(crate) machines: Option<crate::machines::Units>,
     parts: std::collections::HashMap<&'static str, (Handle<Mesh>, Handle<Mesh>)>,
     mat: Handle<StandardMaterial>,
 }
@@ -736,9 +739,14 @@ impl DefenderModels {
                 (name, (meshes.add(body.mesh()), meshes.add(fins.mesh())))
             })
             .collect();
-        Self { parts, mat }
+        Self { machines: None, parts, mat }
     }
     pub(crate) fn attach(&self, c: &mut Commands, parent: Entity, name: &str, radius: f32) -> bool {
+        if let Some(machines) = &self.machines
+            && machines.attach(c, parent, name, radius)
+        {
+            return true;
+        }
         let Some((body, fins)) = self.parts.get(name) else {
             return false;
         };

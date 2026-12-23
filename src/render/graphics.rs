@@ -4,6 +4,7 @@
 //! * [`RenderScale`] renders the 3D scene below the window's resolution and
 //!   stretches it to fit, while the UI stays sharp: on a Retina display a
 //!   window otherwise renders at twice its size in each direction.
+//! * [`VisualStyle`] picks between the machine planet and the original look.
 
 use std::path::PathBuf;
 
@@ -102,6 +103,37 @@ impl RenderScale {
     }
 }
 
+/// Which of the two looks the game is drawn in. It never changes the game
+/// itself: paths, colliders, shots and scores are the same in both.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VisualStyle {
+    /// The machine planet: foundries, defences and data centres built by an
+    /// AI on the ruins of the people who made it.
+    #[default]
+    Modern,
+    /// The original look.
+    Classic,
+}
+
+impl VisualStyle {
+    pub const ALL: [VisualStyle; 2] = [VisualStyle::Modern, VisualStyle::Classic];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Modern => "MODERN",
+            Self::Classic => "CLASSIC",
+        }
+    }
+
+    pub fn moved(self, step: i32) -> Self {
+        cycle(&Self::ALL, self, step)
+    }
+
+    pub fn is_modern(self) -> bool {
+        self == Self::Modern
+    }
+}
+
 fn cycle<T: Copy + PartialEq>(all: &[T], current: T, step: i32) -> T {
     let at = all.iter().position(|item| *item == current).unwrap_or(0) as i32;
     all[(at + step).rem_euclid(all.len() as i32) as usize]
@@ -113,15 +145,19 @@ fn cycle<T: Copy + PartialEq>(all: &[T], current: T, step: i32) -> T {
 pub struct GraphicsSettings {
     pub quality: Quality,
     pub scale: RenderScale,
+    pub style: VisualStyle,
 }
 
 impl GraphicsSettings {
-    /// Reads `name,percent` such as `balanced,75`; unknown parts keep defaults.
+    /// Reads a list such as `balanced,75,classic`; unknown parts keep defaults.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         for part in text.split(',').map(str::trim) {
             if let Some(quality) = Quality::ALL.into_iter().find(|q| q.name().eq_ignore_ascii_case(part)) {
                 settings.quality = quality;
+            }
+            if let Some(style) = VisualStyle::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(part)) {
+                settings.style = style;
             }
             if let Some(scale) = RenderScale::ALL
                 .into_iter()
@@ -327,7 +363,11 @@ mod tests {
     #[test]
     fn settings_parse_and_round_trip() {
         let parsed = GraphicsSettings::parse("balanced, 75");
-        assert_eq!(parsed, GraphicsSettings { quality: Quality::Balanced, scale: RenderScale::ThreeQuarters });
+        assert_eq!(parsed, GraphicsSettings {
+            quality: Quality::Balanced,
+            scale: RenderScale::ThreeQuarters,
+            style: VisualStyle::Modern,
+        });
         assert_eq!(GraphicsSettings::parse("50%").scale, RenderScale::Half);
 
         let path = std::env::temp_dir().join(format!("spaceshooter-test-graphics-{}.ron", std::process::id()));
@@ -335,5 +375,25 @@ mod tests {
         assert_eq!(GraphicsSettings::load(&path), parsed);
         std::fs::remove_file(&path).ok();
         assert_eq!(GraphicsSettings::load(&path), GraphicsSettings::default());
+    }
+
+    #[test]
+    fn style_cycles_and_is_saved() {
+        assert_eq!(VisualStyle::Modern.moved(1), VisualStyle::Classic);
+        assert_eq!(VisualStyle::Modern.moved(-1), VisualStyle::Classic);
+        assert_eq!(VisualStyle::Classic.moved(1), VisualStyle::Modern);
+        let settings = GraphicsSettings::parse("classic,balanced");
+        assert_eq!(settings.style, VisualStyle::Classic);
+        assert_eq!(settings.quality, Quality::Balanced);
+        let text = ron::to_string(&settings).unwrap();
+        assert_eq!(ron::from_str::<GraphicsSettings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn settings_without_a_style_load_as_modern() {
+        // What v0.1.11 and earlier wrote.
+        let old: GraphicsSettings = ron::from_str("(quality:Balanced,scale:Half)").unwrap();
+        assert_eq!(old.style, VisualStyle::Modern);
+        assert_eq!((old.quality, old.scale), (Quality::Balanced, RenderScale::Half));
     }
 }

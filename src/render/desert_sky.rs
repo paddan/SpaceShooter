@@ -23,6 +23,12 @@ struct SkyMaterial {
     /// x: how much of the savanna's clearer sky shows, 0..1.
     #[uniform(0)]
     palette: Vec4,
+    /// x: how much of the machine planet's sky shows, 0..1.
+    #[uniform(0)]
+    machine: Vec4,
+    /// That sky at the horizon, halfway up and overhead, and the sun's glow.
+    #[uniform(0)]
+    tones: [Vec4; 4],
 }
 
 impl Material for SkyMaterial {
@@ -79,6 +85,8 @@ fn spawn_sky(
         weather: Vec4::ZERO,
         clock: Vec4::ZERO,
         palette: Vec4::ZERO,
+        machine: Vec4::ZERO,
+        tones: [Vec4::ZERO; 4],
     });
     commands.spawn((
         Mesh3d(meshes.add(Rectangle::new(2400.0, 1200.0))),
@@ -102,6 +110,7 @@ fn update_sky(
     fixed: Res<Time<Fixed>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     moon: Option<Res<crate::veyra::moon::MoonSky>>,
+    presence: Option<Res<crate::machines::Presence>>,
     cameras: Query<(&Camera, &GlobalTransform), With<super::scene::SceneCamera>>,
 ) {
     let distance = render_distance(clock.as_deref(), &fixed);
@@ -152,10 +161,17 @@ fn update_sky(
     }
     let clock = Vec4::new(storm.clock, world, age, burst);
     let sun_color = state.sun_color.to_linear();
+    let machine = Vec4::X * presence.map_or(0.0, |presence| presence.0);
+    let tones = lighting.grade.map_or([Vec4::ZERO; 4], |air| [air.low, air.mid, air.top, air.glow]);
     if materials
         .get(&sky.0)
         .is_some_and(|m| {
-            m.sun_color != sun_color || m.weather != weather || m.clock != clock || m.palette != palette
+            m.sun_color != sun_color
+                || m.weather != weather
+                || m.clock != clock
+                || m.palette != palette
+                || m.machine != machine
+                || m.tones != tones
         })
         && let Some(mut material) = materials.get_mut(&sky.0)
     {
@@ -163,6 +179,8 @@ fn update_sky(
         material.weather = weather;
         material.clock = clock;
         material.palette = palette;
+        material.machine = machine;
+        material.tones = tones;
     }
 }
 

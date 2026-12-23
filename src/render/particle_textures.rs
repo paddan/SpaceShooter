@@ -5,6 +5,7 @@
 //!   particle's velocity it becomes a spark streak.
 //!
 //! - [`drop_pixels`]: a tapered droplet aligned with its velocity.
+//! - [`ring_pixels`]: a thin circle for shockwaves.
 //!
 //! All are white RGBA8 with the shape in alpha, so the particle's colour
 //! gradient tints them.
@@ -48,6 +49,22 @@ pub fn puff_pixels(size: u32, seed: u32) -> Vec<u8> {
             let falloff = falloff * falloff * (3.0 - 2.0 * falloff);
             let alpha = if r >= 0.98 { 0.0 } else { (falloff * body).clamp(0.0, 1.0) };
             pixels.extend_from_slice(&[255, 255, 255, (alpha * 255.0).round() as u8]);
+        }
+    }
+    pixels
+}
+
+/// A thin circle that is sharp outside and soft inside, like a shockwave.
+pub fn ring_pixels(size: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let r = u.hypot(v);
+            let outside = ((0.95 - r) / 0.04).clamp(0.0, 1.0);
+            let inside = ((r - 0.62) / 0.3).clamp(0.0, 1.0).powi(3);
+            pixels.extend_from_slice(&[255, 255, 255, (outside * inside * 255.0).round() as u8]);
         }
     }
     pixels

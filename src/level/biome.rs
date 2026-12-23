@@ -31,6 +31,12 @@ impl Biome {
     pub fn is_veyra(self) -> bool {
         matches!(self, Self::Suburbs | Self::City | Self::Maze)
     }
+
+    /// Whether the whole picture changes the moment the level begins, instead
+    /// of the new ground scrolling into view.
+    pub fn takes_over(self) -> bool {
+        matches!(self, Self::Ocean | Self::Abyss | Self::Caldera | Self::Orbit | Self::Moon)
+    }
 }
 
 /// Biome boundaries along the scroll track, ordered by x.

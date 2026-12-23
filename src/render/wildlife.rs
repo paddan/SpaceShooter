@@ -685,6 +685,7 @@ fn fly_gliders(
     time: Res<Time>,
     biome: Option<Res<BiomeMap>>,
     clock: Option<Res<LevelClock>>,
+    settings: Option<Res<crate::render::graphics::GraphicsSettings>>,
     mut kills: MessageReader<EnemyKilled>,
     mut gliders: Query<(&mut Glider, &mut Transform, &mut Visibility, Option<&WildRig>)>,
     mut parts: Query<&mut Transform, Without<Glider>>,
@@ -692,7 +693,9 @@ fn fly_gliders(
     let camera_x = clock.as_ref().map_or(0.0, |clock| clock.distance);
     // Visibility is decided off screen only: when a glider wraps back in on
     // the right, or when the map is replaced (a new run, on the title screen).
-    let map_changed = biome.as_ref().is_some_and(|biome| biome.is_changed());
+    let map_changed = biome.as_ref().is_some_and(|biome| biome.is_changed())
+        || settings.as_ref().is_some_and(|settings| settings.is_changed());
+    let replaced = settings.is_some_and(|settings| settings.style.is_modern());
     let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
     let t = time.elapsed_secs();
     let dt = time.delta_secs();
@@ -711,8 +714,8 @@ fn fly_gliders(
         if wrapped {
             glider.pos.x += GLIDER_WRAP;
         }
-        if wrapped || map_changed {
-            let shown = glider_visibility(biome, camera_x + glider.pos.x);
+        if wrapped || map_changed || replaced {
+            let shown = if replaced { Visibility::Hidden } else { glider_visibility(biome, camera_x + glider.pos.x) };
             if *visibility != shown {
                 *visibility = shown;
             }

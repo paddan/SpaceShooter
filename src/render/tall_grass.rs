@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use crate::level::biome::{Biome, BiomeMap};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
+use crate::render::graphics::{GraphicsSettings, VisualStyle};
 use crate::render::models::{PropBiome, SCENERY_RECYCLE, SceneryProp};
 use crate::render::terrain_mesh::terrain_height;
 use crate::render::weather::Storm;
@@ -70,13 +71,22 @@ pub struct TallGrass {
     pub phase: f32,
     /// Fixed turn around the vertical axis, so patches don't repeat.
     pub yaw: f32,
+    /// Which of the patch meshes it shows.
+    pub variant: usize,
 }
 
 /// The shared grass meshes and material.
 #[derive(Resource, Debug, Clone)]
 pub struct GrassAssets {
-    meshes: [Handle<Mesh>; PATCH_VARIANTS],
+    /// By [`VisualStyle`]: the crop, then the wild grass.
+    meshes: [[Handle<Mesh>; PATCH_VARIANTS]; 2],
     material: Handle<StandardMaterial>,
+}
+
+impl GrassAssets {
+    fn mesh(&self, style: VisualStyle, variant: usize) -> Mesh3d {
+        Mesh3d(self.meshes[usize::from(!style.is_modern())][variant].clone())
+    }
 }
 
 struct Rng(u32);
@@ -94,12 +104,17 @@ impl Rng {
 
 /// Positions, normals, colours and indices of one patch of blades. The
 /// patch rests on y = 0 and spans [`PATCH_WIDTH`] around x = 0.
-pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<u32>) {
+///
+/// In the modern style nobody has harvested this field for an age. The same
+/// blades stand as a dead crop: straight, bleached and heavy at the ear, with
+/// the poison they were fed still showing in a few of them.
+pub fn patch_geometry(seed: u32, style: VisualStyle) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<u32>) {
     const SEGMENTS: usize = 4;
     let mut rng = Rng(seed.wrapping_mul(2_654_435_761).wrapping_add(1));
     let (mut positions, mut normals, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let linear = |r: f32, g: f32, b: f32| Vec3::from_array(Color::srgb(r, g, b).to_linear().to_f32_array_no_alpha());
-    let base = linear(0.12, 0.07, 0.24);
+    let crop = style.is_modern();
+    let base = if crop { linear(0.075, 0.085, 0.065) } else { linear(0.12, 0.07, 0.24) };
     for _ in 0..BLADES_PER_PATCH {
         let root = Vec3::new(rng.range(-0.5, 0.5) * PATCH_WIDTH, 0.0, rng.range(-1.0, 1.0));
         // Shared variation within a tussock keeps the field from reading as a flat wall.
@@ -111,7 +126,12 @@ pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>
         let side = Vec3::new(yaw.cos(), 0.0, yaw.sin());
         let bend = Vec3::new(lean, 0.0, rng.range(-0.15, 0.15));
         // Alternate cool blade tips and pale seed heads.
-        let tip = match ((rng.next() * 1.7 + seed as f32 + tuft).floor() as i32).rem_euclid(4) {
+        let kind = ((rng.next() * 1.7 + seed as f32 + tuft).floor() as i32).rem_euclid(4);
+        let tip = match kind {
+            0 if crop => linear(0.47, 0.45, 0.33),
+            1 if crop => linear(0.36, 0.36, 0.28),
+            2 if crop => linear(0.56, 0.51, 0.37),
+            _ if crop => linear(0.33, 0.40, 0.20),
             0 => linear(0.19, 0.62, 0.58),
             1 => linear(0.19, 0.47, 0.64),
             2 => linear(0.45, 0.28, 0.64),
@@ -123,8 +143,10 @@ pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>
             let u = segment as f32 / SEGMENTS as f32;
             let centre = root + Vec3::Y * height * u + bend * height * u * u;
             // Swollen luminous buds above a narrow stalk.
-            let half = width * [0.45, 0.32, 0.25, 0.83, 0.0][segment];
-            let shade = base.lerp(tip, u.powf(1.6)) * if segment >= 3 { 1.65 } else { 1.0 };
+            let profile = if crop { [0.30, 0.24, 0.20, 0.52, 0.0] } else { [0.45, 0.32, 0.25, 0.83, 0.0] };
+            let half = width * profile[segment];
+            let bright = if crop { 1.15 } else { 1.65 };
+            let shade = base.lerp(tip, u.powf(1.6)) * if segment >= 3 { bright } else { 1.0 };
             for offset in [-half, half] {
                 positions.push((centre + side * offset).to_array());
                 normals.push(normal.to_array());
@@ -139,8 +161,8 @@ pub fn patch_geometry(seed: u32) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>
     (positions, normals, colors, indices)
 }
 
-fn patch_mesh(seed: u32) -> Mesh {
-    let (positions, normals, colors, indices) = patch_geometry(seed);
+fn patch_mesh(seed: u32, style: VisualStyle) -> Mesh {
+    let (positions, normals, colors, indices) = patch_geometry(seed, style);
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -157,7 +179,7 @@ fn setup_grass_assets(
         return;
     };
     commands.insert_resource(GrassAssets {
-        meshes: std::array::from_fn(|i| meshes.add(patch_mesh(i as u32 + 7))),
+        meshes: VisualStyle::ALL.map(|style| std::array::from_fn(|i| meshes.add(patch_mesh(i as u32 + 7, style)))),
         material: materials.add(StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 0.92,
@@ -210,6 +232,7 @@ fn spawn_tall_grass(
     terrain: Res<TerrainProfile>,
     biome: Option<Res<BiomeMap>>,
     clock: Option<Res<LevelClock>>,
+    settings: Option<Res<GraphicsSettings>>,
     existing: Query<(), With<TallGrass>>,
 ) {
     let Some(assets) = assets else {
@@ -220,14 +243,15 @@ fn spawn_tall_grass(
     }
     let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
     let distance = clock.map_or(0.0, |clock| clock.distance);
+    let style = settings.map_or_else(default, |settings| settings.style);
     for spec in grass_layout() {
         let ground = terrain_height(&terrain, biome, spec.level_x, spec.z);
         let yaw = if spec.flip { std::f32::consts::PI } else { 0.0 };
         commands.spawn((
-            TallGrass { phase: spec.level_x * 0.53 + spec.z * 1.7, yaw },
+            TallGrass { phase: spec.level_x * 0.53 + spec.z * 1.7, yaw, variant: spec.variant },
             SceneryProp { level_x: spec.level_x, y_offset: -0.05 },
             PropBiome(Biome::Savanna),
-            Mesh3d(assets.meshes[spec.variant].clone()),
+            assets.mesh(style, spec.variant),
             MeshMaterial3d(assets.material.clone()),
             Transform::from_xyz(spec.level_x - distance, ground - 0.05, spec.z)
                 .with_rotation(Quat::from_rotation_y(yaw))
@@ -235,6 +259,17 @@ fn spawn_tall_grass(
             Visibility::Hidden,
             NotShadowCaster,
         ));
+    }
+}
+
+/// Swaps the wild grass for the crop, or back, when the player changes style.
+fn restyle_grass(
+    settings: Res<GraphicsSettings>,
+    assets: Res<GrassAssets>,
+    mut grass: Query<(&TallGrass, &mut Mesh3d)>,
+) {
+    for (patch, mut mesh) in &mut grass {
+        mesh.set_if_neq(assets.mesh(settings.style, patch.variant));
     }
 }
 
@@ -271,7 +306,13 @@ impl Plugin for TallGrassPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup_grass_assets).add_systems(
             Update,
-            (spawn_tall_grass.run_if(resource_exists::<TerrainProfile>), sway_tall_grass),
+            (
+                spawn_tall_grass.run_if(resource_exists::<TerrainProfile>),
+                restyle_grass
+                    .run_if(resource_exists_and_changed::<GraphicsSettings>)
+                    .run_if(resource_exists::<GrassAssets>),
+                sway_tall_grass,
+            ),
         );
     }
 }
@@ -282,17 +323,27 @@ mod tests {
 
     #[test]
     fn patches_are_blades_rooted_on_the_ground() {
-        let (positions, normals, colors, indices) = patch_geometry(3);
-        assert_eq!(positions.len(), normals.len());
-        assert_eq!(positions.len(), colors.len());
-        assert_eq!(indices.len(), BLADES_PER_PATCH * 4 * 6);
-        assert!(indices.iter().all(|&i| (i as usize) < positions.len()));
-        let lowest = positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-        let highest = positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
-        assert!(lowest.abs() < 1e-5, "blades start at the ground");
-        assert!(highest > 1.0, "tall blades, got {highest}");
-        assert!(positions.iter().all(|p| p[0].abs() <= PATCH_WIDTH * 0.5 + 0.8));
-        assert_ne!(patch_geometry(3).0, patch_geometry(4).0, "variants differ");
+        for style in VisualStyle::ALL {
+            let (positions, normals, colors, indices) = patch_geometry(3, style);
+            assert_eq!(positions.len(), normals.len());
+            assert_eq!(positions.len(), colors.len());
+            assert_eq!(indices.len(), BLADES_PER_PATCH * 4 * 6);
+            assert!(indices.iter().all(|&i| (i as usize) < positions.len()));
+            let lowest = positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+            let highest = positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+            assert!(lowest.abs() < 1e-5, "blades start at the ground");
+            assert!(highest > 1.0, "tall blades, got {highest}");
+            assert!(positions.iter().all(|p| p[0].abs() <= PATCH_WIDTH * 0.5 + 0.8));
+            assert_ne!(patch_geometry(3, style).0, patch_geometry(4, style).0, "variants differ");
+        }
+    }
+
+    #[test]
+    fn the_crop_hides_as_much_as_the_wild_grass() {
+        let [crop, wild] = VisualStyle::ALL.map(|style| patch_geometry(5, style).0);
+        for (a, b) in crop.iter().zip(&wild) {
+            assert_eq!(a[1], b[1], "every blade is as tall in both styles");
+        }
     }
 
     #[test]

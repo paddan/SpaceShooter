@@ -67,7 +67,7 @@ const DUNE_FREQUENCY: f64 = 0.045;
 const UV_SCALE: f32 = 8.0;
 const CAVE_MOUTH_LIGHT_REACH: f32 = 24.0;
 const CAVE_LIP_ROW: usize = 3;
-const CRYSTAL_COLORS: [Color; 3] = [
+pub(crate) const CRYSTAL_COLORS: [Color; 3] = [
     Color::linear_rgb(0.13, 0.80, 1.35),
     Color::linear_rgb(0.48, 0.36, 1.18),
     Color::linear_rgb(0.19, 0.95, 0.65),
@@ -444,6 +444,7 @@ pub fn setup_terrain_materials(
         extension: TerrainBlend {
             grass_tint: GRASS_TINT.to_linear(),
             sea: Vec4::ZERO,
+            machine: Vec4::ZERO,
             grass: Some(grass),
         },
     });

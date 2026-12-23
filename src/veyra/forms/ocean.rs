@@ -176,11 +176,29 @@ enum Part {
     Shell(f32),
     Heart,
     Arm(f32),
-    Fleet(usize),
+    /// A distant ship, or the wake it leaves.
+    Fleet(usize, bool),
     Beacon(usize),
     Rain(usize),
     Spray(usize),
     Surge(usize),
+}
+
+impl Part {
+    /// What this piece is drawn as in the modern style. The rain falls on
+    /// both.
+    fn costume(&self) -> Option<Costume> {
+        Some(Costume(match self {
+            Self::Rain(_) => return None,
+            Self::Shell(_) => Some(Prop::LeviathanShell),
+            Self::Heart => Some(Prop::LeviathanHeart),
+            Self::Arm(_) => Some(Prop::LeviathanLimb),
+            Self::Surge(_) => Some(Prop::Surge),
+            Self::Fleet(_, false) => Some(Prop::Warship),
+            Self::Beacon(_) => Some(Prop::Beacon),
+            Self::Fleet(_, true) | Self::Spray(_) => None,
+        }))
+    }
 }
 
 fn setup(
@@ -217,7 +235,8 @@ fn setup(
     scale.bead(Vec3::Z * 0.8, 0.24, GOLD);
     c.insert_resource(ScaleMesh(meshes.add(scale.mesh()), bright.clone()));
     let mut add = |part: Part, mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>| {
-        c.spawn((
+        let costume = part.costume();
+        let mut piece = c.spawn((
             part,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
@@ -225,6 +244,9 @@ fn setup(
             Transform::default(),
             bevy::light::NotShadowCaster,
         ));
+        if let Some(costume) = costume {
+            piece.insert(costume);
+        }
     };
     // Tile one rain mesh diagonally, with the seam outside the view.
     let mut rain = Form::default();
@@ -306,8 +328,8 @@ fn setup(
     let wake = meshes.add(wake.mesh());
     let beacon = meshes.add(beacon.mesh());
     for i in 0..4 {
-        add(Part::Fleet(i), &ship, &distant);
-        add(Part::Fleet(i), &wake, &distant);
+        add(Part::Fleet(i, false), &ship, &distant);
+        add(Part::Fleet(i, true), &wake, &distant);
         if i < 3 {
             add(Part::Beacon(i), &beacon, &distant);
         }
@@ -399,7 +421,7 @@ fn animate(
                 Transform::from_xyz(x - 0.7, terrain.ground_y(clock.distance + x) + 0.23, 0.27)
                     .with_scale(Vec3::new(1., (1. - remaining) * 2.7, 1.))
             }
-            Part::Fleet(i) => {
+            Part::Fleet(i, _) => {
                 let row = (i / 2) as f32;
                 let x = (i as f32 * 42. + row * 17. - t * (3.3 - row)).rem_euclid(84.) - 42.;
                 Transform::from_xyz(
@@ -455,6 +477,7 @@ fn attach_spines(
             c.spawn((
                 ChildOf(id),
                 Link(i),
+                Costume(Some(Prop::SerpentLink)),
                 Mesh3d(kit.0.clone()),
                 MeshMaterial3d(kit.1.clone()),
                 Transform::default(),

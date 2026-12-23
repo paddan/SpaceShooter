@@ -9,7 +9,6 @@ All third-party assets are listed here. Only CC0 or attribution licenses are all
 - `audio/wave_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
 - `audio/slug_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
 - `audio/firefly_shot.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
-- `audio/ricochet_ping.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
 - `audio/arc_crackle.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
 - `audio/bloom_pop.ogg`: synthesized in-repo by tools/make_sfx.py, CC0
 - `audio/well_hum.ogg`: synthesized in-repo by tools/make_sfx.py, CC0

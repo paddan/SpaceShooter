@@ -749,13 +749,15 @@ fn tick_collapses(
     mut shake: Option<ResMut<ScreenShake>>,
     mut collapsing: ResMut<CollapsingEnemies>,
     mut sound: MessageWriter<SoundCue>,
-    mut wrecks: Query<(Entity, &mut Collapse, &mut Transform)>,
+    mut wrecks: Query<(Entity, &mut Collapse, &mut Transform, Option<&crate::machines::Machine>)>,
 ) {
-    for (entity, mut collapse, mut transform) in &mut wrecks {
+    for (entity, mut collapse, mut transform, machine) in &mut wrecks {
         collapse.age += time.delta_secs();
         let (offset, roll) = collapse_offset(collapse.style, collapse.age, collapse.velocity);
         transform.translation = collapse.start + offset.extend(0.0);
-        transform.rotation = Quat::from_rotation_z(roll);
+        // A winged machine drops flat, as it flew.
+        let level = machine.is_some_and(|machine| machine.level);
+        transform.rotation = Quat::from_rotation_z(if level { 0.0 } else { roll });
         if collapse.age >= COLLAPSE_SECS {
             // The boom, the shake and the fireball all come now, not at the
             // moment of death.

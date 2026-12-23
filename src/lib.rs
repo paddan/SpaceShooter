@@ -15,6 +15,7 @@ pub mod flock;
 pub mod hunters;
 pub mod input;
 pub mod level;
+mod machines;
 pub mod mechanics;
 pub mod playtest;
 pub mod player;
@@ -78,6 +79,7 @@ impl Plugin for GamePlugin {
         ));
 
         playtest::register(app);
+        machines::build(app);
         app.init_state::<AppState>()
             .configure_sets(
                 FixedUpdate,

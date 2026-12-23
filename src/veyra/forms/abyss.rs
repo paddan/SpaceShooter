@@ -195,6 +195,24 @@ enum Piece {
     Echo(usize),
 }
 
+impl Piece {
+    /// What this piece is drawn as in the modern style.
+    fn costume(&self) -> Costume {
+        Costume(Some(match *self {
+            Self::Garden(i) => [Prop::GardenA, Prop::GardenB, Prop::GardenC][i % 3],
+            Self::Spire(i) => [Prop::DrownedA, Prop::DrownedB, Prop::DrownedC][i % 3],
+            Self::Bubble(_) => Prop::Bubbles,
+            Self::Shoal(_) => Prop::Shoal,
+            Self::Shell => Prop::Archive,
+            Self::Pearl => Prop::ArchivistPearl,
+            Self::Hood(_) => Prop::ArchivistLid,
+            Self::Tendril(_) => Prop::ArchivistReader,
+            Self::Mark(..) => Prop::TrailMark,
+            Self::Echo(_) => Prop::TrailEcho,
+        }))
+    }
+}
+
 fn coral(variant: usize) -> Form {
     let mut f = Form::default();
     let tone = [JADE, MAUVE, BLUE][variant];
@@ -277,6 +295,7 @@ fn setup(
     let shadow = mat([0.035, 0.15, 0.23]);
     let mut add = |part: Piece, mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>| {
         c.spawn((
+            part.costume(),
             part,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),

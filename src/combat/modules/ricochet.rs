@@ -1,11 +1,10 @@
-//! RICOCHET: spinning star discs that bounce off terrain, the field's edges
-//! and hulls.
+//! RICOCHET: spinning star discs that bounce off the ground, cave roofs and
+//! hulls.
 
 use bevy::prelude::*;
 use bevy::time::Fixed;
 
 use super::{ModuleId, Volley};
-use crate::audio::SoundCue;
 use crate::combat::hits::{Bounced, OnHit, ShotLook, spawn_styled_shot};
 use crate::combat::{Bullet, BulletAssets, BulletKind, BulletSpawn, Faction};
 use crate::core::{Collider, PLAY_HALF_H, PlanePos};
@@ -47,8 +46,10 @@ pub(super) fn fire(mut commands: Commands, assets: Res<BulletAssets>, mut volley
     }
 }
 
-/// Discs touching terrain or the top or bottom of the field bounce back,
-/// out of the contact, while they have bounces left; otherwise they stop.
+/// Discs touching terrain bounce back, out of the contact, while they have
+/// bounces left; otherwise they stop. The edge of the picture is no wall: a
+/// disc that reaches it flies on out. Bounces are silent, since a volley makes
+/// many of them.
 #[allow(clippy::type_complexity)]
 pub(crate) fn bounce_off_world(
     mut commands: Commands,
@@ -56,50 +57,36 @@ pub(crate) fn bounce_off_world(
     clock: Option<Res<LevelClock>>,
     mut discs: Query<(Entity, &mut Bullet, &mut PlanePos, &Collider, &mut OnHit, &ShotLook)>,
     mut bounced: MessageWriter<Bounced>,
-    mut sound: MessageWriter<SoundCue>,
 ) {
+    let Some(terrain) = terrain else {
+        return;
+    };
     let distance = clock.map_or(0.0, |clock| clock.distance);
     for (entity, mut bullet, mut pos, collider, mut on_hit, look) in &mut discs {
         if look.0 != ShotStyle::StarDisc {
             continue;
         }
         let r = collider.radius;
-        let edge = PLAY_HALF_H - r;
         let level_x = distance + pos.curr.x;
-        let rock = terrain.as_ref().is_some_and(|terrain| terrain.collides(level_x, pos.curr.y, r));
-        let normal = if pos.curr.y > edge {
-            Vec2::NEG_Y
-        } else if pos.curr.y < -edge {
-            Vec2::Y
-        } else if rock {
-            let terrain = terrain.as_ref().expect("rock implies terrain");
-            // Ground below frees the disc when it rises; a ceiling when it sinks.
-            if !terrain.collides(level_x, pos.curr.y + 2.0 * r, r) {
-                Vec2::Y
-            } else {
-                Vec2::NEG_Y
-            }
-        } else {
+        // Rock outside the picture would look like a bounce off the sky.
+        if pos.curr.y.abs() > PLAY_HALF_H - r || !terrain.collides(level_x, pos.curr.y, r) {
             continue;
-        };
+        }
+        // Ground below frees the disc when it rises; a ceiling when it sinks.
+        let normal = if terrain.collides(level_x, pos.curr.y + 2.0 * r, r) { Vec2::NEG_Y } else { Vec2::Y };
         if on_hit.bounces == 0 {
             commands.entity(entity).despawn();
             continue;
         }
         on_hit.bounces -= 1;
         bullet.vel.y = normal.y * bullet.vel.y.abs().max(0.25 * bullet.vel.length());
-        let mut y = pos.curr.y.clamp(-edge, edge);
-        if let Some(terrain) = terrain.as_ref() {
-            for _ in 0..40 {
-                if !terrain.collides(level_x, y, r) {
-                    break;
-                }
-                y += normal.y * 0.05;
+        for _ in 0..40 {
+            if !terrain.collides(level_x, pos.curr.y, r) {
+                break;
             }
+            pos.curr.y += normal.y * 0.05;
         }
-        pos.curr.y = y;
         bounced.write(Bounced { pos: pos.curr, normal, style: look.0 });
-        sound.write(SoundCue::RicochetPing);
     }
 }
 
@@ -166,43 +153,69 @@ mod tests {
         assert_eq!(discs(&mut app).len(), 2);
     }
 
-    #[test]
-    fn ricochet_bounces_off_the_field_edge_three_times_then_dies() {
-        let mut app = testkit::app();
-        let id = disc(&mut app, Vec2::new(0.0, 8.5), Vec2::new(0.0, 30.0));
-        testkit::step(&mut app, 3);
-        assert!(app.world().get::<Bullet>(id).unwrap().vel.y < 0.0);
-        assert_eq!(app.world().get::<OnHit>(id).unwrap().bounces, 2);
-        let mut touches = 1;
-        let mut last = -1.0_f32;
+    /// Flat ground at y -8, with a cave roof at `roof` if there is one.
+    fn cave(app: &mut App, roof: Option<f32>) {
+        let ceiling = roof.map(|y| CeilingSpan { points: vec![(-100.0, y), (100.0, y)] });
+        app.insert_resource(TerrainProfile::from_def(&TerrainDef {
+            ground: vec![(-100.0, -8.0), (100.0, -8.0)],
+            ceiling: ceiling.into_iter().collect(),
+        }));
+        app.insert_resource(LevelClock::default());
+    }
+
+    /// Steps until the disc is gone and counts how often it turned.
+    fn turns(app: &mut App, id: Entity) -> usize {
+        let mut turns = 0;
+        let mut last = app.world().get::<Bullet>(id).unwrap().vel.y;
         for _ in 0..400 {
-            testkit::step(&mut app, 1);
+            testkit::step(app, 1);
             let Some(bullet) = app.world().get::<Bullet>(id) else {
-                touches += 1;
-                break;
+                return turns;
             };
-            if bullet.vel.y.signum() != last.signum() {
-                touches += 1;
-                last = bullet.vel.y;
-            }
+            turns += usize::from(bullet.vel.y.signum() != last.signum());
+            last = bullet.vel.y;
         }
-        assert_eq!(touches, 4, "three bounces, then the fourth touch ends it");
-        assert!(app.world().get_entity(id).is_err());
+        panic!("the disc never left");
     }
 
     #[test]
-    fn ricochet_bounces_off_terrain() {
+    fn ricochet_flies_out_through_the_sky() {
         let mut app = testkit::app();
-        app.insert_resource(TerrainProfile::from_def(&TerrainDef {
-            ground: vec![(-100.0, -8.0), (100.0, -8.0)],
-            ceiling: vec![CeilingSpan { points: vec![(-100.0, 3.0), (100.0, 3.0)] }],
-        }));
-        app.insert_resource(LevelClock::default());
+        cave(&mut app, None);
+        let id = disc(&mut app, Vec2::new(0.0, 6.0), Vec2::new(0.0, 30.0));
+        assert_eq!(turns(&mut app, id), 0);
+        // A roof above the picture is still sky to the player.
+        cave(&mut app, Some(9.4));
+        let id = disc(&mut app, Vec2::new(0.0, 6.0), Vec2::new(0.0, 30.0));
+        assert_eq!(turns(&mut app, id), 0);
+    }
+
+    #[test]
+    fn ricochet_flies_out_below_where_there_is_no_ground() {
+        let mut app = testkit::app();
+        let id = disc(&mut app, Vec2::new(0.0, -6.0), Vec2::new(0.0, -30.0));
+        assert_eq!(turns(&mut app, id), 0);
+    }
+
+    #[test]
+    fn ricochet_bounces_once_off_the_ground_under_an_open_sky() {
+        let mut app = testkit::app();
+        cave(&mut app, None);
+        let id = disc(&mut app, Vec2::new(0.0, -6.0), Vec2::new(0.0, -30.0));
+        assert_eq!(turns(&mut app, id), 1);
+    }
+
+    #[test]
+    fn ricochet_bounces_three_times_in_a_cave_then_dies() {
+        let mut app = testkit::app();
+        cave(&mut app, Some(3.0));
         let id = disc(&mut app, Vec2::new(0.0, 2.0), Vec2::new(0.0, 30.0));
         testkit::step(&mut app, 5);
         assert!(app.world().get::<Bullet>(id).unwrap().vel.y < 0.0);
+        assert_eq!(app.world().get::<OnHit>(id).unwrap().bounces, 2);
         let y = app.world().get::<PlanePos>(id).unwrap().curr.y;
         assert!(y < 3.0 - RICOCHET_RADIUS * 0.5 && y > 2.0, "{y}");
+        assert_eq!(turns(&mut app, id), 2, "the next touch ends it");
     }
 
     #[test]

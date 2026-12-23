@@ -133,6 +133,26 @@ enum Piece {
     Flash,
 }
 
+impl Piece {
+    /// What this piece is drawn as in the modern style. The flash is the same
+    /// in both.
+    fn costume(&self) -> Option<Costume> {
+        Some(Costume(Some(match *self {
+            Self::Flash => return None,
+            Self::Wreck(i) => [Prop::WreckA, Prop::WreckB][i % 2],
+            Self::Rock(_) => Prop::MoonRock,
+            Self::Battery(_) => Prop::Silo,
+            Self::Barrel(_) => Prop::SiloGuns,
+            Self::Petal(_) => Prop::IrisBlade,
+            Self::Rim => Prop::IrisRim,
+            Self::Core => Prop::MoonCore,
+            Self::Rail(_) => Prop::RailDriver,
+            Self::Chunk(_) => Prop::Crust,
+            Self::Shock => Prop::Shock,
+        })))
+    }
+}
+
 /// The additive veil laid over the screen at the moment of the break.
 #[derive(Resource)]
 struct FlashVeil(Handle<StandardMaterial>);
@@ -160,7 +180,8 @@ fn setup(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Ass
     });
     c.insert_resource(FlashVeil(veil.clone()));
     let mut add = |part: Piece, mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>| {
-        c.spawn((
+        let costume = part.costume();
+        let mut piece = c.spawn((
             part,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
@@ -168,6 +189,9 @@ fn setup(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Ass
             Visibility::Hidden,
             bevy::light::NotShadowCaster,
         ));
+        if let Some(costume) = costume {
+            piece.insert(costume);
+        }
     };
     // What is left of the Orrery: broken ring arcs, dead nodes and the
     // cracked lens, still glowing faintly.

@@ -238,6 +238,19 @@ pub(crate) enum Shape {
 }
 
 impl Shape {
+    /// What this piece is drawn as in the modern style.
+    fn costume(self) -> Costume {
+        Costume(match self {
+            Self::Maw => Some(Prop::SunEaterHead),
+            Self::Scale => Some(Prop::SunEaterSegment),
+            Self::Plate => Some(Prop::SunEaterArmour),
+            Self::Chorus => Some(Prop::Chorus),
+            Self::Crown => Some(Prop::ChorusCrown),
+            Self::Tendril => Some(Prop::ChorusGun),
+            _ => None,
+        })
+    }
+
     fn form(self) -> Form {
         let mut f = Form::default();
         match self {
@@ -560,6 +573,7 @@ fn mount(
     for (entity, shape, drift, prop) in &added {
         let shade = drift.map_or(usize::from(prop), |d| if d.layer == 0 { 1 } else { 2 });
         c.entity(entity).insert((
+            shape.costume(),
             Mesh3d(bank.shapes[shape].clone()),
             MeshMaterial3d(bank.materials[shade].clone()),
             bevy::light::NotShadowCaster,
@@ -572,6 +586,7 @@ fn drift(
     map: Res<BiomeMap>,
     fixed: Res<Time<Fixed>>,
     terrain: Res<crate::level::terrain::TerrainProfile>,
+    settings: Option<Res<crate::render::graphics::GraphicsSettings>>,
     mut pieces: Query<(&Drift, &mut Transform, &mut Visibility)>,
 ) {
     let distance = crate::level::timeline::render_distance(Some(&clock), &fixed);
@@ -585,7 +600,8 @@ fn drift(
             + width * 0.5)
             .rem_euclid(width)
             - width * 0.5;
-        let amount = map.amount(distance + x, d.home);
+        let replaced = settings.as_ref().is_some_and(|settings| settings.style.is_modern());
+        let amount = if replaced { 0. } else { map.amount(distance + x, d.home) };
         *vis = if amount > 0.01 {
             Visibility::Inherited
         } else {
@@ -629,11 +645,15 @@ fn drift(
 fn animate_boss(
     clock: Res<LevelClock>,
     leaders: Query<&crate::boss::herd_leader::HerdLeader>,
+    settings: Option<Res<crate::render::graphics::GraphicsSettings>>,
     mut parts: Query<(&Shape, &ChildOf, &mut Transform), Without<Drift>>,
 ) {
+    let modern = settings.is_some_and(|settings| settings.style.is_modern());
     for (shape, parent, mut tr) in &mut parts {
         let angle = match shape {
             Shape::Crown => clock.t * 0.52,
+            // The machine's jaws snap instead of turning.
+            Shape::Maw if modern => 0.,
             Shape::Maw => clock.t * 0.81,
             Shape::Tendril => match leaders.get(parent.parent()) {
                 Ok(leader) => leader.trunk.angle,

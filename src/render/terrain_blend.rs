@@ -23,6 +23,9 @@ pub struct TerrainBlend {
     /// Ocean blend, wave time and daylight.
     #[uniform(103)]
     pub sea: Vec4,
+    /// x: how much of the machine planet's poisoned ground shows.
+    #[uniform(104)]
+    pub machine: Vec4,
 }
 
 impl MaterialExtension for TerrainBlend {

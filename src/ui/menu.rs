@@ -34,6 +34,7 @@ pub(super) enum MenuChoice {
     Difficulty,
     EnemyAi,
     Ship,
+    Style,
     Graphics,
     Resolution,
     Ai,
@@ -41,12 +42,13 @@ pub(super) enum MenuChoice {
 }
 
 impl MenuChoice {
-    const ORDER: [MenuChoice; 9] = [
+    const ORDER: [MenuChoice; 10] = [
         MenuChoice::Start,
         MenuChoice::Level,
         MenuChoice::Difficulty,
         MenuChoice::EnemyAi,
         MenuChoice::Ship,
+        MenuChoice::Style,
         MenuChoice::Graphics,
         MenuChoice::Resolution,
         MenuChoice::Ai,
@@ -104,6 +106,7 @@ fn difficulty_text(difficulty: Difficulty, button: bool) -> String {
 /// Text that shows one graphics setting on its button.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum GraphicsName {
+    Style,
     Quality,
     Resolution,
 }
@@ -111,6 +114,7 @@ enum GraphicsName {
 impl GraphicsName {
     fn text(self, settings: GraphicsSettings) -> String {
         match self {
+            Self::Style => format!("Style   <  {}  >", settings.style.name()),
             Self::Quality => format!("Graphics   <  {}  >", settings.quality.name()),
             Self::Resolution => format!("Resolution   <  {}  >", settings.scale.name()),
         }
@@ -236,6 +240,7 @@ fn spawn_menu(
                             (MenuChoice::Difficulty, difficulty_text(*difficulty, true)),
                             (MenuChoice::EnemyAi, super::enemy_ai::row_text(&foe)),
                             (MenuChoice::Ship, hangar::Caption::Button.line(*ship)),
+                            (MenuChoice::Style, GraphicsName::Style.text(*graphics)),
                             (MenuChoice::Graphics, GraphicsName::Quality.text(*graphics)),
                             (MenuChoice::Resolution, GraphicsName::Resolution.text(*graphics)),
                             (MenuChoice::Ai, "AI pilot".to_string()),
@@ -265,6 +270,8 @@ fn spawn_menu(
                                 button.with_child((label(title, 19.0, TEXT), DifficultyName { button: true }));
                             } else if choice == MenuChoice::EnemyAi {
                                 button.with_child((label(title, 19.0, TEXT), super::enemy_ai::EnemyAiName));
+                            } else if choice == MenuChoice::Style {
+                                button.with_child((label(title, 19.0, TEXT), GraphicsName::Style));
                             } else if choice == MenuChoice::Graphics {
                                 button.with_child((label(title, 19.0, TEXT), GraphicsName::Quality));
                             } else if choice == MenuChoice::Resolution {
@@ -364,6 +371,7 @@ fn menu_input(
 
     let mut rival = if selection.active == MenuChoice::EnemyAi { horizontal } else { 0 };
     let mut cycle = if selection.active == MenuChoice::Ship { horizontal } else { 0 };
+    let mut look = if selection.active == MenuChoice::Style { horizontal } else { 0 };
     let mut quality = if selection.active == MenuChoice::Graphics { horizontal } else { 0 };
     let mut scale = if selection.active == MenuChoice::Resolution { horizontal } else { 0 };
     let mut selected = false;
@@ -384,6 +392,7 @@ fn menu_input(
             MenuChoice::Ship => cycle += 1,
             MenuChoice::Difficulty => harder += 1,
             MenuChoice::EnemyAi => rival += 1,
+            MenuChoice::Style => look += 1,
             MenuChoice::Graphics => quality += 1,
             MenuChoice::Resolution => scale += 1,
             MenuChoice::Ai => ai.show(session.is_some()),
@@ -403,10 +412,11 @@ fn menu_input(
         if !selected { sound.write(SoundCue::Menu); }
         *ship = ship.moved(cycle);
     }
-    if quality != 0 || scale != 0 {
+    if look != 0 || quality != 0 || scale != 0 {
         if !selected {
             sound.write(SoundCue::Menu);
         }
+        graphics.style = graphics.style.moved(look);
         graphics.quality = graphics.quality.moved(quality);
         graphics.scale = graphics.scale.moved(scale);
     }
@@ -669,8 +679,8 @@ mod tests {
     }
 
     #[test]
-    fn the_graphics_buttons_cycle_quality_and_resolution() {
-        use crate::render::graphics::{Quality, RenderScale};
+    fn the_graphics_buttons_cycle_style_quality_and_resolution() {
+        use crate::render::graphics::{Quality, RenderScale, VisualStyle};
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, crate::GamePlugin));
         app.update();
@@ -686,9 +696,12 @@ mod tests {
             app.update();
             app.update();
         };
+        assert_eq!(app.world().resource::<GraphicsSettings>().style, VisualStyle::Modern);
+        press(&mut app, MenuChoice::Style);
         press(&mut app, MenuChoice::Graphics);
         press(&mut app, MenuChoice::Resolution);
         let settings = *app.world().resource::<GraphicsSettings>();
+        assert_eq!(settings.style, VisualStyle::Classic);
         assert_eq!(settings.quality, Quality::Balanced);
         assert_eq!(settings.scale, RenderScale::ThreeQuarters);
         let world = app.world_mut();
@@ -697,6 +710,7 @@ mod tests {
             .iter(world)
             .map(|t| t.0.clone())
             .collect();
+        assert!(texts.iter().any(|t| t.contains("CLASSIC")), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("BALANCED")), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("75%")), "{texts:?}");
     }

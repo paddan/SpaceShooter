@@ -6,6 +6,7 @@
 //! missing, which is the case in the `MinimalPlugins` test apps.
 
 pub mod aurora_beam;
+pub mod ship_shadow;
 pub mod shot_trails;
 pub mod status_fx;
 pub mod capture;

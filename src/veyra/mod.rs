@@ -262,7 +262,7 @@ fn contact(
 }
 
 #[derive(Component, Default)]
-struct Guardian {
+pub(crate) struct Guardian {
     phase: usize,
     elapsed: f32,
     cycle: f32,

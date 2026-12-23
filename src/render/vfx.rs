@@ -21,7 +21,7 @@ use bevy_hanabi::{
     SpawnerSettings, VectorType,
 };
 
-use super::particle_textures::{SPRITE_SIZE, drop_pixels, puff_pixels, spark_pixels, sprite_image};
+use super::particle_textures::{SPRITE_SIZE, drop_pixels, puff_pixels, ring_pixels, spark_pixels, sprite_image};
 
 use crate::combat::{BulletKind, BulletVisual, Damaged, EnemyKilled, PlayerHit};
 use crate::core::{Collider, PlanePos};
@@ -265,6 +265,10 @@ pub struct MissileTrail;
 /// Shared effect and mesh handles. Empty when the asset stores are missing.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct VfxAssets {
+    /// Draw kills as machines breaking up instead of fireballs and blood.
+    pub machines: bool,
+    /// The layers of a machine breaking up: small, then large.
+    pub wreck: [Vec<WreckLayer>; 2],
     pub graze_spark: Option<Fx>,
     pub blood_small: Option<Fx>,
     pub blood_large: Option<Fx>,
@@ -299,6 +303,8 @@ pub enum ParticleSprite {
     /// Soft glow; stretched along velocity it is a spark streak.
     Spark,
     Drop,
+    /// A thin circle, for a shockwave drawn as one growing particle.
+    Ring,
 }
 
 /// The layers every explosion is built from.
@@ -313,6 +319,14 @@ pub enum Layer {
 /// Layers of an explosion, back to front.
 pub fn explosion_layers(_large: bool) -> [Layer; 4] {
     [Layer::Smoke, Layer::Fire, Layer::Sparks, Layer::Flash]
+}
+
+/// One effect of a machine's explosion, with its depth and lifetime.
+#[derive(Debug, Clone)]
+pub struct WreckLayer {
+    fx: Option<Fx>,
+    depth: f32,
+    secs: f32,
 }
 
 /// An effect asset together with the sprite it samples.
@@ -493,6 +507,131 @@ fn flash_burst(large: bool) -> Burst {
         sprite: ParticleSprite::Spark,
         additive: true,
     }
+}
+
+/// A machine breaking up: a white-blue arc flash, a shockwave, armour thrown
+/// clear, long sparks and a short lick of burning fuel in thin dark smoke.
+fn wreck_bursts(large: bool) -> [(Burst, f32, f32); 6] {
+    let k = if large { 1.0 } else { 0.0 };
+    let pick = |small: f32, big: f32| small + (big - small) * k;
+    let name = |small: &'static str, big: &'static str| if large { big } else { small };
+    let smoke = Burst {
+        name: name("wreck_smoke_small", "wreck_smoke_large"),
+        count: pick(9.0, 24.0),
+        speed: (0.4, pick(2.6, 4.4)),
+        lifetime: (0.7, pick(1.3, 2.1)),
+        size: pick(0.9, 1.7),
+        size_end: 2.3,
+        stretch: 1.0,
+        colors: vec![
+            (0.0, Vec4::new(0.05, 0.055, 0.06, 0.0)),
+            (0.1, Vec4::new(0.045, 0.05, 0.055, 0.62)),
+            (0.5, Vec4::new(0.09, 0.10, 0.105, 0.34)),
+            (1.0, Vec4::new(0.16, 0.17, 0.17, 0.0)),
+        ],
+        gravity: 0.9,
+        drag: 1.9,
+        bias: Vec3::new(0.0, 0.4, 0.0),
+        sprite: ParticleSprite::Puff,
+        additive: false,
+    };
+    let fuel = Burst {
+        name: name("wreck_fuel_small", "wreck_fuel_large"),
+        count: pick(9.0, 26.0),
+        speed: (0.8, pick(4.6, 8.5)),
+        lifetime: (0.16, pick(0.38, 0.62)),
+        size: pick(0.3, 0.6),
+        size_end: 2.2,
+        stretch: 1.0,
+        colors: vec![
+            (0.0, Vec4::new(2.4, 0.9, 0.22, 0.0)),
+            (0.22, Vec4::new(1.7, 0.42, 0.07, 0.5)),
+            (0.6, Vec4::new(0.6, 0.13, 0.03, 0.4)),
+            (1.0, Vec4::new(0.1, 0.03, 0.02, 0.0)),
+        ],
+        gravity: 1.5,
+        drag: 3.6,
+        bias: Vec3::ZERO,
+        sprite: ParticleSprite::Puff,
+        additive: false,
+    };
+    let armour = Burst {
+        name: name("wreck_armour_small", "wreck_armour_large"),
+        count: pick(16.0, 46.0),
+        speed: (pick(3.0, 4.0), pick(11.0, 17.0)),
+        lifetime: (0.5, pick(0.95, 1.4)),
+        size: pick(0.10, 0.17),
+        size_end: 0.7,
+        stretch: 2.8,
+        colors: vec![
+            (0.0, Vec4::new(2.6, 1.0, 0.35, 1.0)),
+            (0.18, Vec4::new(0.30, 0.13, 0.08, 1.0)),
+            (0.5, Vec4::new(0.05, 0.055, 0.065, 1.0)),
+            (1.0, Vec4::new(0.04, 0.045, 0.05, 0.0)),
+        ],
+        gravity: -15.0,
+        drag: 0.8,
+        bias: Vec3::new(0.0, 2.6, 0.0),
+        sprite: ParticleSprite::Drop,
+        additive: false,
+    };
+    let sparks = Burst {
+        name: name("wreck_sparks_small", "wreck_sparks_large"),
+        count: pick(46.0, 130.0),
+        speed: (pick(7.0, 9.0), pick(25.0, 36.0)),
+        lifetime: (0.18, pick(0.6, 0.95)),
+        size: pick(0.045, 0.06),
+        size_end: 0.3,
+        stretch: 17.0,
+        colors: vec![
+            (0.0, Vec4::new(11.0, 13.0, 16.0, 1.0)),
+            (0.3, Vec4::new(12.0, 7.0, 2.6, 1.0)),
+            (1.0, Vec4::new(2.4, 0.5, 0.06, 0.0)),
+        ],
+        gravity: -9.0,
+        drag: 2.4,
+        bias: Vec3::ZERO,
+        sprite: ParticleSprite::Spark,
+        additive: true,
+    };
+    let shock = Burst {
+        name: name("wreck_shock_small", "wreck_shock_large"),
+        count: 1.0,
+        speed: (0.0, 0.01),
+        lifetime: (pick(0.24, 0.42), pick(0.25, 0.43)),
+        size: 0.7,
+        size_end: pick(5.6, 13.0),
+        stretch: 1.0,
+        colors: vec![
+            (0.0, Vec4::new(3.0, 4.4, 6.0, 0.9)),
+            (0.4, Vec4::new(0.9, 1.5, 2.2, 0.45)),
+            (1.0, Vec4::new(0.2, 0.35, 0.5, 0.0)),
+        ],
+        gravity: 0.0,
+        drag: 0.0,
+        bias: Vec3::ZERO,
+        sprite: ParticleSprite::Ring,
+        additive: true,
+    };
+    let flash = Burst {
+        name: name("wreck_flash_small", "wreck_flash_large"),
+        lifetime: (0.04, 0.09),
+        size: pick(1.5, 3.6),
+        colors: vec![
+            (0.0, Vec4::new(8.0, 9.0, 10.0, 0.9)),
+            (0.5, Vec4::new(3.0, 2.6, 2.2, 0.5)),
+            (1.0, Vec4::new(0.6, 0.9, 1.6, 0.0)),
+        ],
+        ..flash_burst(large)
+    };
+    [
+        (smoke, -0.3, pick(1.5, 2.3)),
+        (fuel, 0.0, pick(0.5, 0.8)),
+        (armour, 0.05, pick(1.1, 1.6)),
+        (sparks, 0.1, pick(0.8, 1.2)),
+        (shock, 0.15, pick(0.4, 0.6)),
+        (flash, 0.2, 0.3),
+    ]
 }
 
 fn graze_spark_burst() -> Burst {
@@ -981,12 +1120,14 @@ pub(crate) fn setup_vfx(
     let spark = images.add(sprite_image(spark_pixels(SPRITE_SIZE)));
     vfx.spark_sprite = Some(spark.clone());
     let drop_sprite = images.add(sprite_image(drop_pixels(SPRITE_SIZE)));
+    let ring_sprite = images.add(sprite_image(ring_pixels(SPRITE_SIZE)));
     // Glowing (HDR) puffs and dark puffs use different noise, so fire and smoke
     // never share a silhouette.
     let mut fx = |burst: Burst| {
         let image = match (burst.sprite, burst.additive) {
             (ParticleSprite::Spark, _) => &spark,
             (ParticleSprite::Drop, _) => &drop_sprite,
+            (ParticleSprite::Ring, _) => &ring_sprite,
             (ParticleSprite::Puff, _) if burst.colors[0].1.x > 1.0 => &fire_puff,
             (ParticleSprite::Puff, _) => &smoke_puff,
         };
@@ -1008,6 +1149,9 @@ pub(crate) fn setup_vfx(
     vfx.sparks_large = fx(spark_burst(true));
     vfx.sand_splash = fx(sand_splash_burst());
     vfx.ground_dust = fx(ground_dust_burst());
+    vfx.wreck = [false, true].map(|large| {
+        wreck_bursts(large).into_iter().map(|(burst, depth, secs)| WreckLayer { fx: fx(burst), depth, secs }).collect()
+    });
     vfx.damage_smoke = Some(Fx {
         effect: effects.add(damage_smoke_effect()),
         image: smoke_puff.clone(),
@@ -1067,12 +1211,23 @@ pub(crate) fn spawn_burst(
 }
 
 pub(crate) fn spawn_blood(commands: &mut Commands, vfx: &VfxAssets, pos: Vec2, large: bool) {
+    if vfx.machines {
+        // Nothing here bleeds: a hit throws sparks.
+        spawn_burst(commands, &vfx.sparks_small, pos, 0.35, 0.9);
+        return;
+    }
     let fx = if large { &vfx.blood_large } else { &vfx.blood_small };
     spawn_burst(commands, fx, pos, 0.35, 1.1);
 }
 
 /// Spawns every layer of an explosion at `pos`.
 pub(crate) fn spawn_explosion(commands: &mut Commands, vfx: &VfxAssets, pos: Vec2, large: bool) {
+    if vfx.machines {
+        for layer in &vfx.wreck[usize::from(large)] {
+            spawn_burst(commands, &layer.fx, pos, layer.depth, layer.secs);
+        }
+        return;
+    }
     for layer in explosion_layers(large) {
         let (fx, depth, secs) = match (layer, large) {
             (Layer::Smoke, false) => (&vfx.smoke_small, -0.3, 2.1),
@@ -1238,7 +1393,10 @@ fn flash_on_damage(
             Transform::from_scale(Vec3::splat(radius)),
             ChildOf(damage.entity),
         ));
-        if let (Some(mesh), Some(material)) = (vfx.flash_mesh.clone(), vfx.flash_material.clone()) {
+        // A machine lights up its own hull instead (`machines::show_hits`).
+        if !vfx.machines
+            && let (Some(mesh), Some(material)) = (vfx.flash_mesh.clone(), vfx.flash_material.clone())
+        {
             flash.insert((Mesh3d(mesh), MeshMaterial3d(material), bevy::light::NotShadowCaster));
         }
     }

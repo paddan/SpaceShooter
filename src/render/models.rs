@@ -30,6 +30,7 @@ use bevy::time::Fixed;
 use crate::level::timeline::{LevelClock, render_distance};
 
 use super::materials::GameplayMaterials;
+use super::tall_grass::TallGrass;
 use super::terrain_mesh::terrain_height;
 
 /// Asset directory of the glTF models, relative to the asset root.
@@ -685,12 +686,20 @@ pub fn prop_visibility(biome: &BiomeMap, level_x: f32, home: Biome) -> Visibilit
 /// The map only changes ahead of the camera, so a prop never vanishes on screen.
 fn hide_props_by_biome(
     biome: Option<Res<BiomeMap>>,
-    mut props: Query<(&SceneryProp, Option<&PropBiome>, &mut Visibility)>,
+    settings: Option<Res<super::graphics::GraphicsSettings>>,
+    mut props: Query<(&SceneryProp, Option<&PropBiome>, Has<TallGrass>, &mut Visibility)>,
 ) {
     let biome = biome.as_deref().unwrap_or(BiomeMap::empty());
-    for (prop, home, mut visibility) in &mut props {
+    let modern = settings.is_some_and(|settings| settings.style.is_modern());
+    for (prop, home, grass, mut visibility) in &mut props {
         let home = home.map_or(Biome::Desert, |home| home.0);
-        let wanted = prop_visibility(biome, prop.level_x, home);
+        // The modern style brings its own scenery. Only the grass stays, since
+        // there are enemies hiding in it.
+        let wanted = if modern && !grass {
+            Visibility::Hidden
+        } else {
+            prop_visibility(biome, prop.level_x, home)
+        };
         if *visibility != wanted {
             *visibility = wanted;
         }

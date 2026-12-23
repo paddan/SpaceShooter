@@ -1,6 +1,7 @@
 //! A fixed pool of scenery. All poses are functions of level time, so a
 //! checkpoint jump needs no simulation of earlier evacuations.
 use super::{Attack, Guardian, Warning, forms};
+use crate::machines::{Costume, Prop};
 use crate::level::{biome::Biome, data::LevelData, timeline::LevelClock};
 use bevy::{light::NotShadowCaster, prelude::*};
 use std::f32::consts::PI;
@@ -28,6 +29,32 @@ enum Piece {
     Eye,
     Cue(Attack, usize),
     Lock(usize),
+}
+impl Piece {
+    /// What this piece is drawn as in the modern style.
+    fn costume(&self) -> Costume {
+        const HOUSES: [(Prop, Prop); 3] =
+            [(Prop::HouseA, Prop::WindowsA), (Prop::HouseB, Prop::WindowsB), (Prop::HouseC, Prop::WindowsC)];
+        Costume(Some(match *self {
+            Self::Spire(_) => Prop::Spire,
+            Self::Blade(_) => Prop::PulseBlade,
+            Self::Heart => Prop::PulseHeart,
+            Self::Ring(_) => Prop::Ring,
+            Self::Skyline(_) => Prop::Skyline,
+            Self::Pier(_) => Prop::Quay,
+            Self::Dock(i) => HOUSES[i % 3].0,
+            Self::House(i, HousePart::Body) => HOUSES[i % 3].0,
+            Self::House(i, HousePart::Windows) => HOUSES[i % 3].1,
+            Self::House(_, HousePart::Bell) => Prop::Lift,
+            Self::House(_, HousePart::Root(_)) => Prop::Jet,
+            Self::House(_, HousePart::Basin) => Prop::Pad,
+            Self::Train(_) => Prop::Carriage,
+            Self::Shell(i) => [Prop::ShellA, Prop::ShellB, Prop::ShellC][i],
+            Self::Eye => Prop::Eye,
+            Self::Cue(Attack::Wings, _) => Prop::CueArc,
+            Self::Cue(..) | Self::Lock(_) => Prop::Cue,
+        }))
+    }
 }
 #[derive(Resource)]
 struct CityKit {
@@ -183,6 +210,7 @@ fn mount(
             _ => opaque.clone(),
         };
         c.spawn((
+            part.costume(),
             part,
             Mesh3d(mesh),
             MeshMaterial3d(mat),

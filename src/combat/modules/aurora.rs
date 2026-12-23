@@ -1,4 +1,4 @@
-//! AURORA: a steady ribbon beam that burns the first enemy in line.
+//! AURORA: a steady laser that burns the first enemy in line.
 
 use bevy::prelude::*;
 use bevy::time::Fixed;
@@ -8,14 +8,20 @@ use crate::audio::{Loop, LoopSound};
 use crate::combat::damage::{Harm, Target};
 use crate::combat::weapons::{WeaponHeat, WeaponLevel, WeaponStripped};
 use crate::combat::{Hostile, ShotBlocker};
+use crate::core::geom::in_playfield;
 use crate::core::{Collider, InPlane, PlanePos};
 use crate::level::terrain::TerrainProfile;
 use crate::level::timeline::LevelClock;
 use crate::player::Player;
 
-pub const BEAM_LENGTH: f32 = 12.;
+/// From the left edge of the field past the right edge of the widest screen.
+pub const BEAM_LENGTH: f32 = 48.;
+/// The laser burns at full strength this far out and at half beyond.
+pub const FULL_BURN: f32 = 12.;
+/// Enemies this far outside the field are out of reach, as for other shots.
+const FIELD_MARGIN: f32 = 2.;
 pub const BEAM_HALF_WIDTH: f32 = 0.14;
-/// Damage per volley to the first enemy in line.
+/// Damage per volley to the first enemy in line, up close.
 pub const BEAM_DAMAGE: i32 = 2;
 /// The beam outlives the last volley by this many fire intervals.
 pub const BEAM_LINGER: f32 = 1.5;
@@ -72,6 +78,12 @@ pub fn beam_reach(
     best
 }
 
+/// Damage per volley to an enemy met after `reach`.
+fn burn(reach: f32, bonus: i32) -> i32 {
+    let full = BEAM_DAMAGE + bonus;
+    if reach <= FULL_BURN { full } else { (full + 1) / 2 }
+}
+
 /// `beam_reach` against the live world.
 fn reach_from(
     origin: Vec2,
@@ -80,8 +92,12 @@ fn reach_from(
     terrain: Option<&TerrainProfile>,
     distance: f32,
 ) -> (f32, Option<Entity>) {
-    let blockers: Vec<(Vec2, f32)> = blockers.iter().map(|(pos, collider)| (pos.curr, collider.radius)).collect();
-    beam_reach(origin, &harm.targets(), &blockers, |p| {
+    let near = |pos: Vec2| in_playfield(pos, FIELD_MARGIN);
+    let blockers: Vec<(Vec2, f32)> =
+        blockers.iter().map(|(pos, collider)| (pos.curr, collider.radius)).filter(|(pos, _)| near(*pos)).collect();
+    let mut targets = harm.targets();
+    targets.retain(|target| near(target.pos));
+    beam_reach(origin, &targets, &blockers, |p| {
         terrain.is_some_and(|terrain| terrain.collides(distance + p.x, p.y, BEAM_HALF_WIDTH))
     })
 }
@@ -122,7 +138,7 @@ pub(super) fn fire(
             None => {}
         }
         if let Some(first) = first {
-            harm.deal(first, BEAM_DAMAGE + volley.bonus);
+            harm.deal(first, burn(reach, volley.bonus));
         }
     }
 }
@@ -236,6 +252,24 @@ mod tests {
         }
         assert_eq!(damage_to(&mut app, &[a, b]), [10, 0]);
         assert_eq!(beams(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn beam_burns_half_as_hard_far_away_and_not_at_all_off_the_field() {
+        for (x, bonus, dealt) in [(11., 0, 2), (15., 0, 1), (15., 1, 2), (11., 1, 3), (19., 0, 0)] {
+            let mut app = testkit::app();
+            let far = testkit::hostile(&mut app, Vec2::new(x, 0.), 99, 0.5);
+            app.world_mut().write_message(Volley { bonus, ..volley(1) });
+            testkit::step(&mut app, 1);
+            assert_eq!(damage_to(&mut app, &[far]), [dealt], "at {x} with bonus {bonus}");
+        }
+    }
+
+    #[test]
+    fn a_beam_that_meets_nothing_leaves_the_picture() {
+        // Half the view of a 21:9 screen where the camera stands farthest off.
+        let edge = 46. * 0.268 * 2.4;
+        assert!(-crate::core::PLAY_HALF_W + NOSE.x + BEAM_LENGTH > edge);
     }
 
     fn hold_fire(app: &mut App, ticks: u32, held: bool) {

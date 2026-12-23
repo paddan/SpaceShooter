@@ -641,10 +641,11 @@ pub(crate) fn advance_enemies(
         &mut Transform,
         Option<&Leash>,
         Option<&Displaced>,
+        Option<&crate::machines::Machine>,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform, leash, displaced) in
+    for (entity, mut enemy, behaviour, mut pos, mut depth, collider, in_plane, mut transform, leash, displaced, machine) in
         &mut enemies
     {
         enemy.age += dt;
@@ -685,7 +686,8 @@ pub(crate) fn advance_enemies(
             }
         }
 
-        if !grounded {
+        // Winged war machines ride their waves lying level.
+        if !grounded && !machine.is_some_and(|machine| machine.level) {
             let movement = next - pos.curr;
             let tilt = -movement.y.atan2((-movement.x).max(dt)).clamp(-0.55, 0.55);
             let target = Quat::from_rotation_z(tilt) * Quat::from_rotation_x(tilt * 0.75);
